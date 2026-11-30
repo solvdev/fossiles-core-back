@@ -318,25 +318,33 @@ class ProductionOrderItemSyncH2Test {
     }
 
     @Test
-    @DisplayName("9. A line whose materials were delivered cannot be removed (409)")
-    void removingLineWithDeliveredMaterialsReturns409() throws Exception {
-        ProductEntity keptProduct = materialsProduct("MK");
-        ProductEntity deliveredProduct = materialsProduct("ME");
-        ColorEntity color = color("NEGRO");
+    @DisplayName("9. Lines whose materials were delivered can change color or be removed")
+    void linesWithDeliveredMaterialsCanChangeColorOrBeRemoved() throws Exception {
+        ProductEntity recoloredProduct = materialsProduct("MK");
+        ProductEntity removedProduct = materialsProduct("ME");
+        ColorEntity negro = color("NEGRO");
+        ColorEntity cafe = color("CAFE");
         ProductionOrderEntity order = order();
-        ProductionOrderItemEntity kept = line(order, keptProduct, color, 3, 0);
-        ProductionOrderItemEntity delivered = line(order, deliveredProduct, color, 4, 0);
+        ProductionOrderItemEntity recolored = line(order, recoloredProduct, negro, 3, 0);
+        ProductionOrderItemEntity removed = line(order, removedProduct, negro, 4, 0);
         TaskEntity task = materialsTask(order, 7);
-        materialsTaskLine(task, kept, 3, false);
-        materialsTaskLine(task, delivered, 4, true);
-        List<LineSnap> before = snaps(order);
+        TaskItemEntity recoloredTaskLine = materialsTaskLine(task, recolored, 3, true);
+        TaskItemEntity removedTaskLine = materialsTaskLine(task, removed, 4, true);
 
-        putOrder(order, "CHANGED", CHANGED_DATE, List.of(req(kept)))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.message").value(containsString(
-                        "No se puede quitar la línea " + deliveredProduct.getCode()
-                                + " / NEGRO porque ya se le entregaron materiales.")));
-        assertUntouched(order, before);
+        putOrder(order, "CHANGED", CHANGED_DATE, List.of(req(recolored.getId(), recoloredProduct, cafe, 5, null)))
+                .andExpect(status().isOk());
+
+        ProductionOrderItemEntity saved = items.findById(recolored.getId()).orElseThrow();
+        assertThat(saved.getColorId()).isEqualTo(cafe.getId());
+        assertThat(saved.getQuantity()).isEqualTo(5);
+        assertThat(items.findById(removed.getId())).isEmpty();
+        TaskItemEntity taskLine = taskItems.findById(recoloredTaskLine.getId()).orElseThrow();
+        assertThat(taskLine.getColorId()).isEqualTo(cafe.getId());
+        assertThat(taskLine.getColorName()).isEqualTo("CAFE");
+        assertThat(taskLine.getQuantity()).isEqualTo(3);
+        assertThat(taskLine.getMaterialsDelivered()).isTrue();
+        assertThat(taskItems.findById(removedTaskLine.getId())).isEmpty();
+        assertThat(tasks.findById(task.getId()).orElseThrow().getQuantity()).isEqualTo(3);
     }
 
     private TaskEntity materialsTask(ProductionOrderEntity order, int quantity) {
