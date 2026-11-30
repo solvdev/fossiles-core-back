@@ -184,7 +184,10 @@ public class InternalShipmentRequestService {
                     entity.getDiscountPercent(),
                     entity.getDiscountAmount(),
                     products,
-                    chosenSources(request));
+                    chosenSources(request),
+                    // ENVI que la OPI apartó al autorizar la producción: el envío lo usa en vez de gastar otro.
+                    activeOpi != null && entity.getProductionOrderId() != null
+                            ? activeOpi.getVendorShipmentNumber() : null);
         } catch (BusinessException | ResourceNotFoundException ex) {
             // El despacho ya marcó la transacción para revertir; marcarla aquí devuelve este mensaje en lugar de
             // UnexpectedRollbackException.

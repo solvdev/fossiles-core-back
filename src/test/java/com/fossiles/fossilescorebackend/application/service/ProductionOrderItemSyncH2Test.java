@@ -278,6 +278,106 @@ class ProductionOrderItemSyncH2Test {
         assertUntouched(order, before);
     }
 
+    @Test
+    @DisplayName("8. The cincho materials task neither blocks nor sets a floor, and follows the lines")
+    void cinchoMaterialsTaskFollowsLinesWithoutBlocking() throws Exception {
+        ProductEntity deliveredProduct = materialsProduct("MD");
+        ProductEntity pendingProduct = materialsProduct("MP");
+        ProductEntity droppedProduct = materialsProduct("MX");
+        ProductEntity addedProduct = materialsProduct("MA");
+        ColorEntity color = color("NEGRO/CAFE");
+        ProductionOrderEntity order = order();
+        ProductionOrderItemEntity delivered = line(order, deliveredProduct, color, 170, 0);
+        ProductionOrderItemEntity pending = line(order, pendingProduct, color, 10, 0);
+        ProductionOrderItemEntity dropped = line(order, droppedProduct, color, 6, 0);
+        TaskEntity task = materialsTask(order, 205);
+        TaskItemEntity deliveredTaskLine = materialsTaskLine(task, delivered, 189, true);
+        TaskItemEntity pendingTaskLine = materialsTaskLine(task, pending, 10, false);
+        TaskItemEntity droppedTaskLine = materialsTaskLine(task, dropped, 6, false);
+
+        putOrder(order, "CHANGED", CHANGED_DATE, List.of(
+                req(delivered.getId(), deliveredProduct, color, 160, null),
+                req(pending.getId(), pendingProduct, color, 14, null),
+                req(null, addedProduct, color, 5, null)))
+                .andExpect(status().isOk());
+
+        assertThat(items.findById(delivered.getId()).orElseThrow().getQuantity()).isEqualTo(160);
+        assertThat(items.findById(dropped.getId())).isEmpty();
+        assertThat(taskItems.findById(deliveredTaskLine.getId()).orElseThrow().getQuantity()).isEqualTo(189);
+        assertThat(taskItems.findById(pendingTaskLine.getId()).orElseThrow().getQuantity()).isEqualTo(14);
+        assertThat(taskItems.findById(droppedTaskLine.getId())).isEmpty();
+        List<TaskItemEntity> taskLines = taskItems.findByTaskId(task.getId());
+        assertThat(taskLines).hasSize(3);
+        TaskItemEntity added = taskLines.stream()
+                .filter(ti -> addedProduct.getId().equals(ti.getProductId()))
+                .findFirst()
+                .orElseThrow();
+        assertThat(added.getQuantity()).isEqualTo(5);
+        assertThat(added.getMaterialsDelivered()).isFalse();
+        assertThat(tasks.findById(task.getId()).orElseThrow().getQuantity()).isEqualTo(189 + 14 + 5);
+    }
+
+    @Test
+    @DisplayName("9. A line whose materials were delivered cannot be removed (409)")
+    void removingLineWithDeliveredMaterialsReturns409() throws Exception {
+        ProductEntity keptProduct = materialsProduct("MK");
+        ProductEntity deliveredProduct = materialsProduct("ME");
+        ColorEntity color = color("NEGRO");
+        ProductionOrderEntity order = order();
+        ProductionOrderItemEntity kept = line(order, keptProduct, color, 3, 0);
+        ProductionOrderItemEntity delivered = line(order, deliveredProduct, color, 4, 0);
+        TaskEntity task = materialsTask(order, 7);
+        materialsTaskLine(task, kept, 3, false);
+        materialsTaskLine(task, delivered, 4, true);
+        List<LineSnap> before = snaps(order);
+
+        putOrder(order, "CHANGED", CHANGED_DATE, List.of(req(kept)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").value(containsString(
+                        "No se puede quitar la línea " + deliveredProduct.getCode()
+                                + " / NEGRO porque ya se le entregaron materiales.")));
+        assertUntouched(order, before);
+    }
+
+    private TaskEntity materialsTask(ProductionOrderEntity order, int quantity) {
+        return tasks.save(TaskEntity.builder()
+                .code(code("TK"))
+                .productionOrderId(order.getId())
+                .productionOrderCode(order.getCode())
+                .quantity(quantity)
+                .status("PENDING")
+                .observations(TaskEntity.CINCHO_MATERIALS_TASK_NOTE)
+                .delayed(false)
+                .commissionEligible(true)
+                .dieCutReady(true)
+                .leatherDelivered(true)
+                .materialsDelivered(false)
+                .build());
+    }
+
+    private TaskItemEntity materialsTaskLine(
+            TaskEntity task, ProductionOrderItemEntity line, int quantity, boolean materialsDelivered) {
+        return taskItems.save(TaskItemEntity.builder()
+                .taskId(task.getId())
+                .productionOrderItemId(line.getId())
+                .productId(line.getProductId())
+                .colorId(line.getColorId())
+                .quantity(quantity)
+                .materialsDelivered(materialsDelivered)
+                .leatherDelivered(true)
+                .daySaleExtra(false)
+                .dieCutReady(true)
+                .build());
+    }
+
+    private ProductEntity materialsProduct(String prefix) {
+        return products.save(ProductEntity.builder()
+                .code(code(prefix))
+                .name("Producto " + prefix)
+                .requiresMaterials(true)
+                .build());
+    }
+
     private ResultActions putOrder(
             ProductionOrderEntity order,
             String observations,
