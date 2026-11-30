@@ -45,8 +45,8 @@ import java.util.stream.Collectors;
  * cambiar producto, color o marca de MARCAS si está citada, ni bajar la cantidad
  * por debajo de lo ya asignado a tareas o recibido en bodega.
  * La tarea de entrega de materiales de cinchos ({@link TaskEntity#CINCHO_MATERIALS_TASK_NOTE}) no
- * es producción: no bloquea ni pone piso, y se ajusta a las líneas al guardar. Solo bloquea quitar
- * o cambiar de producto/color una línea a la que ya se le entregaron materiales.
+ * es producción: no bloquea ni pone piso, aunque ya se hayan entregado materiales, y se ajusta a
+ * las líneas al guardar.
  */
 @Service
 @RequiredArgsConstructor
@@ -335,14 +335,11 @@ public class ProductionOrderItemSyncService {
             }
         }
         if (present.isEmpty()) {
-            return new LineRefs(Set.of(), Set.of(), Set.of());
+            return new LineRefs(Set.of(), Set.of());
         }
         Set<Long> tasks = idsOf(taskRepository.findNonCancelledItemIds(present));
         tasks.addAll(idsOf(taskItemRepository.findNonCancelledItemIds(present)));
-        return new LineRefs(
-                tasks,
-                idsOf(warehouseUnitRepository.findReferencedItemIds(present)),
-                idsOf(taskItemRepository.findItemIdsWithDeliveredMaterials(present)));
+        return new LineRefs(tasks, idsOf(warehouseUnitRepository.findReferencedItemIds(present)));
     }
 
     private static List<Long> idsOf(List<ProductionOrderItemEntity> lines) {
@@ -355,36 +352,30 @@ public class ProductionOrderItemSyncService {
         return ids;
     }
 
-    private record LineRefs(Set<Long> tasks, Set<Long> units, Set<Long> materials) {
+    private record LineRefs(Set<Long> tasks, Set<Long> units) {
         boolean blocks(Long id) {
-            return id != null && (tasks.contains(id) || units.contains(id) || materials.contains(id));
+            return id != null && (tasks.contains(id) || units.contains(id));
         }
 
-        /** «porque tiene tareas», «porque tiene tareas y unidades de bodega», etc. */
         String because(Long id) {
-            List<String> reasons = new ArrayList<>();
-            if (tasks.contains(id)) {
-                reasons.add("tiene tareas");
+            boolean hasTasks = tasks.contains(id);
+            boolean hasUnits = units.contains(id);
+            if (hasTasks && hasUnits) {
+                return "porque tiene tareas y unidades de bodega";
             }
-            if (units.contains(id)) {
-                reasons.add(reasons.isEmpty() ? "tiene unidades de bodega" : "unidades de bodega");
+            if (hasTasks) {
+                return "porque tiene tareas";
             }
-            if (materials.contains(id)) {
-                reasons.add("ya se le entregaron materiales");
-            }
-            if (reasons.size() == 1) {
-                return "porque " + reasons.get(0);
-            }
-            return "porque " + String.join(", ", reasons.subList(0, reasons.size() - 1))
-                    + " y " + reasons.get(reasons.size() - 1);
+            return "porque tiene unidades de bodega";
         }
     }
 
     /**
      * Ajusta la tarea de entrega de materiales de una OP cincho a las líneas recién guardadas:
      * las líneas nuevas entran pendientes de materiales, las que aún no recibieron materiales toman
-     * la cantidad, producto y color nuevos, y se quitan las de líneas que ya no existen. Las que ya
-     * recibieron materiales se dejan como están: son el registro de lo entregado.
+     * la cantidad, producto y color nuevos, y se quitan las de líneas que ya no existen (con lo que
+     * tuvieran marcado). Las que ya recibieron materiales toman el producto y color nuevos pero
+     * conservan la cantidad y la marca de entregado: son el registro de lo que salió de bodega.
      */
     private void syncCinchoMaterialsTask(Long productionOrderId, List<ProductionOrderItemEntity> lines) {
         TaskEntity task = openCinchoMaterialsTask(productionOrderId);
@@ -417,13 +408,18 @@ public class ProductionOrderItemSyncService {
             Long lineId = taskLine.getProductionOrderItemId();
             ProductionOrderItemEntity line = lineId == null ? null : linesById.get(lineId);
             if (line == null) {
-                if (lineId != null && !delivered.contains(lineId)) {
+                if (lineId != null) {
                     toRemove.add(taskLine);
                 }
                 continue;
             }
             covered.add(lineId);
             if (delivered.contains(lineId)) {
+                if (!Objects.equals(taskLine.getProductId(), line.getProductId())
+                        || !Objects.equals(taskLine.getColorId(), line.getColorId())) {
+                    fillIdentityFromLine(taskLine, line);
+                    toSave.add(taskLine);
+                }
                 continue;
             }
             fillFromLine(taskLine, line);
@@ -485,8 +481,17 @@ public class ProductionOrderItemSyncService {
 
     /** Copia a la línea de la tarea de materiales el producto, color, cantidad y notas de la línea de la orden. */
     private void fillFromLine(TaskItemEntity taskLine, ProductionOrderItemEntity line) {
-        ProductEntity product = findProduct(line.getProductId());
+        ProductEntity product = fillIdentityFromLine(taskLine, line);
         boolean requiresMaterials = product == null || !Boolean.FALSE.equals(product.getRequiresMaterials());
+        taskLine.setQuantity(lineQuantity(line));
+        taskLine.setObservations(line.getObservations());
+        taskLine.setMaterialsDelivered(!requiresMaterials);
+        taskLine.setMaterialsDeliveredAt(!requiresMaterials ? GuatemalaDateTime.now() : null);
+    }
+
+    /** Copia producto y color (con su código y nombre) de la línea de la orden; devuelve el producto. */
+    private ProductEntity fillIdentityFromLine(TaskItemEntity taskLine, ProductionOrderItemEntity line) {
+        ProductEntity product = findProduct(line.getProductId());
         String colorName = null;
         if (line.getColorId() != null) {
             Optional<ColorEntity> color = colorRepository.findById(line.getColorId());
@@ -497,10 +502,7 @@ public class ProductionOrderItemSyncService {
         taskLine.setProductName(product != null ? product.getName() : null);
         taskLine.setColorId(line.getColorId());
         taskLine.setColorName(colorName);
-        taskLine.setQuantity(lineQuantity(line));
-        taskLine.setObservations(line.getObservations());
-        taskLine.setMaterialsDelivered(!requiresMaterials);
-        taskLine.setMaterialsDeliveredAt(!requiresMaterials ? GuatemalaDateTime.now() : null);
+        return product;
     }
 
     /** Cantidad de la línea; si no la trae, la suma de sus tallas. */
