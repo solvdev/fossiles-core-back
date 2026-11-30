@@ -16,6 +16,12 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @AllArgsConstructor
 public class TaskEntity {
+
+    /**
+     * Nota de la tarea de entrega de materiales de una OP cincho. No es producción:
+     * solo registra qué líneas ya recibieron materiales.
+     */
+    public static final String CINCHO_MATERIALS_TASK_NOTE = "Materiales cincho (bodega)";
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
