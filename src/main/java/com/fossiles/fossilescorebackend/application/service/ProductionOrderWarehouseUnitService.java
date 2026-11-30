@@ -1130,10 +1130,83 @@ public class ProductionOrderWarehouseUnitService {
                 .anyMatch(u -> !STATUS_PENDING.equals(normalizeReceiptStatus(u.getReceiptStatus()))
                         || u.getShippedAt() != null);
         if (anyAccounted) {
+            adjustUnitsKeepingAccounted(po, item, existing, expected);
             return;
         }
         unitRepository.deleteAll(existing);
+        // El id es IDENTITY: cada INSERT sale en el acto y el DELETE espera al flush. Sin este flush las
+        // piezas nuevas chocan con las viejas en uq_po_wh_unit_item_size_seq (misma talla y correlativo)
+        // y la bodega da «restricciones de integridad de datos» al abrir o recibir la orden.
+        unitRepository.flush();
         generateUnitsForItem(po, item);
+    }
+
+    /**
+     * La orden cambió de cantidad o tallas después de recibir parte de las piezas: no se puede regenerar
+     * todo, así que se ajusta por talla. Faltan piezas → se agregan con el siguiente correlativo. Sobran →
+     * se quitan solo las pendientes sin enviar (las de correlativo más alto); las recibidas, rechazadas o
+     * enviadas no se tocan.
+     */
+    private void adjustUnitsKeepingAccounted(
+            ProductionOrderEntity po,
+            ProductionOrderItemEntity item,
+            List<ProductionOrderWarehouseUnitEntity> existing,
+            Map<String, Integer> expected) {
+        Map<String, List<ProductionOrderWarehouseUnitEntity>> bySize = new LinkedHashMap<>();
+        for (ProductionOrderWarehouseUnitEntity unit : existing) {
+            bySize.computeIfAbsent(normalizeUnitSizeKey(unit.getSizeKey()), k -> new ArrayList<>()).add(unit);
+        }
+        // Piezas viejas sin talla y la orden ya desglosa tallas: no hay forma segura de repartirlas.
+        if (bySize.containsKey("") && !expected.containsKey("")) {
+            return;
+        }
+        Set<String> sizes = new LinkedHashSet<>(expected.keySet());
+        sizes.addAll(bySize.keySet());
+
+        List<ProductionOrderWarehouseUnitEntity> toDelete = new ArrayList<>();
+        Map<String, Integer> toAdd = new LinkedHashMap<>();
+        for (String size : sizes) {
+            List<ProductionOrderWarehouseUnitEntity> units = bySize.getOrDefault(size, List.of());
+            int want = expected.getOrDefault(size, 0);
+            if (units.size() > want) {
+                units.stream()
+                        .filter(u -> STATUS_PENDING.equals(normalizeReceiptStatus(u.getReceiptStatus())))
+                        .filter(u -> u.getShippedAt() == null)
+                        .sorted(Comparator.comparing(
+                                (ProductionOrderWarehouseUnitEntity u) -> u.getUnitSeq() == null ? 0 : u.getUnitSeq())
+                                .reversed())
+                        .limit(units.size() - want)
+                        .forEach(toDelete::add);
+            } else if (units.size() < want) {
+                toAdd.put(size, want - units.size());
+            }
+        }
+        if (toDelete.isEmpty() && toAdd.isEmpty()) {
+            return;
+        }
+        if (!toDelete.isEmpty()) {
+            unitRepository.deleteAll(toDelete);
+            unitRepository.flush();
+        }
+        if (toAdd.isEmpty()) {
+            return;
+        }
+        String colorName = resolveColorName(item.getColorId());
+        int globalIndex = existing.size() - toDelete.size();
+        List<ProductionOrderWarehouseUnitEntity> toSave = new ArrayList<>();
+        for (Map.Entry<String, Integer> entry : toAdd.entrySet()) {
+            int maxSeq = bySize.getOrDefault(entry.getKey(), List.of()).stream()
+                    .map(ProductionOrderWarehouseUnitEntity::getUnitSeq)
+                    .filter(Objects::nonNull)
+                    .mapToInt(Integer::intValue)
+                    .max()
+                    .orElse(0);
+            for (int i = 1; i <= entry.getValue(); i++) {
+                globalIndex++;
+                toSave.add(buildUnit(po, item, globalIndex, colorName, entry.getKey(), maxSeq + i));
+            }
+        }
+        unitRepository.saveAll(toSave);
     }
 
     private boolean needsUnitResync(
