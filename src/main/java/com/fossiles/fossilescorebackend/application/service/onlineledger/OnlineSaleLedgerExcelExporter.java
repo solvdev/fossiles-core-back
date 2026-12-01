@@ -456,7 +456,8 @@ public final class OnlineSaleLedgerExcelExporter {
         static Tone of(LedgerRow row) {
             if (isVoided(row.getStatus())) return VOID;
             if (isReturn(row.getStatus())) return RETURN;
-            if (clean(row.getObservations()).toUpperCase(Locale.ROOT).startsWith("CAMBIO")) return EXCHANGE;
+            if ("CAMBIO".equalsIgnoreCase(clean(row.getStatus()))
+                    || clean(row.getObservations()).toUpperCase(Locale.ROOT).startsWith("CAMBIO")) return EXCHANGE;
             String carrier = clean(row.getCarrier()).toUpperCase(Locale.ROOT);
             if (carrier.startsWith("MOTO")) return MOTO;
             if (carrier.startsWith("GUATEX")) return GUATEX;
