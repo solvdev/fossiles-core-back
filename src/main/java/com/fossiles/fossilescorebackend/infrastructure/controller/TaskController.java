@@ -1540,6 +1540,7 @@ public class TaskController {
         TaskEntity entity = taskRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Task", id));
 
+        taskLeatherDeliveryService.assertMayHandleTaskLeather();
         boolean delivered = body.get("delivered") != null && Boolean.parseBoolean(body.get("delivered").toString());
         if (!delivered && (Boolean.TRUE.equals(entity.getDieCutReady())
                 || Boolean.TRUE.equals(entity.getMaterialsDelivered())
@@ -1584,6 +1585,7 @@ public class TaskController {
             throw new BusinessException("El item no pertenece a la tarea indicada.");
         }
 
+        taskLeatherDeliveryService.assertMayHandleTaskLeather();
         boolean delivered = body.get("delivered") != null && Boolean.parseBoolean(body.get("delivered").toString());
         if (!delivered && (Boolean.TRUE.equals(entity.getDieCutReady())
                 || Boolean.TRUE.equals(entity.getMaterialsDelivered())
@@ -1678,7 +1680,9 @@ public class TaskController {
         if (!"PENDING".equals(entity.getStatus())) {
             throw new BusinessException("La tarea " + entity.getCode() + " ya no está pendiente: el corte se marca antes de empezar.");
         }
-        boolean deliverLeather = body != null && body.get("deliverLeather") != null
+        // Con la requisición encendida «Cortar todo» ya no entrega cuero: corta solo lo que Materiales ya entregó.
+        boolean deliverLeather = !taskLeatherDeliveryService.materialsOwnsLeather()
+                && body != null && body.get("deliverLeather") != null
                 && Boolean.parseBoolean(body.get("deliverLeather").toString());
 
         int cut = 0;
