@@ -196,10 +196,21 @@ public class OnlineSaleEntity {
         if (!skipAmountCalculation) calculateShippingAndNet();
     }
 
+    /**
+     * En una actualización NO se vuelve a aplicar la regla Q30/Q15: el envío pudo haberse
+     * editado a mano y cualquier otro guardado (cambio de estado, despacho, factura, guía,
+     * OP…) lo pisaba. Solo se completa lo que falte; el recálculo explícito al cambiar la
+     * forma de pago lo hace OnlineSaleService.update().
+     */
     @PreUpdate
     protected void onUpdate() {
         updatedAt = GuatemalaDateTime.now();
-        if (!skipAmountCalculation) calculateShippingAndNet();
+        if (skipAmountCalculation) return;
+        if (shippingCost == null) {
+            calculateShippingAndNet();
+        } else if (totalAmount == null && netAmount != null) {
+            totalAmount = netAmount.add(shippingCost);
+        }
     }
 
     /**
