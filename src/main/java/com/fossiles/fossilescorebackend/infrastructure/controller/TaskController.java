@@ -201,6 +201,8 @@ public class TaskController {
             }
         }
         for (ProductionOrderEntity po : productionOrderRepository.findAllById(nueva.keySet())) {
+            // OPL y OPCK no toman prioridad manual: su lugar lo da el tipo.
+            if (ProductionOrderPlanPriority.hasReservedPriority(po)) continue;
             po.setSchedulingPriority(nueva.get(po.getId()));
             cambiadas.add(po);
         }
@@ -210,6 +212,7 @@ public class TaskController {
 
     private List<Map<String, Object>> dayQueueRows() {
         return productionOrderRepository.findActiveOrders().stream()
+                .filter(po -> !ProductionOrderPlanPriority.hasReservedPriority(po))
                 .filter(po -> po.getSchedulingPriority() != null
                         && po.getSchedulingPriority() >= MIN_MANUAL_SCHEDULING_PRIORITY
                         && po.getSchedulingPriority() <= MAX_MANUAL_SCHEDULING_PRIORITY)
@@ -856,8 +859,7 @@ public class TaskController {
             // El mismo NULL se resolvía aquí con MAX_VALUE (al final de la cola) y en el
             // auto-plan con resolve() (que da 0 a las OPL). La misma orden salía primera
             // en un planificador y última en el otro. Ahora los dos usan resolve().
-            prioByPo.put(id, Optional.ofNullable(po.getSchedulingPriority())
-                    .orElseGet(() -> ProductionOrderPlanPriority.resolve(po.getOrderType(), po.getCode())));
+            prioByPo.put(id, ProductionOrderPlanPriority.effective(po, Map.of()));
             createdAtByPo.put(id, po.getCreatedAt() != null ? po.getCreatedAt() : LocalDateTime.MAX);
             canOvercapByPo.put(id, canOvercapDeskDay(po.getOrderType()));
         }
@@ -3123,6 +3125,7 @@ public class TaskController {
         // 60 viajes a la base dentro de la transacción que sostiene el candado.
         List<ProductionOrderEntity> ordenes = productionOrderRepository.findAllById(porId.keySet());
         for (ProductionOrderEntity po : ordenes) {
+            if (ProductionOrderPlanPriority.hasReservedPriority(po)) continue;
             po.setSchedulingPriority(porId.get(po.getId()));
         }
         productionOrderRepository.saveAll(ordenes);
@@ -3134,7 +3137,7 @@ public class TaskController {
         }
         Map<Long, Integer> out = new HashMap<>();
         for (ProductionOrderEntity po : productionOrderRepository.findAllById(productionOrderIds)) {
-            out.put(po.getId(), Optional.ofNullable(po.getSchedulingPriority()).orElse(Integer.MAX_VALUE));
+            out.put(po.getId(), ProductionOrderPlanPriority.effective(po, Map.of()));
         }
         for (Long id : productionOrderIds) {
             out.putIfAbsent(id, Integer.MAX_VALUE);
