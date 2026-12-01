@@ -89,7 +89,9 @@ public class MaquilaDispatchService {
         int totalQty = 0;
         double totalHours = 0.0;
         double leatherFt2 = 0.0;
-        boolean deliverLeather = request.getDeliverLeather() == null || request.getDeliverLeather();
+        // Con la requisición encendida el cuero del maquilador también lo entrega Materiales.
+        boolean deliverLeather = !taskLeatherDeliveryService.materialsOwnsLeather()
+                && (request.getDeliverLeather() == null || request.getDeliverLeather());
 
         for (MaquilaDispatchRequest.Order o : orders) {
             List<CreateManualTaskRequest.ManualTaskItemRequest> items = o.getItems() == null ? List.of()

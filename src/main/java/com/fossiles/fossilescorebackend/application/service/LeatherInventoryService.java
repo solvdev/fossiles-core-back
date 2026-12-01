@@ -177,6 +177,11 @@ public class LeatherInventoryService {
                     .orElseThrow(() -> new ResourceNotFoundException(
                             "Orden de producción no encontrada: " + req.getProductionOrderId()));
         }
+        if (req.getProductionOrderId() != null && taskLeatherDeliveryService.materialsOwnsLeather()
+                && taskRepository.findByProductionOrderId(req.getProductionOrderId()).stream()
+                        .anyMatch(t -> !"CANCELLED".equals(t.getStatus()))) {
+            throw new BusinessException("Esta orden ya tiene tareas. " + TaskLeatherDeliveryService.MATERIALS_OWNS_MESSAGE);
+        }
         boolean perProduct = taskLeatherDeliveryService.perProductEnabled();
         if (perProduct) {
             taskLeatherDeliveryService.assertOrderDeliveryFits(req.getProductionOrderId(), req.getMaterialId(), req.getQuantity());
