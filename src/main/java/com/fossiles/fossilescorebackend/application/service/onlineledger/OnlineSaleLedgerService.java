@@ -551,13 +551,14 @@ public class OnlineSaleLedgerService {
             Map.entry("ANULADO", "ANULADA"),
             Map.entry("ANULADA", "ANULADA"),
             Map.entry("DEVOLUCION", "DEVOLUCION"),
-            Map.entry("DEVUELTO", "DEVOLUCION"));
+            Map.entry("DEVUELTO", "DEVOLUCION"),
+            Map.entry("CAMBIO", "CAMBIO"));
 
     static String normalizeStatus(String raw) {
         String code = STATUS_ALIASES.get(foldUpper(raw));
         if (code == null) {
             throw new IllegalArgumentException("Estado: «" + raw + "» no es un estado. Use Pendiente, En producción, "
-                    + "Producido, Enviado, Entregado, Cancelado, Anulado o Devolución.");
+                    + "Producido, Enviado, Entregado, Cancelado, Anulado, Devolución o Cambio.");
         }
         return code;
     }
