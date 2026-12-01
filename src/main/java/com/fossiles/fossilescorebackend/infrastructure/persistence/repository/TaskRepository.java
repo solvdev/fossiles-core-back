@@ -211,6 +211,7 @@ public interface TaskRepository extends JpaRepository<TaskEntity, Long> {
     /**
      * Cola de «Cuero por entregar» de Materiales: tareas pendientes con algún producto sin cuero.
      * Igual que la lista por troquelar, sin cinchos (van por su propia vía, incluida su tarea de materiales).
+     * Primero las ventas en línea (OPL) y las de cliente kiosko (OPCK).
      */
     @Query("""
             SELECT t FROM TaskEntity t
@@ -227,7 +228,10 @@ public interface TaskRepository extends JpaRepository<TaskEntity, Long> {
                   AND (UPPER(TRIM(COALESCE(po.orderType, ''))) IN ('CINCHOS', 'CINCHOS_FOSSILES', 'CINCHOS_MARCAS')
                        OR po.status IN ('COMPLETED', 'CANCELLED'))
               )
-            ORDER BY t.scheduledDate ASC NULLS LAST, t.deliveryDate ASC NULLS LAST, t.id ASC
+            ORDER BY CASE WHEN UPPER(COALESCE(t.productionOrderCode, '')) LIKE 'OPL%' THEN 0
+                          WHEN UPPER(COALESCE(t.productionOrderCode, '')) LIKE 'OPCK%' THEN 1
+                          ELSE 2 END,
+                     t.scheduledDate ASC NULLS LAST, t.deliveryDate ASC NULLS LAST, t.id ASC
             """)
     List<TaskEntity> findPendingWithoutLeather();
 
