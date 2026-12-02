@@ -20,6 +20,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -375,6 +376,53 @@ public class ProductInventoryService {
             throw new BusinessException(
                     "Stock insuficiente en Devoluciones / Bodega PT (faltan " + remaining + " unidades).");
         }
+    }
+
+    /** Lo que un documento sacó de una bodega y sigue fuera (salida neta positiva). */
+    public record NetOutflow(Long productId, Long colorId, String sizeLabel, Long locationId, String locationName,
+                             BigDecimal quantity) {
+    }
+
+    /**
+     * Salida neta del documento por producto, color, talla y bodega (lo ya devuelto se resta).
+     * Solo lectura: sirve para avisar qué regresa antes de anular.
+     */
+    @Transactional(readOnly = true)
+    public List<NetOutflow> netOutflowsByLocation(String referenceType, Long referenceId) {
+        if (referenceType == null || referenceId == null) {
+            return List.of();
+        }
+        Map<String, BigDecimal> net = new LinkedHashMap<>();
+        Map<String, ProductInventoryKardex> sample = new LinkedHashMap<>();
+        for (ProductInventoryKardex k : productInventoryKardexRepository
+                .findByReferenceTypeAndReferenceId(referenceType, referenceId)) {
+            if (k.getQuantity() == null) {
+                continue;
+            }
+            String key = k.getProductId() + "|" + k.getColorId() + "|"
+                    + (k.getSizeLabel() == null ? "" : k.getSizeLabel().trim()) + "|" + k.getLocationId();
+            net.merge(key, k.getQuantity(), BigDecimal::add);
+            sample.putIfAbsent(key, k);
+        }
+        List<NetOutflow> out = new ArrayList<>();
+        Map<Long, String> names = new HashMap<>();
+        for (Map.Entry<String, BigDecimal> e : net.entrySet()) {
+            if (e.getValue().compareTo(BigDecimal.ZERO) >= 0) {
+                continue;
+            }
+            ProductInventoryKardex k = sample.get(e.getKey());
+            String locName = k.getLocationId() == null ? null
+                    : names.computeIfAbsent(k.getLocationId(), id -> locationRepository.findById(id)
+                            .map(LocationEntity::getName).orElse(null));
+            out.add(new NetOutflow(k.getProductId(), k.getColorId(), k.getSizeLabel(), k.getLocationId(), locName,
+                    e.getValue().negate()));
+        }
+        return out;
+    }
+
+    /** Bodega PT (producto terminado). */
+    public LocationEntity getBodegaPtLocation() throws BusinessException {
+        return requireBodegaPtLocation();
     }
 
     /**
