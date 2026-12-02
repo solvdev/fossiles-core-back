@@ -8,7 +8,11 @@ import com.fossiles.fossilescorebackend.application.dto.response.OnlineSaleRespo
 import com.fossiles.fossilescorebackend.application.dto.response.OnlineSaleVoidPreviewResponse;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.exception.ResourceNotFoundException;
+import com.fossiles.fossilescorebackend.application.service.onlineledger.OnlineLedgerPeriodService;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ColorEntity;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.OnlineLedgerPeriodEntity;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.OnlineSaleAccountingEntity;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.OnlineSaleAccountingRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.OnlineSaleEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.OnlineSaleItemEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.OnlineSaleReturnEntity;
@@ -62,6 +66,8 @@ public class OnlineSaleService {
     private final ProductionOrderItemRepository productionOrderItemRepository;
     private final ProductionOrderRepository productionOrderRepository;
     private final ProductionOrderWarehouseUnitService productionOrderWarehouseUnitService;
+    private final OnlineSaleAccountingRepository accountingRepository;
+    private final OnlineLedgerPeriodService periodService;
 
     private static final Map<String, String> PAYMENT_METHOD_DISPLAY = new LinkedHashMap<>();
     static {
@@ -155,14 +161,24 @@ public class OnlineSaleService {
         return toResponse(saved);
     }
 
-    public OnlineSaleResponse update(Long id, OnlineSaleRequest req) throws ResourceNotFoundException {
+    public OnlineSaleResponse update(Long id, OnlineSaleRequest req)
+            throws ResourceNotFoundException, BusinessException {
         OnlineSaleEntity entity = saleRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Venta no encontrada con id: " + id));
 
+        List<OnlineSaleItemEntity> currentItems = itemRepository.findByOnlineSaleIdOrderByIdAsc(id);
+        List<OnlineSaleRequest.SaleItemRequest> itemReqs = req.getItems();
+        boolean itemsChanged = itemReqs != null && !itemReqs.isEmpty()
+                ? !sameItems(currentItems, entity, itemReqs)
+                : legacyItemChanged(entity, req);
+        String previousPaymentMethod = entity.getPaymentMethod();
+        assertEditable(entity, req, itemsChanged);
+
         mapToEntity(entity, req);
 
-        List<OnlineSaleRequest.SaleItemRequest> itemReqs = req.getItems();
-        boolean hasItems = itemReqs != null && !itemReqs.isEmpty();
+        // El formulario «Editar» siempre manda los productos: si no cambiaron, no se recrean
+        // (recrearlos cambia sus ids y deja colgadas las líneas de la orden de producción).
+        boolean hasItems = itemReqs != null && !itemReqs.isEmpty() && itemsChanged;
 
         if (hasItems) {
             // Borrar items anteriores y recrear
@@ -196,8 +212,10 @@ public class OnlineSaleService {
             entity.setShippingCost(req.getShippingCost());
             entity.setTotalAmount(entity.getNetAmount().add(req.getShippingCost()));
             entity.setSkipAmountCalculation(true);
-        } else if (!hasItems && req.getPaymentMethod() != null && entity.getNetAmount() != null) {
-            // Forma de pago inline: aplicar Q15/Q30 sin pisar el neto recalculado de ítems
+        } else if (!hasItems && req.getPaymentMethod() != null && entity.getNetAmount() != null
+                && isCashOnDelivery(previousPaymentMethod) != isCashOnDelivery(req.getPaymentMethod())) {
+            // Forma de pago inline: Q15/Q30 solo si pasa de contra entrega a pagado o al revés;
+            // si sigue en el mismo grupo (p. ej. Transferencia pendiente → lista) se respeta el envío guardado.
             entity.setSkipAmountCalculation(false);
             entity.calculateShippingAndNet();
             entity.setSkipAmountCalculation(true);
@@ -214,6 +232,159 @@ public class OnlineSaleService {
             }
         }
         return toResponse(saved);
+    }
+
+    // ─── Qué se puede editar ────────────────────────────────────────
+
+    /** Estados en los que la venta ya salió (o se cerró): productos y fecha ya no cambian. */
+    private static final Set<String> STATUS_ALREADY_OUT =
+            Set.of("ENVIADO", "ENTREGADO", "DEVOLUCION", "ANULADA", "CANCELADO");
+
+    /**
+     * Rechaza cambios que dejarían la venta distinta de lo que ya pasó afuera:
+     * <ul>
+     *   <li>Venta enviada/entregada/anulada o con piezas ya sacadas de bodega u orden de producción: no cambian productos ni fecha.</li>
+     *   <li>Factura FEL certificada: no cambian NIT, productos, envío ni una forma de pago que cambie el envío.</li>
+     *   <li>Libro contable con la línea bloqueada o el periodo cerrado: solo contacto, dirección, transporte, red social, guía y observación.</li>
+     * </ul>
+     * Solo cuenta lo que de verdad cambia: el formulario «Editar» manda todos los campos aunque sean iguales.
+     */
+    private void assertEditable(OnlineSaleEntity sale, OnlineSaleRequest req, boolean itemsChanged)
+            throws BusinessException {
+        Long id = sale.getId();
+        boolean dateChanged = req.getSaleDate() != null && !req.getSaleDate().equals(sale.getSaleDate());
+        boolean paymentChanged = req.getPaymentMethod() != null && sale.getPaymentMethod() != null
+                && !req.getPaymentMethod().equalsIgnoreCase(sale.getPaymentMethod());
+        boolean paymentChangesShipping = paymentChanged
+                && isCashOnDelivery(sale.getPaymentMethod()) != isCashOnDelivery(req.getPaymentMethod());
+        boolean nitChanged = req.getInvoiceTaxId() != null
+                && !normalizeTaxId(req.getInvoiceTaxId()).equals(normalizeTaxId(sale.getInvoiceTaxId()));
+        boolean shippingChanged = req.getShippingCost() != null && sale.getShippingCost() != null
+                && req.getShippingCost().compareTo(sale.getShippingCost()) != 0;
+        boolean packagingChanged = req.getPackaging() != null
+                && !req.getPackaging().equals(Boolean.TRUE.equals(sale.getPackaging()));
+        boolean authChanged = req.getPaymentAuthorization() != null
+                && !req.getPaymentAuthorization().trim().equals(Objects.toString(sale.getPaymentAuthorization(), "").trim());
+        boolean salespersonChanged = req.getSalesperson() != null && sale.getSalesperson() != null
+                && !req.getSalesperson().trim().equalsIgnoreCase(sale.getSalesperson().trim());
+
+        // 1. La venta ya salió: productos y fecha quedan como se despacharon.
+        String status = Objects.toString(sale.getStatus(), "").toUpperCase(Locale.ROOT);
+        if ((itemsChanged || dateChanged) && STATUS_ALREADY_OUT.contains(status)) {
+            throw new BusinessException("La venta está «" + status + "»: ya no se pueden cambiar "
+                    + (itemsChanged && dateChanged ? "los productos ni la fecha" : itemsChanged ? "los productos" : "la fecha")
+                    + ". Use «Cambio», «Devolución» o «Anular envío».");
+        }
+        if (itemsChanged) {
+            if (!productionOrderItemRepository.findByOnlineSaleId(id).isEmpty()) {
+                throw new BusinessException("Esta venta ya tiene orden de producción: cambiar los productos aquí no cambia "
+                        + "lo que se produce. Corrija primero la línea en la orden de producción.");
+            }
+            if (productInventoryService.hasNetOutboundForReference(ProductInventoryService.REF_ONLINE_SALE_PREPARE, id)
+                    || productInventoryService.hasNetOutboundForReference(ProductInventoryService.MOVEMENT_ONLINE_SALE_DISPATCH, id)) {
+                throw new BusinessException("Las piezas de esta venta ya se sacaron de bodega: no se pueden cambiar los productos. "
+                        + "Anule la preparación o el envío primero.");
+            }
+        }
+
+        // 2. Factura FEL certificada: el total y el NIT tienen que seguir cuadrando con la factura.
+        Optional<TaxInvoiceEntity> invoice = certifiedInvoice(sale);
+        if (invoice.isPresent()) {
+            List<String> blocked = new ArrayList<>();
+            if (nitChanged) blocked.add("el NIT");
+            if (itemsChanged) blocked.add("los productos");
+            if (shippingChanged) blocked.add("el envío");
+            if (paymentChangesShipping) blocked.add("la forma de pago (cambia el envío de Q15/Q30)");
+            if (!blocked.isEmpty()) {
+                TaxInvoiceEntity inv = invoice.get();
+                String ref = inv.getFelSerie() != null || inv.getFelNumero() != null
+                        ? " (" + Objects.toString(inv.getFelSerie(), "") + "-" + Objects.toString(inv.getFelNumero(), "") + ")"
+                        : "";
+                throw new BusinessException("La venta ya tiene factura FEL certificada" + ref + ": no se puede cambiar "
+                        + String.join(", ", blocked) + ". Para corregirlo hay que emitir nota de crédito.");
+            }
+        }
+
+        // 3. Libro contable: línea bloqueada o periodo cerrado.
+        boolean accountingChanged = itemsChanged || dateChanged || paymentChanged || nitChanged || shippingChanged
+                || packagingChanged || authChanged || salespersonChanged;
+        if (!accountingChanged) {
+            return;
+        }
+        Optional<OnlineSaleAccountingEntity> accounting = accountingRepository.findByOnlineSaleId(id);
+        if (accounting.isPresent() && Boolean.TRUE.equals(accounting.get().getLocked())) {
+            String by = accounting.get().getLockedByName();
+            throw new BusinessException("Esta venta está bloqueada en el libro" + (by == null ? "" : " por " + by)
+                    + ". Solo se pueden cambiar contacto, dirección, transporte, red social, guía y observación. "
+                    + "Un administrador puede desbloquearla.");
+        }
+        Optional<OnlineLedgerPeriodEntity> closed = periodService.closedFor(sale.getSaleDate());
+        if (closed.isEmpty() && dateChanged) {
+            closed = periodService.closedFor(req.getSaleDate());
+        }
+        if (closed.isPresent()) {
+            OnlineLedgerPeriodEntity p = closed.get();
+            throw new BusinessException("La venta cae en el periodo «" + p.getLabel() + "» del libro, que está cerrado"
+                    + (p.getClosedByName() == null ? "" : " por " + p.getClosedByName())
+                    + ". Solo se pueden cambiar contacto, dirección, transporte, red social, guía y observación. "
+                    + "Un administrador puede reabrirlo.");
+        }
+    }
+
+    private Optional<TaxInvoiceEntity> certifiedInvoice(OnlineSaleEntity sale) {
+        Optional<TaxInvoiceEntity> invoice = sale.getInvoiceId() != null
+                ? taxInvoiceRepository.findById(sale.getInvoiceId())
+                : taxInvoiceRepository.findBySourceTypeAndSourceId("ONLINE_SALE", sale.getId());
+        return invoice.filter(i -> "CERTIFIED".equalsIgnoreCase(i.getStatus()));
+    }
+
+    /** true si los productos del request son los mismos que ya tiene la venta (sin importar el orden). */
+    private static boolean sameItems(List<OnlineSaleItemEntity> current, OnlineSaleEntity sale,
+                                     List<OnlineSaleRequest.SaleItemRequest> requested) {
+        List<String> before = new ArrayList<>();
+        if (current != null && !current.isEmpty()) {
+            // Sin producto no cuentan: el formulario las descarta y no debe leerse como cambio.
+            current.stream().filter(it -> it.getProductId() != null)
+                    .forEach(it -> before.add(itemKey(it.getProductId(), it.getColorId(), it.getSize(),
+                            it.getQuantity(), it.getUnitPrice())));
+        } else if (sale.getProductId() != null) {
+            before.add(itemKey(sale.getProductId(), sale.getColorId(), sale.getSize(), sale.getQuantity(), sale.getUnitPrice()));
+        }
+        List<String> after = new ArrayList<>();
+        requested.forEach(it -> after.add(itemKey(it.getProductId(), it.getColorId(), it.getSize(),
+                it.getQuantity(), it.getUnitPrice())));
+        Collections.sort(before);
+        Collections.sort(after);
+        return before.equals(after);
+    }
+
+    /** Edición parcial con los campos viejos de un solo producto (sin lista de ítems). */
+    private static boolean legacyItemChanged(OnlineSaleEntity sale, OnlineSaleRequest req) {
+        return (req.getProductId() != null && !req.getProductId().equals(sale.getProductId()))
+                || (req.getColorId() != null && !req.getColorId().equals(sale.getColorId()))
+                || (req.getSize() != null && !normalizeSize(req.getSize()).equals(normalizeSize(sale.getSize())))
+                || (req.getQuantity() != null && !req.getQuantity().equals(sale.getQuantity()))
+                || (req.getUnitPrice() != null
+                    && (sale.getUnitPrice() == null || req.getUnitPrice().compareTo(sale.getUnitPrice()) != 0));
+    }
+
+    private static String itemKey(Long productId, Long colorId, String size, Integer quantity, BigDecimal unitPrice) {
+        BigDecimal price = unitPrice == null ? BigDecimal.ZERO : unitPrice;
+        return productId + "|" + colorId + "|" + normalizeSize(size) + "|" + (quantity == null ? 1 : quantity)
+                + "|" + price.setScale(2, RoundingMode.HALF_UP).toPlainString();
+    }
+
+    private static String normalizeSize(String size) {
+        return size == null ? "" : size.trim().toUpperCase(Locale.ROOT);
+    }
+
+    private static String normalizeTaxId(String taxId) {
+        String t = taxId == null ? "" : taxId.trim().toUpperCase(Locale.ROOT).replace(" ", "");
+        return t.isEmpty() || "C/F".equals(t) ? "CF" : t;
+    }
+
+    private static boolean isCashOnDelivery(String paymentMethod) {
+        return "CONTRA_ENTREGA".equalsIgnoreCase(paymentMethod) || "CONTRA_ENTREGA_DEPOSITO".equalsIgnoreCase(paymentMethod);
     }
 
     @Transactional(readOnly = true)
