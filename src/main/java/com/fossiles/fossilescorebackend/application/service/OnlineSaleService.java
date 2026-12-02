@@ -5,6 +5,7 @@ import com.fossiles.fossilescorebackend.application.dto.request.OnlineSaleExchan
 import com.fossiles.fossilescorebackend.application.dto.response.OnlineSaleDailySummaryResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.OnlineSaleReturnPrintResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.OnlineSaleResponse;
+import com.fossiles.fossilescorebackend.application.dto.response.OnlineSaleVoidPreviewResponse;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.exception.ResourceNotFoundException;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ColorEntity;
@@ -35,6 +36,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -673,39 +675,231 @@ public class OnlineSaleService {
                 saleItemId);
     }
 
+    /** Por qué no se puede anular la venta en su estado actual; null si se puede. */
+    private static String voidBlockReason(OnlineSaleEntity sale) {
+        String status = sale.getStatus();
+        if ("DEVOLUCION".equals(status)) {
+            return "No se puede anular una venta que ya fue devuelta";
+        }
+        if ("ANULADA".equals(status)) {
+            return "La venta ya está anulada";
+        }
+        if ("ENVIADO".equals(status) || "ENTREGADO".equals(status)) {
+            return "La venta ya fue enviada/entregada. Use «Anular envío» (regresa stock a devoluciones) "
+                    + "o DEVOLUCIÓN si el cliente devolvió el pedido.";
+        }
+        return null;
+    }
+
+    /** PT o DEVOLUCIONES; vacío = Devoluciones (como siempre). */
+    private static boolean voidToFinishedGoods(String destination) throws BusinessException {
+        String d = destination == null ? "" : destination.trim().toUpperCase(Locale.ROOT);
+        if (d.isEmpty() || OnlineSaleVoidPreviewResponse.DEST_RETURNS.equals(d)) {
+            return false;
+        }
+        if (OnlineSaleVoidPreviewResponse.DEST_FINISHED_GOODS.equals(d)) {
+            return true;
+        }
+        throw new BusinessException("Bodega destino no válida: " + destination + ". Use PT o DEVOLUCIONES.");
+    }
+
     /**
-     * Marcar una venta como ANULADA.
-     * Si hubo egreso de inventario (prepare/despacho), el stock regresa a bodega de devoluciones.
+     * Qué pasa con el producto si se anula: qué salió de bodega (y de cuál), qué piezas de la OPL
+     * ya se produjeron o recibieron y qué no se ha producido. No cambia nada.
+     */
+    @Transactional(readOnly = true)
+    public OnlineSaleVoidPreviewResponse previewVoid(Long id) throws ResourceNotFoundException, BusinessException {
+        OnlineSaleEntity sale = saleRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Venta no encontrada con id: " + id));
+        String block = voidBlockReason(sale);
+
+        List<OnlineSaleItemEntity> saleItems = itemRepository.findByOnlineSaleIdOrderByIdAsc(sale.getId());
+        Map<Long, OnlineSaleItemEntity> itemsById = new HashMap<>();
+        Map<String, OnlineSaleItemEntity> itemsByProductColor = new LinkedHashMap<>();
+        for (OnlineSaleItemEntity it : saleItems) {
+            itemsById.put(it.getId(), it);
+            itemsByProductColor.putIfAbsent(it.getProductId() + "|" + it.getColorId(), it);
+        }
+
+        List<OnlineSaleVoidPreviewResponse.Line> lines = new ArrayList<>();
+        Map<String, Integer> covered = new HashMap<>();
+        int toReturn = 0;
+        int notProduced = 0;
+
+        for (String ref : List.of(ProductInventoryService.REF_ONLINE_SALE_PREPARE,
+                ProductInventoryService.MOVEMENT_ONLINE_SALE_DISPATCH)) {
+            for (ProductInventoryService.NetOutflow o : productInventoryService.netOutflowsByLocation(ref, sale.getId())) {
+                int q = o.quantity().setScale(0, RoundingMode.HALF_UP).intValue();
+                if (q <= 0) {
+                    continue;
+                }
+                String key = o.productId() + "|" + o.colorId();
+                String from = o.locationName() != null ? o.locationName() : "bodega";
+                lines.add(voidPreviewLine(itemsByProductColor.get(key), o.productId(), o.colorId(), o.sizeLabel(), q,
+                        OnlineSaleVoidPreviewResponse.SITUATION_OUT_OF_WAREHOUSE, from, true,
+                        "Ya salió de " + from + " para esta venta."));
+                covered.merge(key, q, Integer::sum);
+                toReturn += q;
+            }
+        }
+
+        for (ProductionOrderWarehouseUnitService.SaleProductionLine pl
+                : productionOrderWarehouseUnitService.productionStatusForSale(sale.getId())) {
+            String op = pl.productionOrderCode() != null ? pl.productionOrderCode() : "OPL";
+            String key = pl.productId() + "|" + pl.colorId();
+            OnlineSaleItemEntity saleItem = pl.onlineSaleItemId() != null ? itemsById.get(pl.onlineSaleItemId()) : null;
+            if (saleItem == null) {
+                saleItem = itemsByProductColor.get(key);
+            }
+            String size = saleItem != null ? saleItem.getSize() : null;
+            if (pl.inFinishedGoods() > 0) {
+                lines.add(voidPreviewLine(saleItem, pl.productId(), pl.colorId(), size, pl.inFinishedGoods(),
+                        OnlineSaleVoidPreviewResponse.SITUATION_IN_FINISHED_GOODS, op, true,
+                        "Producida y recibida en Bodega PT, sin despachar."));
+                toReturn += pl.inFinishedGoods();
+            }
+            if (pl.producedNotReceived() > 0) {
+                lines.add(voidPreviewLine(saleItem, pl.productId(), pl.colorId(), size, pl.producedNotReceived(),
+                        OnlineSaleVoidPreviewResponse.SITUATION_PRODUCED_NOT_RECEIVED, op, true,
+                        "Producción ya la terminó; Bodega no la ha recibido. Se recibe al anular."));
+                toReturn += pl.producedNotReceived();
+            }
+            if (pl.inReturns() > 0) {
+                lines.add(voidPreviewLine(saleItem, pl.productId(), pl.colorId(), size, pl.inReturns(),
+                        OnlineSaleVoidPreviewResponse.SITUATION_IN_RETURNS, op, false,
+                        "Ya está en Devoluciones; se queda ahí."));
+            }
+            int pending = Math.max(0, pl.ordered() - pl.produced());
+            if (pending > 0) {
+                lines.add(voidPreviewLine(saleItem, pl.productId(), pl.colorId(), size, pending,
+                        OnlineSaleVoidPreviewResponse.SITUATION_NOT_PRODUCED, op, false,
+                        "Aún no se produce: no mueve inventario."));
+                notProduced += pending;
+            }
+            covered.merge(key, pl.ordered(), Integer::sum);
+        }
+
+        for (OnlineSaleItemEntity it : saleItems) {
+            int q = it.getQuantity() != null ? it.getQuantity() : 0;
+            String key = it.getProductId() + "|" + it.getColorId();
+            int already = covered.getOrDefault(key, 0);
+            int used = Math.min(already, q);
+            covered.put(key, already - used);
+            if (q - used > 0) {
+                lines.add(voidPreviewLine(it, it.getProductId(), it.getColorId(), it.getSize(), q - used,
+                        OnlineSaleVoidPreviewResponse.SITUATION_NO_MOVEMENT, null, false,
+                        "No salió de bodega ni está en producción: solo se anula."));
+            }
+        }
+
+        StringBuilder summary = new StringBuilder();
+        if (toReturn > 0) {
+            summary.append(toReturn).append(toReturn == 1 ? " pieza existe" : " piezas existen")
+                    .append(" físicamente y regresa").append(toReturn == 1 ? "" : "n")
+                    .append(" a la bodega que elija (Bodega PT o Devoluciones).");
+        }
+        if (notProduced > 0) {
+            if (summary.length() > 0) {
+                summary.append(' ');
+            }
+            summary.append(notProduced).append(notProduced == 1 ? " pieza aún no se produce" : " piezas aún no se producen")
+                    .append(": no mueve inventario. Si producción la termina después, al recibirla entra a Devoluciones.");
+        }
+        if (summary.length() == 0) {
+            summary.append("No salió nada de bodega ni se produjo nada: la venta solo se anula.");
+        }
+
+        return OnlineSaleVoidPreviewResponse.builder()
+                .saleId(sale.getId())
+                .saleNumber(sale.getSaleNumber())
+                .status(sale.getStatus())
+                .canVoid(block == null)
+                .blockReason(block)
+                .requiresDestination(toReturn > 0)
+                .defaultDestination(OnlineSaleVoidPreviewResponse.DEST_RETURNS)
+                .unitsToReturn(toReturn)
+                .unitsNotProduced(notProduced)
+                .summary(summary.toString())
+                .lines(lines)
+                .build();
+    }
+
+    private OnlineSaleVoidPreviewResponse.Line voidPreviewLine(
+            OnlineSaleItemEntity saleItem, Long productId, Long colorId, String size, int quantity,
+            String situation, String source, boolean returnsToWarehouse, String detail) {
+        String code = saleItem != null ? saleItem.getProductCode() : null;
+        String name = saleItem != null ? saleItem.getProductName() : null;
+        String color = saleItem != null && Objects.equals(saleItem.getColorId(), colorId) ? saleItem.getColorName() : null;
+        if ((name == null || code == null) && productId != null) {
+            ProductEntity p = productRepository.findById(productId).orElse(null);
+            if (p != null) {
+                name = name != null ? name : p.getName();
+                code = code != null ? code : p.getCode();
+            }
+        }
+        if (color == null && colorId != null) {
+            color = colorRepository.findById(colorId).map(ColorEntity::getName).orElse(null);
+        }
+        return OnlineSaleVoidPreviewResponse.Line.builder()
+                .productCode(code)
+                .productName(name)
+                .colorName(color)
+                .size(size)
+                .quantity(quantity)
+                .situation(situation)
+                .source(source)
+                .returnsToWarehouse(returnsToWarehouse)
+                .detail(detail)
+                .build();
+    }
+
+    /**
+     * Marcar una venta como ANULADA. Lo que ya existe físicamente (salió de bodega, está en Bodega PT o
+     * producción ya lo terminó) regresa a Devoluciones.
      * ENVIADO/ENTREGADO: use {@link #cancelDispatch} o {@link #markAsReturn}.
      */
     @Transactional(rollbackFor = Exception.class)
     public OnlineSaleResponse markAsVoid(Long id, String reason) throws ResourceNotFoundException, BusinessException {
+        return markAsVoid(id, reason, null);
+    }
+
+    /**
+     * Igual que {@link #markAsVoid(Long, String)}, pero quien anula elige a qué bodega regresa el producto:
+     * {@code PT} (Bodega PT, vuelve a estar disponible para vender) o {@code DEVOLUCIONES} (por defecto).
+     * Lo que aún no se produce no mueve inventario.
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public OnlineSaleResponse markAsVoid(Long id, String reason, String destination)
+            throws ResourceNotFoundException, BusinessException {
         OnlineSaleEntity sale = saleRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Venta no encontrada con id: " + id));
 
-        if ("DEVOLUCION".equals(sale.getStatus())) {
-            throw new BusinessException("No se puede anular una venta que ya fue devuelta");
+        String block = voidBlockReason(sale);
+        if (block != null) {
+            throw new BusinessException(block);
         }
-        if ("ANULADA".equals(sale.getStatus())) {
-            throw new BusinessException("La venta ya está anulada");
-        }
-        if ("ENVIADO".equals(sale.getStatus()) || "ENTREGADO".equals(sale.getStatus())) {
-            throw new BusinessException(
-                    "La venta ya fue enviada/entregada. Use «Anular envío» (regresa stock a devoluciones) "
-                            + "o DEVOLUCIÓN si el cliente devolvió el pedido.");
-        }
+        boolean toPt = voidToFinishedGoods(destination);
+        LocationEntity target = toPt ? productInventoryService.getBodegaPtLocation() : requireReturnsLocation();
 
-        restoreOnlineSaleStockToReturns(sale, "Anulación venta online", false);
-        // Piezas de su OPL que ya están en Bodega PT: nadie las va a despachar, pasan a Devoluciones.
+        restoreOnlineSaleStock(sale, "Anulación venta online", false, target);
         String saleRef = sale.getSaleNumber() != null ? sale.getSaleNumber() : String.valueOf(sale.getId());
-        productionOrderWarehouseUnitService.moveReceivedUnitsToReturns(
-                sale.getId(), saleRef, "Anulación venta online #" + saleRef + " → bodega devoluciones");
+        if (!toPt) {
+            // Piezas de su OPL que ya están en Bodega PT: nadie las va a despachar, pasan a Devoluciones.
+            // Si eligieron Bodega PT, se quedan donde están.
+            productionOrderWarehouseUnitService.moveReceivedUnitsToReturns(
+                    sale.getId(), saleRef, "Anulación venta online #" + saleRef + " → bodega devoluciones");
+        }
 
         sale.setStatus("ANULADA");
         sale.setObservations((sale.getObservations() != null ? sale.getObservations() + " | " : "")
-                + "ANULADA: " + (reason != null ? reason : "Sin razón especificada"));
+                + "ANULADA: " + (reason != null ? reason : "Sin razón especificada")
+                + (toPt ? " (producto a Bodega PT)" : ""));
         sale.setUpdatedBy(securityUtil.getCurrentUserId());
         saleRepository.save(sale);
+
+        // Lo que producción ya terminó y Bodega no había recibido (lista para despacho): entra a la bodega
+        // elegida. Va después de ANULADA para que la recepción no lo deje reservado para la venta.
+        productionOrderWarehouseUnitService.receiveProducedUnitsOfClosedSale(sale.getId(), toPt);
 
         return toResponse(sale);
     }
@@ -776,14 +970,30 @@ public class OnlineSaleService {
         if (sale == null || sale.getId() == null) {
             return;
         }
+        restoreOnlineSaleStock(sale, actionLabel, moveFromPtIfNoOutbound, requireReturnsLocation());
+    }
 
-        LocationEntity returnsLocation = returnsWarehouseLocator.find()
+    private LocationEntity requireReturnsLocation() throws BusinessException {
+        return returnsWarehouseLocator.find()
                 .orElseThrow(() -> new BusinessException(
                         "No está configurada la ubicación de inventario de devoluciones "
                                 + "(active un tipo DEVOLUCION / BODEGA_DEVOLUCIONES)."));
+    }
+
+    /** Como {@link #restoreOnlineSaleStockToReturns}, pero lo egresado regresa a {@code returnsLocation}. */
+    private void restoreOnlineSaleStock(
+            OnlineSaleEntity sale, String actionLabel, boolean moveFromPtIfNoOutbound, LocationEntity returnsLocation)
+            throws BusinessException {
+        if (sale == null || sale.getId() == null) {
+            return;
+        }
+        boolean toReturns = returnsWarehouseLocator.find()
+                .map(r -> Objects.equals(r.getId(), returnsLocation.getId()))
+                .orElse(false);
 
         String saleRef = sale.getSaleNumber() != null ? sale.getSaleNumber() : String.valueOf(sale.getId());
-        String description = actionLabel + " #" + saleRef + " → bodega devoluciones";
+        String description = actionLabel + " #" + saleRef + " → "
+                + (toReturns ? "bodega devoluciones" : returnsLocation.getName());
 
         BigDecimal restored = BigDecimal.ZERO;
         boolean hasPrepare = productInventoryService.hasNetOutboundForReference(
@@ -810,7 +1020,7 @@ public class OnlineSaleService {
                     description));
         }
 
-        if (restored.compareTo(BigDecimal.ZERO) > 0 || !moveFromPtIfNoOutbound) {
+        if (restored.compareTo(BigDecimal.ZERO) > 0 || !moveFromPtIfNoOutbound || !toReturns) {
             return;
         }
 
