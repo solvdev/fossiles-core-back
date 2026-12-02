@@ -131,6 +131,16 @@ public class ProductionOrderWarehouseUnitService {
      */
     @Transactional(rollbackFor = Exception.class)
     public int receiveProducedUnitsToReturns(Long onlineSaleId) throws BusinessException, ResourceNotFoundException {
+        return receiveProducedUnitsOfClosedSale(onlineSaleId, false);
+    }
+
+    /**
+     * Igual que {@link #receiveProducedUnitsToReturns}, pero quien anula elige la bodega: con
+     * {@code toFinishedGoods} las piezas entran a Bodega PT en lugar de Devoluciones.
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int receiveProducedUnitsOfClosedSale(Long onlineSaleId, boolean toFinishedGoods)
+            throws BusinessException, ResourceNotFoundException {
         if (onlineSaleId == null || !isClosedOnlineSale(onlineSaleId)) {
             return 0;
         }
@@ -139,6 +149,7 @@ public class ProductionOrderWarehouseUnitService {
             return 0;
         }
         LocationEntity bodega = getFinishedGoodsLocation();
+        LocationEntity forcedTarget = toFinishedGoods ? bodega : null;
         Long userId = securityUtil.getCurrentUserId();
         LocalDateTime now = LocalDateTime.now();
         int receivedTotal = 0;
@@ -177,7 +188,7 @@ public class ProductionOrderWarehouseUnitService {
                         || !STATUS_PENDING.equals(normalizeReceiptStatus(unit.getReceiptStatus()))) {
                     continue;
                 }
-                receiveSingleUnit(po, item, product, unit, bodega, userId, now);
+                receiveSingleUnit(po, item, product, unit, bodega, userId, now, forcedTarget);
                 receivedHere++;
             }
             if (receivedHere > 0) {
@@ -213,6 +224,84 @@ public class ProductionOrderWarehouseUnitService {
                 .sum();
         int ordered = item.getQuantity() != null ? Math.max(item.getQuantity(), 0) : 0;
         return Math.min(produced, ordered);
+    }
+
+    /** Cómo va cada línea de OPL de una venta: lo pedido, lo producido y dónde está físicamente. */
+    public record SaleProductionLine(
+            Long productionOrderItemId,
+            Long onlineSaleItemId,
+            String productionOrderCode,
+            Long productId,
+            Long colorId,
+            int ordered,
+            int produced,
+            /* Recibidas en Bodega PT y sin salir. */
+            int inFinishedGoods,
+            /* Recibidas directo en Devoluciones (venta ya cerrada al recibir). */
+            int inReturns,
+            /* Producidas que Bodega todavía no ha recibido. */
+            int producedNotReceived,
+            int shipped) {
+    }
+
+    /** Estado de producción y recepción de las líneas de OPL de una venta en línea (solo lectura). */
+    @Transactional(readOnly = true)
+    public List<SaleProductionLine> productionStatusForSale(Long onlineSaleId) throws BusinessException {
+        if (onlineSaleId == null) {
+            return List.of();
+        }
+        List<ProductionOrderItemEntity> items = productionOrderItemRepository.findByOnlineSaleId(onlineSaleId);
+        if (items == null || items.isEmpty()) {
+            return List.of();
+        }
+        LocationEntity bodega = getFinishedGoodsLocation();
+        Map<Long, String> codes = new HashMap<>();
+        List<SaleProductionLine> out = new ArrayList<>();
+        for (ProductionOrderItemEntity item : items) {
+            if (item.getProductId() == null) {
+                continue;
+            }
+            String code = item.getProductionOrderId() == null ? null
+                    : codes.computeIfAbsent(item.getProductionOrderId(), id -> productionOrderRepository.findById(id)
+                            .map(ProductionOrderEntity::getCode).orElse(null));
+            int inPt = 0;
+            int inReturns = 0;
+            int shipped = 0;
+            for (ProductionOrderWarehouseUnitEntity unit
+                    : unitRepository.findByProductionOrderItemIdOrderBySizeKeyAscUnitSeqAsc(item.getId())) {
+                if (unit.getShippedAt() != null) {
+                    shipped++;
+                    continue;
+                }
+                if (!STATUS_RECEIVED.equals(normalizeReceiptStatus(unit.getReceiptStatus()))) {
+                    continue;
+                }
+                boolean enteredPt = productInventoryService.hasProductKardexMovement(
+                        "PRODUCTION_ORDER_WH_UNIT", unit.getId(), "PRODUCTION_ENTRY",
+                        item.getProductId(), bodega.getId(), item.getColorId());
+                if (enteredPt) {
+                    inPt++;
+                } else {
+                    inReturns++;
+                }
+            }
+            int ordered = item.getQuantity() != null ? Math.max(item.getQuantity(), 0) : 0;
+            int received = inPt + inReturns + shipped;
+            int produced = Math.max(producedQuantity(item), Math.min(received, ordered));
+            out.add(new SaleProductionLine(
+                    item.getId(),
+                    item.getOnlineSaleItemId(),
+                    code,
+                    item.getProductId(),
+                    item.getColorId(),
+                    ordered,
+                    produced,
+                    inPt,
+                    inReturns,
+                    Math.max(0, produced - received),
+                    shipped));
+        }
+        return out;
     }
 
     private static final int LF_RECEIPT_LIST_LIMIT = 60;
@@ -789,6 +878,20 @@ public class ProductionOrderWarehouseUnitService {
             Long userId,
             LocalDateTime now
     ) throws BusinessException, ResourceNotFoundException {
+        receiveSingleUnit(po, item, product, unit, bodega, userId, now, null);
+    }
+
+    /** {@code forcedTarget}: bodega elegida al anular la venta; null = la que corresponde por regla. */
+    private void receiveSingleUnit(
+            ProductionOrderEntity po,
+            ProductionOrderItemEntity item,
+            ProductEntity product,
+            ProductionOrderWarehouseUnitEntity unit,
+            LocationEntity bodega,
+            Long userId,
+            LocalDateTime now,
+            LocationEntity forcedTarget
+    ) throws BusinessException, ResourceNotFoundException {
         if (item.getProductId() == null) {
             throw new BusinessException("La pieza no tiene producto válido para inventario.");
         }
@@ -810,9 +913,11 @@ public class ProductionOrderWarehouseUnitService {
         boolean closedSale = isClosedOnlineSale(item.getOnlineSaleId());
         // OPI (orden interna): la pieza se hizo para un colaborador y el ENVI interno sale solo de Devoluciones.
         boolean internalOpi = "INTERNA".equalsIgnoreCase(po.getOrderType() == null ? "" : po.getOrderType().trim());
-        LocationEntity target = isReserveOrder(po)
-                ? productInventoryService.getOrCreateReserveLocation()
-                : ((closedSale || internalOpi) ? returnsWarehouseLocator.find().orElse(bodega) : bodega);
+        LocationEntity target = forcedTarget != null ? forcedTarget
+                : (isReserveOrder(po)
+                        ? productInventoryService.getOrCreateReserveLocation()
+                        : ((closedSale || internalOpi) ? returnsWarehouseLocator.find().orElse(bodega) : bodega));
+        boolean toReturns = !Objects.equals(target.getId(), bodega.getId());
         boolean alreadyRecorded = productInventoryService.hasProductKardexMovement(
                 "PRODUCTION_ORDER_WH_UNIT",
                 unit.getId(),
@@ -835,7 +940,8 @@ public class ProductionOrderWarehouseUnitService {
                     "PRODUCTION_ORDER_WH_UNIT",
                     unit.getId(),
                     receiptRefNumber,
-                    closedSale ? "Ingreso pieza de venta anulada a Devoluciones"
+                    closedSale ? (toReturns ? "Ingreso pieza de venta anulada a Devoluciones"
+                                    : "Ingreso pieza de venta anulada a Bodega PT")
                             : (internalOpi ? "Ingreso pieza OPI a Devoluciones" : "Ingreso pieza bodega PT"),
                     sizeKey != null && !sizeKey.isBlank() ? sizeKey : null
             );

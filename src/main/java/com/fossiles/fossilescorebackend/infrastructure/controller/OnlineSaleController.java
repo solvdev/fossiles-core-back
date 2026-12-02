@@ -5,6 +5,7 @@ import com.fossiles.fossilescorebackend.application.dto.request.OnlineSaleExchan
 import com.fossiles.fossilescorebackend.application.dto.response.OnlineSaleDailySummaryResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.OnlineSaleReturnPrintResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.OnlineSaleResponse;
+import com.fossiles.fossilescorebackend.application.dto.response.OnlineSaleVoidPreviewResponse;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.exception.ResourceNotFoundException;
 import com.fossiles.fossilescorebackend.application.service.OnlineSaleProductionOrderService;
@@ -160,7 +161,15 @@ public class OnlineSaleController {
             @PathVariable Long id,
             @RequestBody Map<String, String> body) throws ResourceNotFoundException, BusinessException {
         String reason = body.get("reason");
-        return ResponseEntity.ok(saleService.markAsVoid(id, reason));
+        // destination: PT o DEVOLUCIONES (por defecto) — a dónde regresa lo que ya existe físicamente.
+        return ResponseEntity.ok(saleService.markAsVoid(id, reason, body.get("destination")));
+    }
+
+    /** Antes de anular: qué salió de bodega, qué se produjo y qué no; si hay que elegir bodega destino. */
+    @GetMapping("/{id}/void-preview")
+    public ResponseEntity<OnlineSaleVoidPreviewResponse> previewVoid(@PathVariable Long id)
+            throws ResourceNotFoundException, BusinessException {
+        return ResponseEntity.ok(saleService.previewVoid(id));
     }
 
     /** Anula despacho ENVIADO: stock a bodega devoluciones; venta vuelve a PRODUCIDO / EN_PRODUCCION. */
