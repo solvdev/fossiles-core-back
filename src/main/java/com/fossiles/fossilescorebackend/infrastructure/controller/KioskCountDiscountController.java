@@ -21,11 +21,11 @@ import org.springframework.web.bind.annotation.RestController;
 import java.time.LocalDate;
 
 /**
- * Contabilidad > Calendario > Descuentos: descuentos a encargadas escritos a mano por quincena de cobro, y consulta de
+ * Contabilidad > Descuentos: descuentos a empleados escritos a mano por quincena de cobro, y consulta de
  * las diferencias de los conteos cerrados en esa quincena.
  */
 @RestController
-@RequestMapping("/api/kiosk-count-calendar/discounts")
+@RequestMapping("/api/employee-discounts")
 @RequiredArgsConstructor
 public class KioskCountDiscountController {
 
