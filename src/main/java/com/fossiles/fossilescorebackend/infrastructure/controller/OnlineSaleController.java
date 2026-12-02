@@ -61,7 +61,8 @@ public class OnlineSaleController {
 
     @PutMapping("/{id}")
     public ResponseEntity<OnlineSaleResponse> update(@PathVariable Long id,
-                                                     @RequestBody OnlineSaleRequest request) throws ResourceNotFoundException {
+                                                     @RequestBody OnlineSaleRequest request)
+            throws ResourceNotFoundException, BusinessException {
         return ResponseEntity.ok(saleService.update(id, request));
     }
 
