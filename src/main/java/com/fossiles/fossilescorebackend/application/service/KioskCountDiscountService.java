@@ -31,7 +31,8 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * «Reporte de Descuentos en Kioscos»: lo que contabilidad le descuenta a cada encargada en una quincena.
+ * Contabilidad > Descuentos: lo que se le descuenta a cada empleado (encargadas de kiosco y cualquier otro) en una
+ * quincena, con el formato del «Reporte de Descuentos en Kioscos».
  * <p>
  * Los descuentos se escriben <b>a mano</b> (tabla {@code kiosk_discount}): por los cruces de mercadería (faltante de un
  * color que se compensa con sobrante de otro) el sistema no puede decidirlos. Como en la hoja de contabilidad:
@@ -47,20 +48,25 @@ public class KioskCountDiscountService {
     /** Conteos sin cerrar que se avisan: los que terminaron hasta este número de días antes de la quincena. */
     private static final int PENDING_LOOKBACK_DAYS = 45;
 
+    /** Cargos que se eligen en el descuento (lista fija de contabilidad, no el puesto de la ficha). */
+    public static final List<String> ROLES = List.of("Vendedora", "Suplente", "Facturación", "Venta en Línea",
+            "Control de Calidad", "Supervisoras", "Operaciones", "Contabilidad", "Recepción", "Bodega de Despacho");
+
     private final JdbcTemplate jdbc;
-    private final KioskCountCalendarAccessGuard guard;
+    private final EmployeeDiscountAccessGuard guard;
     private final KioscoInventoryCountService countService;
 
     // ───────────────────────── registro manual ─────────────────────────
 
     public record DiscountRequest(Integer chargeYear, Integer chargeMonth, Integer chargeHalf, Long locationId,
-                                  String kioskName, String role, String personName, String concept,
+                                  String kioskName, String role, Long employeeId, String personName, String concept,
                                   String description, BigDecimal units, BigDecimal unitPrice, BigDecimal total,
                                   String observations, Long countId) {
     }
 
     public record DiscountEntry(Long id, int chargeYear, int chargeMonth, int chargeHalf, Long locationId,
-                                String kioskName, String role, String personName, String concept, String description,
+                                String kioskName, String role, Long employeeId, String personName, String concept,
+                                String description,
                                 BigDecimal units, BigDecimal unitPrice, BigDecimal total, String observations,
                                 Long countId, String createdBy, LocalDateTime createdAt, String updatedBy,
                                 LocalDateTime updatedAt) {
@@ -74,7 +80,8 @@ public class KioskCountDiscountService {
     public record KioskOption(Long locationId, String name, String encargada) {
     }
 
-    public record StaffOption(String name, String position) {
+    /** Empleado activo: el puesto y el área solo ayudan a encontrarlo; el cargo del descuento se elige aparte. */
+    public record StaffOption(Long id, String name, String position, String department, Long kioskLocationId) {
     }
 
     public record ProductOption(Long id, String code, String name, BigDecimal price) {
@@ -83,13 +90,7 @@ public class KioskCountDiscountService {
     public DiscountListResponse list(Integer year, Integer month, Integer half) throws BusinessException {
         guard.assertCanView();
         validateQuincena(year, month, half);
-        boolean canEdit;
-        try {
-            guard.assertCanGenerate();
-            canEdit = true;
-        } catch (BusinessException e) {
-            canEdit = false;
-        }
+        boolean canEdit = guard.canEdit();
 
         List<DiscountEntry> rows = jdbc.query("SELECT d.*, cu.first_name AS cf, cu.last_name AS cl, cu.username AS cun, "
                         + "uu.first_name AS uf, uu.last_name AS ul, uu.username AS uun "
@@ -108,10 +109,15 @@ public class KioskCountDiscountService {
                 (rs, i) -> new KioskOption(rs.getLong("id"), rs.getString("name"),
                         fullName(rs.getString("first_name"), rs.getString("last_name"), rs.getString("username"))));
 
-        List<StaffOption> staff = jdbc.query("SELECT TRIM(CONCAT(first_name, ' ', last_name)) AS name, position "
-                        + "FROM employee WHERE status = 'active' AND UPPER(COALESCE(position, '')) LIKE '%KIOSC%' "
-                        + "ORDER BY 1",
-                (rs, i) -> new StaffOption(rs.getString("name"), rs.getString("position")));
+        List<StaffOption> staff = jdbc.query("SELECT e.id, TRIM(CONCAT(e.first_name, ' ', e.last_name)) AS name, "
+                        + "e.position, d.name AS department, e.kiosk_location_id "
+                        + "FROM employee e LEFT JOIN department d ON d.id = e.department_id "
+                        + "WHERE e.status = 'active' ORDER BY 2",
+                (rs, i) -> {
+                    long kiosk = rs.getLong("kiosk_location_id");
+                    return new StaffOption(rs.getLong("id"), rs.getString("name"), rs.getString("position"),
+                            rs.getString("department"), rs.wasNull() ? null : kiosk);
+                });
 
         List<ProductOption> products = jdbc.query("SELECT id, code, name, sale_price FROM product ORDER BY name",
                 (rs, i) -> new ProductOption(rs.getLong("id"), rs.getString("code"), rs.getString("name"),
@@ -122,16 +128,16 @@ public class KioskCountDiscountService {
 
     @Transactional
     public DiscountListResponse create(DiscountRequest request) throws BusinessException {
-        Long userId = guard.assertCanGenerate();
+        Long userId = guard.assertCanEdit();
         Clean c = clean(request);
         KeyHolder keys = new GeneratedKeyHolder();
         jdbc.update(con -> {
             PreparedStatement ps = con.prepareStatement("INSERT INTO kiosk_discount (charge_year, charge_month, "
                     + "charge_half, location_id, kiosk_name, role, person_name, concept, description, units, "
-                    + "unit_price, total, observations, count_id, created_by, created_at) "
-                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())", Statement.RETURN_GENERATED_KEYS);
+                    + "unit_price, total, observations, count_id, employee_id, created_by, created_at) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())", Statement.RETURN_GENERATED_KEYS);
             bind(ps, c);
-            ps.setLong(15, userId);
+            ps.setLong(16, userId);
             return ps;
         }, keys);
         return list(c.year, c.month, c.half);
@@ -139,17 +145,17 @@ public class KioskCountDiscountService {
 
     @Transactional
     public DiscountListResponse update(Long id, DiscountRequest request) throws BusinessException {
-        Long userId = guard.assertCanGenerate();
+        Long userId = guard.assertCanEdit();
         assertExists(id);
         Clean c = clean(request);
         jdbc.update(con -> {
             PreparedStatement ps = con.prepareStatement("UPDATE kiosk_discount SET charge_year = ?, charge_month = ?, "
                     + "charge_half = ?, location_id = ?, kiosk_name = ?, role = ?, person_name = ?, concept = ?, "
                     + "description = ?, units = ?, unit_price = ?, total = ?, observations = ?, count_id = ?, "
-                    + "updated_by = ?, updated_at = NOW() WHERE id = ?");
+                    + "employee_id = ?, updated_by = ?, updated_at = NOW() WHERE id = ?");
             bind(ps, c);
-            ps.setLong(15, userId);
-            ps.setLong(16, id);
+            ps.setLong(16, userId);
+            ps.setLong(17, id);
             return ps;
         });
         return list(c.year, c.month, c.half);
@@ -157,7 +163,7 @@ public class KioskCountDiscountService {
 
     @Transactional
     public DiscountListResponse delete(Long id) throws BusinessException {
-        guard.assertCanGenerate();
+        guard.assertCanEdit();
         List<int[]> quincena = jdbc.query("SELECT charge_year, charge_month, charge_half FROM kiosk_discount WHERE id = ?",
                 (rs, i) -> new int[]{rs.getInt(1), rs.getInt(2), rs.getInt(3)}, id);
         if (quincena.isEmpty()) {
@@ -170,7 +176,8 @@ public class KioskCountDiscountService {
 
     private record Clean(int year, int month, int half, Long locationId, String kioskName, String role,
                          String personName, String concept, String description, BigDecimal units,
-                         BigDecimal unitPrice, BigDecimal total, String observations, Long countId) {
+                         BigDecimal unitPrice, BigDecimal total, String observations, Long countId,
+                         Long employeeId) {
     }
 
     private Clean clean(DiscountRequest r) throws BusinessException {
@@ -184,7 +191,11 @@ public class KioskCountDiscountService {
             kiosk = names.isEmpty() ? null : names.get(0);
         }
         if (kiosk == null) {
-            throw new BusinessException("Indica el kiosco.");
+            throw new BusinessException("Indica el kiosco o área.");
+        }
+        String role = ROLES.stream().filter(x -> x.equalsIgnoreCase(nz(r.role()).trim())).findFirst().orElse(null);
+        if (role == null) {
+            throw new BusinessException("Elige el cargo de la lista: " + String.join(", ", ROLES) + ".");
         }
         String person = blankToNull(r.personName());
         if (person == null) {
@@ -213,9 +224,9 @@ public class KioskCountDiscountService {
             throw new BusinessException("El total del descuento no puede ser Q 0.00.");
         }
         return new Clean(r.chargeYear(), r.chargeMonth(), r.chargeHalf(), r.locationId(), limit(kiosk, 120),
-                limit(blankToNull(r.role()), 60), limit(person, 150), limit(concept, 200),
+                role, limit(person, 150), limit(concept, 200),
                 limit(blankToNull(r.description()), 300), units, price, total, blankToNull(r.observations()),
-                r.countId());
+                r.countId(), r.employeeId());
     }
 
     private static void bind(PreparedStatement ps, Clean c) throws SQLException {
@@ -233,6 +244,7 @@ public class KioskCountDiscountService {
         ps.setBigDecimal(12, c.total());
         ps.setString(13, c.observations());
         setLong(ps, 14, c.countId());
+        setLong(ps, 15, c.employeeId());
     }
 
     private static void setLong(PreparedStatement ps, int index, Long value) throws SQLException {
@@ -262,9 +274,11 @@ public class KioskCountDiscountService {
         Long locationId = rs.wasNull() ? null : location;
         long count = rs.getLong("count_id");
         Long countId = rs.wasNull() ? null : count;
+        long employee = rs.getLong("employee_id");
+        Long employeeId = rs.wasNull() ? null : employee;
         return new DiscountEntry(rs.getLong("id"), rs.getInt("charge_year"), rs.getInt("charge_month"),
                 rs.getInt("charge_half"), locationId, rs.getString("kiosk_name"), rs.getString("role"),
-                rs.getString("person_name"), rs.getString("concept"), rs.getString("description"),
+                employeeId, rs.getString("person_name"), rs.getString("concept"), rs.getString("description"),
                 rs.getBigDecimal("units"), rs.getBigDecimal("unit_price"), rs.getBigDecimal("total"),
                 rs.getString("observations"), countId,
                 fullName(rs.getString("cf"), rs.getString("cl"), rs.getString("cun")),
