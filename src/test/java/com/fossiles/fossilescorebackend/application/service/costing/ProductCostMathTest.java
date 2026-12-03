@@ -11,7 +11,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class ProductCostMathTest {
 
-    private static final Rates RATES = new Rates(new BigDecimal("8.50"), new BigDecimal("47.30"), new BigDecimal("55.00"));
+    private static final Rates RATES = new Rates(new BigDecimal("8.50"), new BigDecimal("17.40"),
+            new BigDecimal("47.30"), new BigDecimal("55.00"));
 
     private static BigDecimal d(String v) {
         return new BigDecimal(v);
@@ -62,6 +63,7 @@ class ProductCostMathTest {
                 leather, null, RATES);
         assertThat(r.leatherSqft()).isEqualByComparingTo("1.50");
         assertThat(r.laborCost()).isEqualByComparingTo("11.00");
+        assertThat(r.leatherCost()).isEqualByComparingTo("26.10"); // cuero de cincho, no el de bolsas
         assertThat(r.colors()).isEmpty();
         assertThat(r.flags()).contains(ProductCostMath.FLAG_NO_BOM);
     }

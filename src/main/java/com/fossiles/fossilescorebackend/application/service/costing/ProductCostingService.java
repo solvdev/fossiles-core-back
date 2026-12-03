@@ -23,7 +23,7 @@ import java.time.LocalDate;
 import java.util.*;
 
 /**
- * Costeo de productos: precio del cuero (promedio de proveedores), mano de obra, costo de materiales en lote,
+ * Costeo de productos: precio del cuero (promedio de proveedores; cinchos aparte), mano de obra, costo de materiales en lote,
  * costo por producto y versiones con fecha que usa el costo de lo vendido.
  */
 @Slf4j
@@ -45,14 +45,17 @@ public class ProductCostingService {
         return settings(engine.currentRates());
     }
 
-    /** Precio promedio vigente del cuero (lo usa la ficha de receta del producto). */
+    /** Precios promedio vigentes del cuero (general y de cinchos): ficha de receta y Control de Cuero. */
     @Transactional(readOnly = true)
     public Map<String, Object> leatherPrice() {
         CurrentRates rates = engine.currentRates();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("pricePerSqft", rates.rates().leatherPrice());
         out.put("isDefault", rates.leatherDefault());
-        out.put("suppliers", rates.leatherPrices().stream().filter(ProductCostEngine.LeatherPriceRow::active).count());
+        out.put("suppliers", rates.leatherPrices().stream().filter(p -> p.active() && !p.cincho()).count());
+        out.put("cinchoPricePerSqft", rates.rates().cinchoLeatherPrice());
+        out.put("cinchoIsDefault", rates.cinchoLeatherDefault());
+        out.put("cinchoSuppliers", rates.leatherPrices().stream().filter(p -> p.active() && p.cincho()).count());
         return out;
     }
 
@@ -78,8 +81,8 @@ public class ProductCostingService {
             }
             clean.add(p);
         }
-        if (clean.stream().noneMatch(p -> !Boolean.FALSE.equals(p.active()))) {
-            throw new BusinessException("Deje al menos un proveedor activo para calcular el promedio del cuero.");
+        if (clean.stream().noneMatch(p -> !Boolean.TRUE.equals(p.cincho()) && !Boolean.FALSE.equals(p.active()))) {
+            throw new BusinessException("Deje al menos un proveedor activo para calcular el promedio del cuero de bolsas.");
         }
         Long userId = guard.currentUserId();
         jdbc.update("DELETE FROM cost_leather_price", new MapSqlParameterSource());
@@ -93,35 +96,43 @@ public class ProductCostingService {
             }
             jdbc.update("""
                     INSERT INTO cost_leather_price (supplier_id, supplier_name, price_per_sqft, active, sort_order,
-                                                    updated_at, updated_by)
-                    VALUES (:sid, :name, :price, :active, :ord, :now, :uid)
+                                                    updated_at, updated_by, leather_type)
+                    VALUES (:sid, :name, :price, :active, :ord, :now, :uid, :type)
                     """, new MapSqlParameterSource()
                     .addValue("sid", p.supplierId()).addValue("name", name)
                     .addValue("price", p.pricePerSqft().setScale(4, RoundingMode.HALF_UP))
                     .addValue("active", !Boolean.FALSE.equals(p.active())).addValue("ord", order++)
-                    .addValue("now", Timestamp.valueOf(GuatemalaDateTime.now())).addValue("uid", userId));
+                    .addValue("now", Timestamp.valueOf(GuatemalaDateTime.now())).addValue("uid", userId)
+                    .addValue("type", Boolean.TRUE.equals(p.cincho())
+                            ? ProductCostEngine.LEATHER_CINCHO : ProductCostEngine.LEATHER_GENERAL));
         }
         CurrentRates rates = engine.currentRates();
-        if (!Boolean.FALSE.equals(request.applyToMaterials()) && !rates.leatherDefault()) {
-            applyLeatherPriceToMaterials(rates.rates().leatherPrice(), userId);
+        if (!Boolean.FALSE.equals(request.applyToMaterials())) {
+            if (!rates.leatherDefault()) {
+                applyLeatherPriceToMaterials(rates.rates().leatherPrice(), false, userId);
+            }
+            if (!rates.cinchoLeatherDefault()) {
+                applyLeatherPriceToMaterials(rates.rates().cinchoLeatherPrice(), true, userId);
+            }
         }
         return settings(rates);
     }
 
     /**
      * Pone el promedio como costo unitario de los materiales de cuero (kardex e inventario quedan con el mismo
-     * precio). Si el material tiene cantidad por unidad de compra, ajusta el precio de compra para que el
+     * precio). Cada promedio solo toca los suyos: el de cinchos los de cuero de cincho y el general el resto. Si el material tiene cantidad por unidad de compra, ajusta el precio de compra para que el
      * {@code @PreUpdate} de la entidad no lo vuelva a cambiar.
      */
-    private void applyLeatherPriceToMaterials(BigDecimal price, Long userId) {
+    private void applyLeatherPriceToMaterials(BigDecimal price, boolean cincho, Long userId) {
         jdbc.update("""
                 UPDATE material
                 SET unit_cost = :price,
                     purchase_price = CASE WHEN purchase_quantity > 0 THEN ROUND(:price * purchase_quantity, 2)
                                           ELSE purchase_price END,
                     updated_at = :now, updated_by = COALESCE(:uid, updated_by)
-                WHERE COALESCE(is_primary_leather, FALSE) OR UPPER(name) LIKE 'CUERO%'
-                """, new MapSqlParameterSource("price", price)
+                WHERE (COALESCE(is_primary_leather, FALSE) OR UPPER(name) LIKE 'CUERO%')
+                  AND (UPPER(name) LIKE '%CINCHO%') = :cincho
+                """, new MapSqlParameterSource("price", price).addValue("cincho", cincho)
                 .addValue("now", Timestamp.valueOf(GuatemalaDateTime.now())).addValue("uid", userId));
     }
 
@@ -170,14 +181,16 @@ public class ProductCostingService {
 
     private Settings settings(CurrentRates rates) {
         List<LeatherPrice> prices = rates.leatherPrices().stream()
-                .map(r -> new LeatherPrice(r.id(), r.supplierId(), r.supplierName(), r.price(), r.active(), r.updatedAt()))
+                .map(r -> new LeatherPrice(r.id(), r.supplierId(), r.supplierName(), r.price(), r.active(), r.updatedAt(),
+                        r.cincho()))
                 .toList();
         LaborConfig l = rates.labor();
         Labor labor = new Labor(l.payrollMesas(), l.payrollCinchos(), l.payrollWarehouse(), l.minutesMesas(),
                 l.minutesCinchos(), l.tablesMesas(), l.hourlyMesas(), l.hourlyCinchos(), l.cinchosSource());
         List<VersionSummary> versions = listVersionsInternal();
         VersionSummary current = currentVersion(versions);
-        return new Settings(prices, rates.rates().leatherPrice(), rates.leatherDefault(), labor, current, versions.size());
+        return new Settings(prices, rates.rates().leatherPrice(), rates.leatherDefault(),
+                rates.rates().cinchoLeatherPrice(), rates.cinchoLeatherDefault(), labor, current, versions.size());
     }
 
     // ------------------------------------------------------------------ productos
@@ -374,11 +387,13 @@ public class ProductCostingService {
         List<Computed> computed = engine.computeAll(rates.rates());
         KeyHolder kh = new GeneratedKeyHolder();
         jdbc.update("""
-                INSERT INTO product_cost_version (effective_from, note, leather_price, hourly_cost_mesas,
-                                                  hourly_cost_cinchos, products_count, created_at, created_by)
-                VALUES (:from, :note, :lp, :hm, :hc, 0, :now, :uid)
+                INSERT INTO product_cost_version (effective_from, note, leather_price, leather_price_cinchos,
+                                                  hourly_cost_mesas, hourly_cost_cinchos, products_count,
+                                                  created_at, created_by)
+                VALUES (:from, :note, :lp, :lpc, :hm, :hc, 0, :now, :uid)
                 """, new MapSqlParameterSource("from", from).addValue("note", trim(request == null ? null : request.note(), 255))
-                .addValue("lp", rates.rates().leatherPrice()).addValue("hm", rates.rates().hourlyMesas())
+                .addValue("lp", rates.rates().leatherPrice()).addValue("lpc", rates.rates().cinchoLeatherPrice())
+                .addValue("hm", rates.rates().hourlyMesas())
                 .addValue("hc", rates.rates().hourlyCinchos())
                 .addValue("now", Timestamp.valueOf(GuatemalaDateTime.now())).addValue("uid", guard.currentUserId()),
                 kh, new String[]{"id"});
@@ -430,14 +445,15 @@ public class ProductCostingService {
     private List<VersionSummary> listVersionsInternal() {
         try {
             return jdbc.query("""
-                    SELECT v.id, v.effective_from, v.note, v.leather_price, v.hourly_cost_mesas, v.hourly_cost_cinchos,
-                           v.products_count, v.created_at,
+                    SELECT v.id, v.effective_from, v.note, v.leather_price, v.leather_price_cinchos,
+                           v.hourly_cost_mesas, v.hourly_cost_cinchos, v.products_count, v.created_at,
                            NULLIF(TRIM(COALESCE(u.first_name, '') || ' ' || COALESCE(u.last_name, '')), '') AS full_name,
                            u.username
                     FROM product_cost_version v LEFT JOIN users u ON u.id = v.created_by
                     ORDER BY v.effective_from DESC, v.id DESC
                     """, new MapSqlParameterSource(), (rs, i) -> new VersionSummary(rs.getLong("id"),
                     rs.getDate("effective_from").toLocalDate(), rs.getString("note"), rs.getBigDecimal("leather_price"),
+                    rs.getBigDecimal("leather_price_cinchos"),
                     rs.getBigDecimal("hourly_cost_mesas"), rs.getBigDecimal("hourly_cost_cinchos"),
                     rs.getInt("products_count"),
                     rs.getTimestamp("created_at") == null ? null : rs.getTimestamp("created_at").toLocalDateTime(),

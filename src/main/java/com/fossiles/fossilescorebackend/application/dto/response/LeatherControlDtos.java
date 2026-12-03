@@ -7,8 +7,8 @@ import java.util.List;
 
 /**
  * Respuestas de Control de Cuero ({@code /api/leather/control}): existencias valorizadas, movimientos
- * paginados, kardex con saldo y órdenes que esperan cuero. Todo se valoriza al precio promedio del cuero
- * (el mismo de Costeo de productos).
+ * paginados, kardex con saldo y órdenes que esperan cuero. Se valoriza al precio promedio del cuero de
+ * Costeo de productos: el cuero de cincho con el suyo y el resto con el general.
  */
 public final class LeatherControlDtos {
 
@@ -16,7 +16,12 @@ public final class LeatherControlDtos {
     }
 
     /** Precio con que se valoriza: promedio de los proveedores activos o el de respaldo. */
-    public record Price(BigDecimal pricePerSqft, boolean isDefault, long suppliers) {
+    public record Price(BigDecimal pricePerSqft, boolean isDefault, long suppliers,
+                        BigDecimal cinchoPricePerSqft, boolean cinchoIsDefault, long cinchoSuppliers) {
+        /** Precio que le toca a un cuero según sea de cincho o no. */
+        public BigDecimal forCincho(boolean cincho) {
+            return cincho ? cinchoPricePerSqft : pricePerSqft;
+        }
     }
 
     public record OverviewTotals(BigDecimal stockFt2, BigDecimal stockValue,
@@ -34,7 +39,8 @@ public final class LeatherControlDtos {
                               BigDecimal receivedFt2, BigDecimal deliveredFt2, BigDecimal deliveredValue,
                               BigDecimal pendingFt2, BigDecimal shortageFt2,
                               BigDecimal avgDailyUse, Integer coverageDays,
-                              BigDecimal lastUnitCost, LocalDate lastMovementDate, int movements) {
+                              BigDecimal lastUnitCost, LocalDate lastMovementDate, int movements,
+                              boolean cincho, BigDecimal pricePerSqft) {
     }
 
     public record DailyPoint(LocalDate date, BigDecimal receivedFt2, BigDecimal deliveredFt2) {
