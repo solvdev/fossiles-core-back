@@ -1,5 +1,8 @@
 package com.fossiles.fossilescorebackend.application.service;
 
+import com.fossiles.fossilescorebackend.application.service.costing.KioskCostOfSalesService;
+import com.fossiles.fossilescorebackend.application.service.costing.KioskCostOfSalesService.DayCogs;
+
 import com.fossiles.fossilescorebackend.application.dto.response.KioskFinancialsCompareResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.KioskFinancialsCompletenessResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.KioskFinancialsDailyMatrixResponse;
@@ -57,6 +60,7 @@ public class KioskFinancialsReportService {
     private final KioskGoalModuleReader goalReader;
     private final KioskSupervisorAssignmentReader supervisorReader;
     private final KioskFinancialsSettingsService settingsService;
+    private final KioskCostOfSalesService costOfSalesService;
 
     private record PeriodKey(Long siteId, int year, int month) {
     }
@@ -71,7 +75,13 @@ public class KioskFinancialsReportService {
 
     /** Resultado de un mes (o fraccion de mes) de un sitio. */
     private record MonthCalc(KioskPnlCalculator.Result result, Map<String, BigDecimal> fixedByCategory,
-                             BigDecimal goal, boolean complete) {
+                             BigDecimal goal, boolean complete, BigDecimal productCostReal,
+                             BigDecimal productCostEstimated) {
+    }
+
+    /** Detalle de costo de lo vendido de un sitio y el tramo de fechas al que aplica (null = sin detalle). */
+    private record CogsSlice(NavigableMap<LocalDate, DayCogs> days, LocalDate from, LocalDate to) {
+        static final CogsSlice NONE = new CogsSlice(null, null, null);
     }
 
     // ------------------------------------------------------------------ P&L
@@ -101,6 +111,7 @@ public class KioskFinancialsReportService {
 
         Map<Long, LocalDate> goLive = salesSourceResolver.goLiveEffective(selected);
         Map<Long, SiteSales> sales = salesSourceResolver.resolve(selected, from, to, goLive);
+        Map<Long, NavigableMap<LocalDate, DayCogs>> cogs = costOfSalesService.daily(selected, from, to, goLive);
         List<KioskCostCategoryEntity> categories = categoryRepository.findByActiveTrueOrderBySortOrderAscCodeAsc();
         List<String> requiredCodes = categories.stream().map(KioskCostCategoryEntity::getCode).toList();
         Map<String, Integer> categoryOrder = categoryOrder(categories);
@@ -124,7 +135,7 @@ public class KioskFinancialsReportService {
                         continue;
                     }
                     MonthCalc mc = calcMonth(yd, site.getId(), y, m, monthSales, BigDecimal.ONE, requiredCodes,
-                            mTo.getDayOfMonth(), flatRate);
+                            mTo.getDayOfMonth(), flatRate, slice(cogs, site.getId(), mFrom, mTo));
                     Acc monthAcc = Acc.ofMonth(m, mc, mTo.getDayOfMonth(), ss.daily().subMap(mFrom, true, mTo, true));
                     acc.add(monthAcc);
                 }
@@ -178,6 +189,9 @@ public class KioskFinancialsReportService {
         f.setParticipationPct(KioskPnlCalculator.round4(KioskPnlCalculator.ratio(a.sales, grandSales)));
         f.setVariable(KioskFinancialsPnlResponse.Variable.builder()
                 .productCost(KioskPnlCalculator.round2(a.productCost))
+                .productCostReal(KioskPnlCalculator.round2(a.productCostReal))
+                .productCostEstimated(KioskPnlCalculator.round2(a.productCostEstimated))
+                .productCostPct(KioskPnlCalculator.round4(KioskPnlCalculator.ratio(a.productCost, a.sales)))
                 .salesCommission(KioskPnlCalculator.round2(a.salesCommission))
                 .cardCommission(KioskPnlCalculator.round2(a.cardCommission))
                 .tax(KioskPnlCalculator.round2(a.tax))
@@ -218,6 +232,8 @@ public class KioskFinancialsReportService {
     private static final class Acc {
         BigDecimal sales = BigDecimal.ZERO;
         BigDecimal productCost = BigDecimal.ZERO;
+        BigDecimal productCostReal = BigDecimal.ZERO;
+        BigDecimal productCostEstimated = BigDecimal.ZERO;
         BigDecimal salesCommission = BigDecimal.ZERO;
         BigDecimal cardCommission = BigDecimal.ZERO;
         BigDecimal tax = BigDecimal.ZERO;
@@ -241,6 +257,8 @@ public class KioskFinancialsReportService {
             KioskPnlCalculator.Result r = mc.result();
             a.sales = r.sales();
             a.productCost = r.productCost();
+            a.productCostReal = mc.productCostReal();
+            a.productCostEstimated = mc.productCostEstimated();
             a.salesCommission = r.salesCommission();
             a.cardCommission = r.cardCommission();
             a.tax = r.tax();
@@ -274,6 +292,8 @@ public class KioskFinancialsReportService {
         void add(Acc o) {
             sales = sales.add(o.sales);
             productCost = productCost.add(o.productCost);
+            productCostReal = productCostReal.add(o.productCostReal);
+            productCostEstimated = productCostEstimated.add(o.productCostEstimated);
             salesCommission = salesCommission.add(o.salesCommission);
             cardCommission = cardCommission.add(o.cardCommission);
             tax = tax.add(o.tax);
@@ -414,6 +434,9 @@ public class KioskFinancialsReportService {
         Map<Long, LocalDate> goLive = salesSourceResolver.goLiveEffective(selected);
         Map<Long, SiteSales> sales = salesSourceResolver.resolve(selected, rangeStart, rangeEnd, goLive);
         Map<Long, SiteSales> baseSales = salesSourceResolver.resolve(selected, baseRangeStart, baseRangeEnd, goLive);
+        Map<Long, NavigableMap<LocalDate, DayCogs>> cogs = costOfSalesService.daily(selected, rangeStart, rangeEnd, goLive);
+        Map<Long, NavigableMap<LocalDate, DayCogs>> baseCogs =
+                costOfSalesService.daily(selected, baseRangeStart, baseRangeEnd, goLive);
 
         List<String> requiredCodes = categoryRepository.findByActiveTrueOrderBySortOrderAscCodeAsc().stream()
                 .map(KioskCostCategoryEntity::getCode)
@@ -424,6 +447,7 @@ public class KioskFinancialsReportService {
         List<KioskFinancialsCompareResponse.SiteCompare> siteDtos = new ArrayList<>();
         BigDecimal tSales = BigDecimal.ZERO, tBaseSales = BigDecimal.ZERO;
         BigDecimal tDiff = BigDecimal.ZERO, tBaseDiff = BigDecimal.ZERO;
+        BigDecimal tPc = BigDecimal.ZERO, tBasePc = BigDecimal.ZERO;
         BigDecimal[] mSales = new BigDecimal[13], mBaseSales = new BigDecimal[13];
         BigDecimal[] mCost = new BigDecimal[13], mBaseCost = new BigDecimal[13];
         for (int m = 1; m <= 12; m++) {
@@ -453,6 +477,7 @@ public class KioskFinancialsReportService {
 
             BigDecimal sSales = BigDecimal.ZERO, sBaseSales = BigDecimal.ZERO;
             BigDecimal sCost = BigDecimal.ZERO, sBaseCost = BigDecimal.ZERO;
+            BigDecimal sPc = BigDecimal.ZERO, sBasePc = BigDecimal.ZERO;
             BigDecimal sGoal = null, sBaseGoal = null;
             LocalDate basePeriodFrom = null, basePeriodTo = null;
 
@@ -483,13 +508,17 @@ public class KioskFinancialsReportService {
                     long baseDays = ChronoUnit.DAYS.between(baseSliceFrom, baseSliceTo) + 1;
                     BigDecimal baseFactor = dayFactor(Math.max(baseDays, 0), bym.lengthOfMonth());
 
-                    MonthCalc c = calcMonth(yd, site.getId(), y, m, cur, curFactor, requiredCodes, ym.lengthOfMonth(), null);
-                    MonthCalc b = calcMonth(ybd, site.getId(), by, m, base, baseFactor, requiredCodes, bym.lengthOfMonth(), null);
+                    MonthCalc c = calcMonth(yd, site.getId(), y, m, cur, curFactor, requiredCodes, ym.lengthOfMonth(), null,
+                            slice(cogs, site.getId(), sliceFrom, salesSliceTo));
+                    MonthCalc b = calcMonth(ybd, site.getId(), by, m, base, baseFactor, requiredCodes, bym.lengthOfMonth(), null,
+                            slice(baseCogs, site.getId(), baseSliceFrom, baseSliceTo));
 
                     sSales = sSales.add(cur);
                     sBaseSales = sBaseSales.add(base);
                     sCost = sCost.add(c.result().totalCost());
                     sBaseCost = sBaseCost.add(b.result().totalCost());
+                    sPc = sPc.add(c.result().productCost());
+                    sBasePc = sBasePc.add(b.result().productCost());
                     if (c.goal() != null) {
                         sGoal = sGoal == null ? c.goal() : sGoal.add(c.goal());
                     }
@@ -513,6 +542,8 @@ public class KioskFinancialsReportService {
             tBaseSales = tBaseSales.add(sBaseSales);
             tDiff = tDiff.add(diff);
             tBaseDiff = tBaseDiff.add(baseDiff);
+            tPc = tPc.add(sPc);
+            tBasePc = tBasePc.add(sBasePc);
             siteDtos.add(KioskFinancialsCompareResponse.SiteCompare.builder()
                     .siteId(site.getId()).name(site.getName())
                     .periodFrom(validPeriod ? periodFrom : null)
@@ -529,6 +560,8 @@ public class KioskFinancialsReportService {
                     .baseMargin(KioskPnlCalculator.round4(KioskPnlCalculator.ratio(baseDiff, sBaseSales)))
                     .difference(KioskPnlCalculator.round2(diff))
                     .baseDifference(KioskPnlCalculator.round2(baseDiff))
+                    .productCost(KioskPnlCalculator.round2(sPc))
+                    .baseProductCost(KioskPnlCalculator.round2(sBasePc))
                     .build());
         }
 
@@ -542,6 +575,8 @@ public class KioskFinancialsReportService {
                 .baseMargin(KioskPnlCalculator.round4(KioskPnlCalculator.ratio(tBaseDiff, tBaseSales)))
                 .difference(KioskPnlCalculator.round2(tDiff))
                 .baseDifference(KioskPnlCalculator.round2(tBaseDiff))
+                .productCost(KioskPnlCalculator.round2(tPc))
+                .baseProductCost(KioskPnlCalculator.round2(tBasePc))
                 .build();
 
         // Mensual: acumulado de los sitios evaluados (los excluidos en modo automatico no aportan: 0 ventas y 0 costos).
@@ -590,6 +625,8 @@ public class KioskFinancialsReportService {
         Map<Long, LocalDate> goLive = salesSourceResolver.goLiveEffective(selected);
         Map<Long, SiteSales> sales = salesSourceResolver.resolve(selected, from, to, goLive);
         Map<Long, SiteSales> baseSales = salesSourceResolver.resolve(selected, baseFrom, baseTo, goLive);
+        Map<Long, NavigableMap<LocalDate, DayCogs>> cogs = costOfSalesService.daily(selected, from, to, goLive);
+        Map<Long, NavigableMap<LocalDate, DayCogs>> baseCogs = costOfSalesService.daily(selected, baseFrom, baseTo, goLive);
         List<String> requiredCodes = categoryRepository.findByActiveTrueOrderBySortOrderAscCodeAsc().stream()
                 .map(KioskCostCategoryEntity::getCode)
                 .filter(code -> !KioskExcelParser.OPTIONAL_COST_CODES.contains(code)).toList();
@@ -606,11 +643,13 @@ public class KioskFinancialsReportService {
         List<KioskFinancialsCompareResponse.SiteCompare> siteDtos = new ArrayList<>();
         BigDecimal tSales = BigDecimal.ZERO, tBaseSales = BigDecimal.ZERO;
         BigDecimal tDiff = BigDecimal.ZERO, tBaseDiff = BigDecimal.ZERO;
+        BigDecimal tPc = BigDecimal.ZERO, tBasePc = BigDecimal.ZERO;
         for (KioskSiteEntity site : selected) {
             SiteSales ss = sales.get(site.getId());
             SiteSales bs = baseSales.get(site.getId());
-            SliceTotals cur = sliceTotals(site.getId(), ss, from, to, years, requiredCodes);
-            SliceTotals base = sliceTotals(site.getId(), bs, baseFrom, baseTo, years, requiredCodes);
+            SliceTotals cur = sliceTotals(site.getId(), ss, from, to, years, requiredCodes, cogs.get(site.getId()));
+            SliceTotals base = sliceTotals(site.getId(), bs, baseFrom, baseTo, years, requiredCodes,
+                    baseCogs.get(site.getId()));
             if (requested.isEmpty() && cur.sales.signum() == 0 && base.sales.signum() == 0) {
                 continue;
             }
@@ -621,6 +660,8 @@ public class KioskFinancialsReportService {
             tBaseSales = tBaseSales.add(base.sales);
             tDiff = tDiff.add(diff);
             tBaseDiff = tBaseDiff.add(baseDiff);
+            tPc = tPc.add(cur.productCost);
+            tBasePc = tBasePc.add(base.productCost);
             for (int i = 0; i < dayCount; i++) {
                 if (ss != null && i < curDays) {
                     dayCur[i] = dayCur[i].add(ss.daily().getOrDefault(from.plusDays(i), BigDecimal.ZERO));
@@ -642,6 +683,8 @@ public class KioskFinancialsReportService {
                     .baseMargin(KioskPnlCalculator.round4(KioskPnlCalculator.ratio(baseDiff, base.sales)))
                     .difference(KioskPnlCalculator.round2(diff))
                     .baseDifference(KioskPnlCalculator.round2(baseDiff))
+                    .productCost(KioskPnlCalculator.round2(cur.productCost))
+                    .baseProductCost(KioskPnlCalculator.round2(base.productCost))
                     .build());
         }
 
@@ -655,6 +698,8 @@ public class KioskFinancialsReportService {
                 .baseMargin(KioskPnlCalculator.round4(KioskPnlCalculator.ratio(tBaseDiff, tBaseSales)))
                 .difference(KioskPnlCalculator.round2(tDiff))
                 .baseDifference(KioskPnlCalculator.round2(tBaseDiff))
+                .productCost(KioskPnlCalculator.round2(tPc))
+                .baseProductCost(KioskPnlCalculator.round2(tBasePc))
                 .build();
 
         List<KioskFinancialsCompareResponse.DayCompare> daily = new ArrayList<>(dayCount);
@@ -677,7 +722,8 @@ public class KioskFinancialsReportService {
 
     /** Ventas, costos y meta de un sitio en un rango, mes a mes (los meses sin ventas no cargan costos fijos). */
     private SliceTotals sliceTotals(Long siteId, SiteSales ss, LocalDate from, LocalDate to,
-                                    Map<Integer, YearData> years, List<String> requiredCodes) {
+                                    Map<Integer, YearData> years, List<String> requiredCodes,
+                                    NavigableMap<LocalDate, DayCogs> cogsDays) {
         SliceTotals t = new SliceTotals();
         if (ss == null) {
             return t;
@@ -692,9 +738,10 @@ public class KioskFinancialsReportService {
             BigDecimal factor = dayFactor(ChronoUnit.DAYS.between(sliceFrom, sliceTo) + 1, ym.lengthOfMonth());
             YearData yd = years.computeIfAbsent(ym.getYear(), this::loadYear);
             MonthCalc c = calcMonth(yd, siteId, ym.getYear(), ym.getMonthValue(), monthSales, factor, requiredCodes,
-                    ym.lengthOfMonth(), null);
+                    ym.lengthOfMonth(), null, new CogsSlice(cogsDays, sliceFrom, sliceTo));
             t.sales = t.sales.add(monthSales);
             t.cost = t.cost.add(c.result().totalCost());
+            t.productCost = t.productCost.add(c.result().productCost());
             if (c.goal() != null) {
                 t.goal = t.goal == null ? c.goal() : t.goal.add(c.goal());
             }
@@ -705,6 +752,7 @@ public class KioskFinancialsReportService {
     private static final class SliceTotals {
         BigDecimal sales = BigDecimal.ZERO;
         BigDecimal cost = BigDecimal.ZERO;
+        BigDecimal productCost = BigDecimal.ZERO;
         BigDecimal goal; // null si ningun mes tiene meta
     }
 
@@ -783,9 +831,15 @@ public class KioskFinancialsReportService {
 
     // ------------------------------------------------------------------ Utilidades
 
+    private static CogsSlice slice(Map<Long, NavigableMap<LocalDate, DayCogs>> cogs, Long siteId, LocalDate from,
+                                   LocalDate to) {
+        NavigableMap<LocalDate, DayCogs> days = cogs == null ? null : cogs.get(siteId);
+        return days == null || from.isAfter(to) ? CogsSlice.NONE : new CogsSlice(days, from, to);
+    }
+
     private MonthCalc calcMonth(YearData yd, Long siteId, int year, int month, BigDecimal sales,
                                 BigDecimal factor, List<String> requiredCodes, int daysInMonth,
-                                BigDecimal flatVariableRate) {
+                                BigDecimal flatVariableRate, CogsSlice cogs) {
         PeriodKey key = new PeriodKey(siteId, year, month);
         KioskPeriodConfigEntity cfg = yd.configs.get(key);
         Map<String, BigDecimal> costs = yd.costs.getOrDefault(key, Map.of());
@@ -804,9 +858,24 @@ public class KioskFinancialsReportService {
         // Comision de venta: regla del anio (desde 2026: ventas x tasa y solo si % de meta >= 70 %)
         // Regla del mes: comision del anio (desde 2026 solo con 70 % de la meta) + bono por meta desde sept-2026;
         // el bono se prorratea igual que los costos en periodos parciales.
+        // Costo del producto: costo real de lo vendido en días con POS (versión de costos vigente a la fecha) y el
+        // % configurado solo para lo que no tiene detalle (histórico o productos sin costo). Sin detalle = % como antes.
+        BigDecimal productCost = null;
+        BigDecimal real = BigDecimal.ZERO;
+        BigDecimal estimated = null;
+        if (cogs != null && cogs.days() != null) {
+            KioskCostOfSalesService.Split split = KioskCostOfSalesService.split(sales, cogs.days(), cogs.from(),
+                    cogs.to(), rates.productCostPct());
+            real = split.real();
+            estimated = split.estimated();
+            productCost = split.total();
+        }
         KioskPnlCalculator.Result result = KioskPnlCalculator.calculate(sales, rates, scaled, daysInMonth,
-                flatVariableRate, KioskPnlCalculator.CommissionPolicy.forPeriod(year, month), goal, factor);
-        return new MonthCalc(result, scaled, goal, complete);
+                flatVariableRate, KioskPnlCalculator.CommissionPolicy.forPeriod(year, month), goal, factor, productCost);
+        if (estimated == null) {
+            estimated = result.productCost();
+        }
+        return new MonthCalc(result, scaled, goal, complete, real, estimated);
     }
 
     private YearData loadYear(int year) {
