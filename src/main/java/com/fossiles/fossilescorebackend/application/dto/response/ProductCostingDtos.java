@@ -14,7 +14,7 @@ public final class ProductCostingDtos {
     // ------------------------------------------------------------------ Ajustes
 
     public record LeatherPrice(Long id, Long supplierId, String supplierName, BigDecimal pricePerSqft,
-                               boolean active, LocalDateTime updatedAt) {
+                               boolean active, LocalDateTime updatedAt, boolean cincho) {
     }
 
     /** Planilla y minutos de la configuración de manufactura (mismas claves que Ajustes del sistema). */
@@ -24,15 +24,16 @@ public final class ProductCostingDtos {
     }
 
     public record VersionSummary(Long id, LocalDate effectiveFrom, String note, BigDecimal leatherPrice,
-                                 BigDecimal hourlyMesas, BigDecimal hourlyCinchos, int productsCount,
+                                 BigDecimal cinchoLeatherPrice, BigDecimal hourlyMesas, BigDecimal hourlyCinchos, int productsCount,
                                  LocalDateTime createdAt, String createdBy) {
     }
 
     public record Settings(List<LeatherPrice> leatherPrices, BigDecimal leatherAverage, boolean leatherDefault,
-                           Labor labor, VersionSummary currentVersion, int versionsCount) {
+                           BigDecimal cinchoLeatherAverage, boolean cinchoLeatherDefault, Labor labor, VersionSummary currentVersion, int versionsCount) {
     }
 
-    public record LeatherPriceInput(Long supplierId, String supplierName, BigDecimal pricePerSqft, Boolean active) {
+    public record LeatherPriceInput(Long supplierId, String supplierName, BigDecimal pricePerSqft, Boolean active,
+                                    Boolean cincho) {
     }
 
     public record LeatherPricesRequest(List<LeatherPriceInput> prices, Boolean applyToMaterials) {

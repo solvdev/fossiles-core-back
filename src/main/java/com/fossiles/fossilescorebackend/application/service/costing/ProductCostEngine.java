@@ -25,6 +25,10 @@ public class ProductCostEngine {
     public static final BigDecimal DEFAULT_LEATHER_PRICE = new BigDecimal("7.75");
     public static final String CINCHO_CATEGORY = "FOSS";
 
+    /** Valores de {@code cost_leather_price.leather_type}. */
+    static final String LEATHER_GENERAL = "GENERAL";
+    static final String LEATHER_CINCHO = "CINCHO";
+
     static final String CFG_PAYROLL_MESAS = "MANUFACTURING_PAYROLL_MESAS";
     static final String CFG_PAYROLL_CINCHOS = "MANUFACTURING_PAYROLL_CINCHOS";
     static final String CFG_PAYROLL_WAREHOUSE = "MANUFACTURING_PAYROLL_WAREHOUSE";
@@ -51,38 +55,47 @@ public class ProductCostEngine {
     }
 
     public record LeatherPriceRow(Long id, Long supplierId, String supplierName, BigDecimal price, boolean active,
-                                  java.time.LocalDateTime updatedAt) {
+                                  java.time.LocalDateTime updatedAt, boolean cincho) {
     }
 
+    /** {@code cinchoLeatherDefault}: sin proveedores de cincho, los cinchos usan el precio general. */
     public record CurrentRates(Rates rates, List<LeatherPriceRow> leatherPrices, boolean leatherDefault,
-                               LaborConfig labor) {
+                               boolean cinchoLeatherDefault, LaborConfig labor) {
     }
 
     // ------------------------------------------------------------------ tasas
 
     public CurrentRates currentRates() {
         List<LeatherPriceRow> prices = leatherPrices();
-        BigDecimal avg = ProductCostMath.average(prices.stream().filter(LeatherPriceRow::active)
-                .map(LeatherPriceRow::price).toList());
+        BigDecimal avg = activeAverage(prices, false);
+        BigDecimal cinchoAvg = activeAverage(prices, true);
         boolean def = avg == null;
+        BigDecimal general = def ? DEFAULT_LEATHER_PRICE : avg;
         LaborConfig labor = laborConfig();
-        Rates rates = new Rates(def ? DEFAULT_LEATHER_PRICE : avg, labor.hourlyMesas(), labor.hourlyCinchos());
-        return new CurrentRates(rates, prices, def, labor);
+        Rates rates = new Rates(general, cinchoAvg == null ? general : cinchoAvg, labor.hourlyMesas(),
+                labor.hourlyCinchos());
+        return new CurrentRates(rates, prices, def, cinchoAvg == null, labor);
+    }
+
+    private static BigDecimal activeAverage(List<LeatherPriceRow> prices, boolean cincho) {
+        return ProductCostMath.average(prices.stream().filter(p -> p.active() && p.cincho() == cincho)
+                .map(LeatherPriceRow::price).toList());
     }
 
     public List<LeatherPriceRow> leatherPrices() {
         try {
             return jdbc.query("""
                     SELECT lp.id, lp.supplier_id, COALESCE(s.name, lp.supplier_name) AS supplier_name,
-                           lp.price_per_sqft, lp.active, lp.updated_at
+                           lp.price_per_sqft, lp.active, lp.updated_at, lp.leather_type
                     FROM cost_leather_price lp LEFT JOIN supplier s ON s.id = lp.supplier_id
                     ORDER BY lp.sort_order, lp.id
                     """, new MapSqlParameterSource(), (rs, i) -> new LeatherPriceRow(
                     rs.getLong("id"), (Long) rs.getObject("supplier_id", Long.class), rs.getString("supplier_name"),
                     rs.getBigDecimal("price_per_sqft"), rs.getBoolean("active"),
-                    rs.getTimestamp("updated_at") == null ? null : rs.getTimestamp("updated_at").toLocalDateTime()));
+                    rs.getTimestamp("updated_at") == null ? null : rs.getTimestamp("updated_at").toLocalDateTime(),
+                    LEATHER_CINCHO.equalsIgnoreCase(rs.getString("leather_type"))));
         } catch (DataAccessException e) {
-            log.warn("cost_leather_price no disponible (¿falta migration-costeo-productos.sql?): {}", e.getMessage());
+            log.warn("cost_leather_price no disponible (¿falta migration-costeo-productos.sql o migration-costeo-cuero-cinchos.sql?): {}", e.getMessage());
             return List.of();
         }
     }

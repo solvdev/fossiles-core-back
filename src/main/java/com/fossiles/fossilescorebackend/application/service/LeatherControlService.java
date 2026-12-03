@@ -3,6 +3,7 @@ package com.fossiles.fossilescorebackend.application.service;
 import com.fossiles.fossilescorebackend.application.dto.response.LeatherControlDtos.*;
 import com.fossiles.fossilescorebackend.application.dto.response.LeatherQueueTaskResponse;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
+import com.fossiles.fossilescorebackend.application.service.costing.ProductCostMath;
 import com.fossiles.fossilescorebackend.application.service.costing.ProductCostingService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -23,7 +24,7 @@ import java.util.*;
 /**
  * Control de Cuero: lecturas agregadas en SQL (sin una consulta por fila) para la pantalla
  * {@code /leather-inventory}. Las existencias, entregas y lo pendiente se valorizan al precio promedio
- * del cuero de Costeo de productos.
+ * del cuero de Costeo de productos (el cuero de cincho, al promedio de cinchos).
  *
  * <p>El saldo del kardex se ancla a la existencia actual ({@code leather_inventory}) y se reconstruye
  * hacia atrás con los movimientos vigentes (ENTRADA suma, SALIDA resta; los ANULADO no mueven porque
@@ -51,13 +52,22 @@ public class LeatherControlService {
             Map<String, Object> raw = productCostingService.leatherPrice();
             BigDecimal p = toBig(raw.get("pricePerSqft"));
             boolean def = Boolean.TRUE.equals(raw.get("isDefault"));
-            Object s = raw.get("suppliers");
-            long suppliers = s instanceof Number n ? n.longValue() : 0L;
-            return new Price(p == null ? ZERO : p, def, suppliers);
+            BigDecimal cp = toBig(raw.get("cinchoPricePerSqft"));
+            boolean cDef = Boolean.TRUE.equals(raw.get("cinchoIsDefault"));
+            return new Price(p == null ? ZERO : p, def, toCount(raw.get("suppliers")),
+                    cp == null ? ZERO : cp, cDef, toCount(raw.get("cinchoSuppliers")));
         } catch (RuntimeException e) {
             log.warn("Precio del cuero no disponible: {}", e.getMessage());
-            return new Price(ZERO, true, 0L);
+            return new Price(ZERO, true, 0L, ZERO, true, 0L);
         }
+    }
+
+    private static long toCount(Object v) {
+        return v instanceof Number n ? n.longValue() : 0L;
+    }
+
+    private static BigDecimal priceFor(Price price, String materialName) {
+        return price.forCincho(ProductCostMath.isCinchoLeatherName(materialName));
     }
 
     // ─── Resumen ──────────────────────────────────────────────────────────────
@@ -68,7 +78,6 @@ public class LeatherControlService {
         from = range[0];
         to = range[1];
         Price price = price();
-        BigDecimal p = price.pricePerSqft();
 
         MapSqlParameterSource params = new MapSqlParameterSource()
                 .addValue("from", from).addValue("to", to)
@@ -115,6 +124,7 @@ public class LeatherControlService {
 
         List<OverviewRow> rows = new ArrayList<>();
         BigDecimal stock = ZERO, rec = ZERO, recCost = ZERO, del = ZERO, pend = ZERO;
+        BigDecimal stockValue = ZERO, recValue = ZERO, delValue = ZERO, pendValue = ZERO;
         int withStock = 0, outOfStock = 0, shortages = 0, nRec = 0, nDel = 0;
         for (Object[] r : base) {
             Long materialId = (Long) r[0];
@@ -129,9 +139,15 @@ public class LeatherControlService {
             Integer coverage = avgDaily.signum() > 0 && qty.signum() > 0
                     ? qty.divide(avgDaily, 0, RoundingMode.DOWN).intValue() : null;
             int movements = (Integer) r[10] + (Integer) r[11];
+            boolean cincho = ProductCostMath.isCinchoLeatherName((String) r[1]);
+            BigDecimal p = price.forCincho(cincho);
             rows.add(new OverviewRow(materialId, (String) r[1], (String) r[2], (Long) r[3], (String) r[4],
                     (Boolean) r[5], qty, money(qty, p), rFt2, dFt2, money(dFt2, p), pendFt2, shortage,
-                    avgDaily, coverage, (BigDecimal) r[14], (LocalDate) r[13], movements));
+                    avgDaily, coverage, (BigDecimal) r[14], (LocalDate) r[13], movements, cincho, p));
+            stockValue = stockValue.add(money(qty, p));
+            recValue = recValue.add(money(rFt2, p));
+            delValue = delValue.add(money(dFt2, p));
+            pendValue = pendValue.add(money(pendFt2, p));
             stock = stock.add(qty);
             rec = rec.add(rFt2);
             recCost = recCost.add((BigDecimal) r[8]);
@@ -143,8 +159,16 @@ public class LeatherControlService {
             if (shortage.signum() > 0) shortages++;
         }
         // Lo que piden cueros sin fila de inventario también cuenta como pendiente.
-        for (Map.Entry<Long, BigDecimal> e : pending.ft2.entrySet()) {
-            if (base.stream().noneMatch(r -> e.getKey().equals(r[0]))) pend = pend.add(e.getValue());
+        Map<Long, BigDecimal> withoutStock = new HashMap<>(pending.ft2);
+        base.forEach(r -> withoutStock.remove((Long) r[0]));
+        if (!withoutStock.isEmpty()) {
+            Set<Long> cinchoIds = new HashSet<>(jdbc.queryForList(
+                    "SELECT id FROM material WHERE id IN (:ids) AND UPPER(name) LIKE '%CINCHO%'",
+                    new MapSqlParameterSource("ids", withoutStock.keySet()), Long.class));
+            for (Map.Entry<Long, BigDecimal> e : withoutStock.entrySet()) {
+                pend = pend.add(e.getValue());
+                pendValue = pendValue.add(money(e.getValue(), price.forCincho(cinchoIds.contains(e.getKey()))));
+            }
         }
 
         List<DailyPoint> daily = jdbc.query("""
@@ -158,8 +182,8 @@ public class LeatherControlService {
                 """, params, (rs, i) -> new DailyPoint(rs.getObject("movement_date", LocalDate.class),
                 rs.getBigDecimal("rec"), rs.getBigDecimal("del")));
 
-        OverviewTotals totals = new OverviewTotals(stock, money(stock, p), rec, money(rec, p), recCost,
-                del, money(del, p), pend, money(pend, p), pending.tasks, pending.noRecipe,
+        OverviewTotals totals = new OverviewTotals(stock, stockValue, rec, recValue, recCost,
+                del, delValue, pend, pendValue, pending.tasks, pending.noRecipe,
                 rows.size(), withStock, outOfStock, shortages, nRec, nDel);
         return new Overview(from, to, price, totals, rows, daily);
     }
@@ -244,13 +268,18 @@ public class LeatherControlService {
                 SELECT COUNT(*) AS n,
                        COALESCE(SUM(lm.quantity) FILTER (WHERE lm.movement_type = 'ENTRADA'), 0) AS rec,
                        COALESCE(SUM(lm.quantity) FILTER (WHERE lm.movement_type = 'SALIDA'), 0) AS del,
-                       COUNT(*) FILTER (WHERE lm.movement_type = 'ANULADO') AS cancelled
+                       COUNT(*) FILTER (WHERE lm.movement_type = 'ANULADO') AS cancelled,
+                       COALESCE(SUM(lm.quantity) FILTER (WHERE lm.movement_type = 'ENTRADA'
+                                                         AND UPPER(m.name) LIKE '%CINCHO%'), 0) AS rec_cincho,
+                       COALESCE(SUM(lm.quantity) FILTER (WHERE lm.movement_type = 'SALIDA'
+                                                         AND UPPER(m.name) LIKE '%CINCHO%'), 0) AS del_cincho
                 """ + MOVEMENT_FROM + where, params, (rs, i) -> new Object[]{
-                rs.getLong("n"), rs.getBigDecimal("rec"), rs.getBigDecimal("del"), rs.getInt("cancelled")});
+                rs.getLong("n"), rs.getBigDecimal("rec"), rs.getBigDecimal("del"), rs.getInt("cancelled"),
+                rs.getBigDecimal("rec_cincho"), rs.getBigDecimal("del_cincho")});
         long total = (Long) sum[0];
-        BigDecimal p = price.pricePerSqft();
-        MovementSummary summary = new MovementSummary((int) total, (BigDecimal) sum[1], money((BigDecimal) sum[1], p),
-                (BigDecimal) sum[2], money((BigDecimal) sum[2], p), (Integer) sum[3]);
+        MovementSummary summary = new MovementSummary((int) total,
+                (BigDecimal) sum[1], splitMoney((BigDecimal) sum[1], (BigDecimal) sum[4], price),
+                (BigDecimal) sum[2], splitMoney((BigDecimal) sum[2], (BigDecimal) sum[5], price), (Integer) sum[3]);
 
         params.addValue("limit", sz).addValue("offset", (long) pg * sz);
         List<Movement> items = jdbc.query("""
@@ -264,16 +293,17 @@ public class LeatherControlService {
                 """ + MOVEMENT_FROM + where + """
                  ORDER BY lm.movement_date DESC, lm.created_at DESC NULLS LAST, lm.id DESC
                  LIMIT :limit OFFSET :offset
-                """, params, (rs, i) -> movement(rs, p));
+                """, params, (rs, i) -> movement(rs, price));
         return new MovementPage(items, pg, sz, total, summary, price);
     }
 
-    private static Movement movement(ResultSet rs, BigDecimal price) throws SQLException {
+    private static Movement movement(ResultSet rs, Price price) throws SQLException {
         BigDecimal qty = nz(rs.getBigDecimal("quantity"));
         Timestamp created = rs.getTimestamp("created_at");
         return new Movement(rs.getLong("id"), rs.getString("movement_type"), rs.getLong("material_id"),
                 rs.getString("material_name"), rs.getString("material_sku"), rs.getString("color_name"),
-                qty, rs.getBigDecimal("unit_cost"), rs.getBigDecimal("total_cost"), money(qty, price),
+                qty, rs.getBigDecimal("unit_cost"), rs.getBigDecimal("total_cost"),
+                money(qty, priceFor(price, rs.getString("material_name"))),
                 rs.getObject("movement_date", LocalDate.class),
                 rs.getObject("supplier_id", Long.class), rs.getString("supplier_name"), rs.getString("purchase_document"),
                 rs.getObject("production_order_id", Long.class), rs.getString("po_code"), rs.getString("order_type"),
@@ -292,7 +322,6 @@ public class LeatherControlService {
         from = range[0];
         to = range[1];
         Price price = price();
-        BigDecimal p = price.pricePerSqft();
         MapSqlParameterSource params = new MapSqlParameterSource()
                 .addValue("materialId", materialId).addValue("from", from).addValue("to", to);
 
@@ -310,6 +339,7 @@ public class LeatherControlService {
                 rs.getString("color_name"), rs.getBigDecimal("stock"), rs.getBigDecimal("net_after")});
         if (head.isEmpty()) throw new BusinessException("No existe el cuero " + materialId + ".");
         Object[] h = head.get(0);
+        BigDecimal p = priceFor(price, (String) h[0]);
         BigDecimal stock = (BigDecimal) h[3];
         BigDecimal closing = stock.subtract((BigDecimal) h[4]);
 
@@ -324,7 +354,7 @@ public class LeatherControlService {
                 """ + MOVEMENT_FROM + """
                  WHERE lm.material_id = :materialId AND lm.movement_date BETWEEN :from AND :to
                  ORDER BY lm.movement_date, lm.created_at NULLS FIRST, lm.id
-                """, params, (rs, i) -> movement(rs, p));
+                """, params, (rs, i) -> movement(rs, price));
 
         BigDecimal in = ZERO, out = ZERO;
         for (Movement m : movs) {
@@ -448,6 +478,12 @@ public class LeatherControlService {
             throw new BusinessException("El rango máximo es de 3 años.");
         }
         return new LocalDate[]{f, t};
+    }
+
+    /** Valor de un total de pies² del que {@code cinchoFt2} es cuero de cincho. */
+    static BigDecimal splitMoney(BigDecimal totalFt2, BigDecimal cinchoFt2, Price price) {
+        return money(nz(totalFt2).subtract(nz(cinchoFt2)), price.pricePerSqft())
+                .add(money(nz(cinchoFt2), price.cinchoPricePerSqft()));
     }
 
     static BigDecimal money(BigDecimal ft2, BigDecimal price) {
