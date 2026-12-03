@@ -531,7 +531,8 @@ public class OnlineSaleLedgerService {
 
     static String normalizeSocial(String raw) {
         String t = foldUpper(raw);
-        if (t.startsWith("WHATS") || t.equals("WA") || t.equals("WSP")) return "WHATSAPP";
+        // Dos líneas de WhatsApp: WHATSAPP (WhatsApp 1, la de siempre) y WHATSAPP_2.
+        if (t.startsWith("WHATS") || t.matches("(WA|WSP) ?[12]?")) return t.endsWith("2") ? "WHATSAPP_2" : "WHATSAPP";
         if (t.startsWith("FACE") || t.equals("FB")) return "FACEBOOK";
         if (t.startsWith("INSTA") || t.equals("IG")) return "INSTAGRAM";
         if (t.startsWith("TIK")) return "TIKTOK";
