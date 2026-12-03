@@ -52,8 +52,11 @@ public final class RecipeBulkDtos {
                                    BigDecimal leatherConsumption, List<LeatherColor> colors) {
     }
 
-    /** colorId null = todos los colores del producto (y el consumo general del producto). */
-    public record LeatherUpdate(Long productId, Long colorId, BigDecimal qtyPerUnit) {
+    /**
+     * allColors = todos los colores del producto y su consumo general; si no, solo la fila de colorId
+     * (colorId null = la fila sin color).
+     */
+    public record LeatherUpdate(Long productId, Long colorId, boolean allColors, BigDecimal qtyPerUnit) {
     }
 
     public record LeatherBulkRequest(List<LeatherUpdate> updates) {

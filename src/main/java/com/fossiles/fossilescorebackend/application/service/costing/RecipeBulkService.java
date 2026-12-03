@@ -283,12 +283,16 @@ public class RecipeBulkService {
             }
             BigDecimal qty = requireQty(u.qtyPerUnit(), "Los pie² por unidad");
             MapSqlParameterSource p = new MapSqlParameterSource("p", u.productId()).addValue("q", qty);
-            if (u.colorId() == null) {
+            if (u.allColors()) {
                 int n = jdbc.update("UPDATE product_variant_leather SET qty_per_unit = :q WHERE product_id = :p", p);
                 jdbc.update("UPDATE product SET leather_consumption = :q WHERE id = :p", p);
                 changed += Math.max(n, 1);
             } else {
-                int n = jdbc.update("""
+                int n = u.colorId() == null
+                        ? jdbc.update("""
+                        UPDATE product_variant_leather SET qty_per_unit = :q WHERE product_id = :p AND color_id IS NULL
+                        """, p)
+                        : jdbc.update("""
                         UPDATE product_variant_leather SET qty_per_unit = :q WHERE product_id = :p AND color_id = :c
                         """, p.addValue("c", u.colorId()));
                 if (n == 0) {
