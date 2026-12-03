@@ -63,3 +63,12 @@ WHERE NOT EXISTS (SELECT 1 FROM permission WHERE code = 'COSTOS.PRODUCTOS.VER');
 INSERT INTO permission (code, description, module, action)
 SELECT 'COSTOS.PRODUCTOS.EDITAR', 'Editar precios de cuero, mano de obra, costos de materiales y guardar versiones de costo', 'COSTOS', 'EDITAR'
 WHERE NOT EXISTS (SELECT 1 FROM permission WHERE code = 'COSTOS.PRODUCTOS.EDITAR');
+
+-- El rol de administración recibe los dos permisos (el menú solo muestra la pantalla a quien tiene el permiso).
+INSERT INTO role_permission (role_id, permission_id)
+SELECT r.id, p.id
+FROM role r
+CROSS JOIN permission p
+WHERE upper(r.name) LIKE '%ADMIN%'
+  AND p.code IN ('COSTOS.PRODUCTOS.VER', 'COSTOS.PRODUCTOS.EDITAR')
+  AND NOT EXISTS (SELECT 1 FROM role_permission rp WHERE rp.role_id = r.id AND rp.permission_id = p.id);
