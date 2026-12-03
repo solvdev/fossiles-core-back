@@ -13,8 +13,8 @@ import java.math.RoundingMode;
 import java.util.*;
 
 /**
- * Calcula el costo vigente de todos los productos con 6 consultas (sin N+1): productos, recetas, materiales,
- * recetas de cuero, costos manuales y tasas (precio promedio del cuero y costo por hora).
+ * Calcula el costo vigente de todos los productos con pocas consultas (sin N+1): productos, recetas, materiales,
+ * recetas de cuero con su promedio móvil, costos manuales y tasas (promedio de lista y costo por hora).
  */
 @Slf4j
 @Component
@@ -190,9 +190,17 @@ public class ProductCostEngine {
         });
 
         Map<Long, List<LeatherRecipe>> leather = new HashMap<>();
-        jdbc.query("SELECT product_id, color_id, qty_per_unit FROM product_variant_leather", none, rs -> {
+        jdbc.query("""
+                SELECT pvl.product_id, pvl.color_id, pvl.qty_per_unit, pvl.leather_material_id,
+                       m.sku AS leather_sku, li.avg_cost
+                FROM product_variant_leather pvl
+                LEFT JOIN material m ON m.id = pvl.leather_material_id
+                LEFT JOIN leather_inventory li ON li.material_id = pvl.leather_material_id
+                """, none, rs -> {
             leather.computeIfAbsent(rs.getLong("product_id"), k -> new ArrayList<>())
-                    .add(new LeatherRecipe((Long) rs.getObject("color_id", Long.class), rs.getBigDecimal("qty_per_unit")));
+                    .add(new LeatherRecipe((Long) rs.getObject("color_id", Long.class),
+                            (Long) rs.getObject("leather_material_id", Long.class), rs.getString("leather_sku"),
+                            rs.getBigDecimal("qty_per_unit"), rs.getBigDecimal("avg_cost")));
         });
 
         Map<Long, BigDecimal> manual = new HashMap<>();

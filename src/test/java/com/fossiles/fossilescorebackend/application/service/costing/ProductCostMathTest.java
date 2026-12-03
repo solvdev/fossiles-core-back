@@ -88,6 +88,34 @@ class ProductCostMathTest {
     }
 
     @Test
+    void movingAverageReplacesTheListPrice() {
+        List<LeatherRecipe> leather = List.of(new LeatherRecipe(null, 9L, "CUE-9", d("2"), d("9.25")));
+        Result r = ProductCostMath.compute(new ProductInput(8, "B-9", false, null, null), Map.of(), materials(),
+                leather, null, RATES);
+        assertThat(r.leatherCost()).isEqualByComparingTo("18.50");
+        assertThat(r.costSource()).isEqualTo(ProductCostMath.SOURCE_MOVING_AVG);
+        assertThat(r.leatherMaterialId()).isEqualTo(9L);
+        assertThat(r.leatherSku()).isEqualTo("CUE-9");
+        assertThat(r.leatherAvgCost()).isEqualByComparingTo("9.25");
+    }
+
+    @Test
+    void missingMaterialAverageFallsBackToTheList() {
+        List<LeatherRecipe> leather = List.of(new LeatherRecipe(null, 9L, "CUE-9", d("2"), null));
+        Result bags = ProductCostMath.compute(new ProductInput(8, "B-9", false, null, null), Map.of(), materials(),
+                leather, null, RATES);
+        assertThat(bags.leatherCost()).isEqualByComparingTo("17.00");
+        assertThat(bags.costSource()).isEqualTo(ProductCostMath.SOURCE_LIST_FALLBACK);
+        assertThat(bags.leatherAvgCost()).isEqualByComparingTo("8.50");
+
+        Result cincho = ProductCostMath.compute(new ProductInput(9, "FOSS-1", true, null, null), Map.of(), materials(),
+                leather, null, RATES);
+        assertThat(cincho.leatherCost()).isEqualByComparingTo("34.80");
+        assertThat(cincho.leatherAvgCost()).isEqualByComparingTo("17.40");
+        assertThat(cincho.costSource()).isEqualTo(ProductCostMath.SOURCE_LIST_FALLBACK);
+    }
+
+    @Test
     void averageIgnoresNullsAndEmptyIsNull() {
         assertThat(ProductCostMath.average(Arrays.asList(d("7.75"), null, d("9.25")))).isEqualByComparingTo("8.50");
         assertThat(ProductCostMath.average(List.of())).isNull();

@@ -2,6 +2,7 @@ package com.fossiles.fossilescorebackend.infrastructure.controller;
 
 import com.fossiles.fossilescorebackend.application.dto.response.ProductCostingDtos.*;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
+import com.fossiles.fossilescorebackend.application.exception.ResourceNotFoundException;
 import com.fossiles.fossilescorebackend.application.service.costing.KioskCostOfSalesService;
 import com.fossiles.fossilescorebackend.application.service.costing.ProductCostingService;
 import lombok.RequiredArgsConstructor;
@@ -27,10 +28,13 @@ public class ProductCostingController {
         return ResponseEntity.ok(service.getSettings());
     }
 
-    /** Precio promedio del cuero (lo usa la ficha de receta del producto). */
+    /**
+     * Precio promedio del cuero (lo usa la ficha de receta). Con {@code materialId}, el promedio de ese cuero.
+     */
     @GetMapping("/leather-price")
-    public ResponseEntity<Map<String, Object>> leatherPrice() {
-        return ResponseEntity.ok(service.leatherPrice());
+    public ResponseEntity<Map<String, Object>> leatherPrice(@RequestParam(required = false) Long materialId)
+            throws ResourceNotFoundException {
+        return ResponseEntity.ok(materialId == null ? service.leatherPrice() : service.leatherPrice(materialId));
     }
 
     @PutMapping("/leather-prices")
