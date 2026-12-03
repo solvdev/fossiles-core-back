@@ -113,7 +113,7 @@ public class OnlineSaleEntity {
     @Column(name = "sale_date")
     private LocalDate saleDate;
 
-    /** Red social de origen: WHATSAPP, FACEBOOK, INSTAGRAM */
+    /** Red social de origen: WHATSAPP (WhatsApp 1), WHATSAPP_2, FACEBOOK, INSTAGRAM, WEB */
     @Column(name = "social_network", length = 30)
     private String socialNetwork;
 
