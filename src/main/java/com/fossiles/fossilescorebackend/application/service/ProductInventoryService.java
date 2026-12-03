@@ -2034,45 +2034,35 @@ public class ProductInventoryService {
      * Obtiene el kardex de un producto
      */
     public List<ProductInventoryKardexResponse> getKardexByProduct(Long productId) {
-        return productInventoryKardexRepository.findByProductId(productId).stream()
-                .map(this::toProductInventoryKardexResponse)
-                .collect(Collectors.toList());
+        return toProductInventoryKardexResponses(productInventoryKardexRepository.findByProductId(productId));
     }
 
     /**
      * Obtiene el kardex de una ubicación
      */
     public List<ProductInventoryKardexResponse> getKardexByLocation(Long locationId) {
-        return productInventoryKardexRepository.findByLocationId(locationId).stream()
-                .map(this::toProductInventoryKardexResponse)
-                .collect(Collectors.toList());
+        return toProductInventoryKardexResponses(productInventoryKardexRepository.findByLocationId(locationId));
     }
 
     /**
      * Obtiene el kardex de un producto en una ubicación específica
      */
     public List<ProductInventoryKardexResponse> getKardexByProductAndLocation(Long productId, Long locationId) {
-        return productInventoryKardexRepository.findByProductIdAndLocationId(productId, locationId).stream()
-                .map(this::toProductInventoryKardexResponse)
-                .collect(Collectors.toList());
+        return toProductInventoryKardexResponses(productInventoryKardexRepository.findByProductIdAndLocationId(productId, locationId));
     }
 
     /**
      * Obtiene el kardex por tipo de movimiento
      */
     public List<ProductInventoryKardexResponse> getKardexByMovementType(String movementType) {
-        return productInventoryKardexRepository.findByMovementType(movementType).stream()
-                .map(this::toProductInventoryKardexResponse)
-                .collect(Collectors.toList());
+        return toProductInventoryKardexResponses(productInventoryKardexRepository.findByMovementType(movementType));
     }
 
     /**
      * Obtiene el kardex por referencia (ej: orden de producción, orden de venta)
      */
     public List<ProductInventoryKardexResponse> getKardexByReference(String referenceType, Long referenceId) {
-        return productInventoryKardexRepository.findByReferenceTypeAndReferenceId(referenceType, referenceId).stream()
-                .map(this::toProductInventoryKardexResponse)
-                .collect(Collectors.toList());
+        return toProductInventoryKardexResponses(productInventoryKardexRepository.findByReferenceTypeAndReferenceId(referenceType, referenceId));
     }
 
     // ========== CRITICAL INVENTORY ==========
@@ -2541,14 +2531,84 @@ public class ProductInventoryService {
         return null;
     }
 
-    private ProductInventoryKardexResponse toProductInventoryKardexResponse(ProductInventoryKardex entity) {
-        ProductEntity product = productRepository.findById(entity.getProductId()).orElse(null);
-        LocationEntity location = locationRepository.findById(entity.getLocationId()).orElse(null);
+    /**
+     * Cachés de una consulta de kardex: producto, ubicación, color y lotes se buscan una vez por id o serie,
+     * no una vez por fila.
+     */
+    private final class KardexLookups {
+        private final Map<Long, Optional<ProductEntity>> products = new HashMap<>();
+        private final Map<Long, Optional<LocationEntity>> locations = new HashMap<>();
+        private final Map<Long, Optional<ColorEntity>> colors = new HashMap<>();
+        private final Map<String, Optional<Long>> inferredColor = new HashMap<>();
+        private final Map<String, List<ProductInventoryKardexResponse.FifoBatchInfo>> lots = new HashMap<>();
 
-        Long colorIdForFifoAndName = resolveKardexColorId(entity);
-        ColorEntity color = colorIdForFifoAndName != null
-                ? colorRepository.findById(colorIdForFifoAndName).orElse(null)
-                : null;
+        void preload(List<ProductInventoryKardex> rows) {
+            Set<Long> productIds = rows.stream().map(ProductInventoryKardex::getProductId).filter(Objects::nonNull)
+                    .collect(Collectors.toSet());
+            Set<Long> locationIds = rows.stream().map(ProductInventoryKardex::getLocationId).filter(Objects::nonNull)
+                    .collect(Collectors.toSet());
+            Set<Long> colorIds = rows.stream().map(ProductInventoryKardex::getColorId).filter(Objects::nonNull)
+                    .collect(Collectors.toSet());
+            productRepository.findAllById(productIds).forEach(p -> products.put(p.getId(), Optional.of(p)));
+            locationRepository.findAllById(locationIds).forEach(l -> locations.put(l.getId(), Optional.of(l)));
+            colorRepository.findAllById(colorIds).forEach(c -> colors.put(c.getId(), Optional.of(c)));
+        }
+
+        ProductEntity product(Long id) {
+            return id == null ? null : products.computeIfAbsent(id, productRepository::findById).orElse(null);
+        }
+
+        LocationEntity location(Long id) {
+            return id == null ? null : locations.computeIfAbsent(id, locationRepository::findById).orElse(null);
+        }
+
+        ColorEntity color(Long id) {
+            return id == null ? null : colors.computeIfAbsent(id, colorRepository::findById).orElse(null);
+        }
+
+        Long colorId(ProductInventoryKardex entity) {
+            if (entity.getColorId() != null) {
+                return entity.getColorId();
+            }
+            return inferredColor.computeIfAbsent(entity.getProductId() + "|" + entity.getLocationId(),
+                    k -> Optional.ofNullable(resolveKardexColorId(entity))).orElse(null);
+        }
+
+        List<ProductInventoryKardexResponse.FifoBatchInfo> lots(Long productId, Long locationId, Long colorId) {
+            return lots.computeIfAbsent(productId + "|" + locationId + "|" + colorId, k -> productFifoBatchRepository
+                    .findAvailableBatchesByProductAndLocationAndColor(productId, locationId, colorId).stream()
+                    .map(batch -> ProductInventoryKardexResponse.FifoBatchInfo.builder()
+                            .fechaEntrada(batch.getEntryDate())
+                            .cantidad(batch.getQuantityAvailable())
+                            .costoUnitario(batch.getUnitCost())
+                            .total(batch.getQuantityAvailable().multiply(batch.getUnitCost()))
+                            .build())
+                    .collect(Collectors.toList()));
+        }
+    }
+
+    /** Mapea el kardex en lote (sin consultas por fila). */
+    private List<ProductInventoryKardexResponse> toProductInventoryKardexResponses(List<ProductInventoryKardex> rows) {
+        KardexLookups lookups = new KardexLookups();
+        lookups.preload(rows);
+        List<ProductInventoryKardexResponse> out = new ArrayList<>(rows.size());
+        for (ProductInventoryKardex row : rows) {
+            out.add(toProductInventoryKardexResponse(row, lookups));
+        }
+        return out;
+    }
+
+    private ProductInventoryKardexResponse toProductInventoryKardexResponse(ProductInventoryKardex entity) {
+        return toProductInventoryKardexResponse(entity, new KardexLookups());
+    }
+
+    private ProductInventoryKardexResponse toProductInventoryKardexResponse(ProductInventoryKardex entity,
+                                                                           KardexLookups lookups) {
+        ProductEntity product = lookups.product(entity.getProductId());
+        LocationEntity location = lookups.location(entity.getLocationId());
+
+        Long colorIdForFifoAndName = lookups.colorId(entity);
+        ColorEntity color = lookups.color(colorIdForFifoAndName);
 
         // Separar entradas y salidas para método FIFO
         BigDecimal cantidadEntrada = null;
@@ -2573,18 +2633,8 @@ public class ProductInventoryService {
         }
 
         // Lotes FIFO alineados con el color del movimiento (o inferencia conservadora en histórico)
-        List<ProductFifoBatch> availableBatches = productFifoBatchRepository
-                .findAvailableBatchesByProductAndLocationAndColor(
-                        entity.getProductId(), entity.getLocationId(), colorIdForFifoAndName);
-        
-        List<ProductInventoryKardexResponse.FifoBatchInfo> lotesFifo = availableBatches.stream()
-                .map(batch -> ProductInventoryKardexResponse.FifoBatchInfo.builder()
-                        .fechaEntrada(batch.getEntryDate())
-                        .cantidad(batch.getQuantityAvailable())
-                        .costoUnitario(batch.getUnitCost())
-                        .total(batch.getQuantityAvailable().multiply(batch.getUnitCost()))
-                        .build())
-                .collect(Collectors.toList());
+        List<ProductInventoryKardexResponse.FifoBatchInfo> lotesFifo =
+                lookups.lots(entity.getProductId(), entity.getLocationId(), colorIdForFifoAndName);
 
         return ProductInventoryKardexResponse.builder()
                 .id(entity.getId())
