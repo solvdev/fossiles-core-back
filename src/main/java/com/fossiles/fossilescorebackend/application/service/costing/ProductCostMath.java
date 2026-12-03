@@ -11,6 +11,7 @@ import java.util.*;
  *       Línea = cantidad × costo unitario × medida (si la medida es &gt; 0 y distinta de 1), igual que el reporte
  *       de costos que existía.</li>
  *   <li>Cuero: pies² de la receta de cuero por color ({@code product_variant_leather}) × precio promedio del cuero.
+ *       Los cinchos usan su propio promedio (otro proveedor y otro cuero que el de las bolsas).
  *       El costo «del producto» usa la cantidad más repetida entre colores (la fila sin color manda si existe);
  *       los colores que usan otra cantidad salen aparte. Sin receta de cuero se usa el consumo de la ficha.</li>
  *   <li>Mano de obra: horas estándar ({@code prd_time}) × costo por hora (cinchos o mesas).</li>
@@ -59,7 +60,11 @@ public final class ProductCostMath {
     public record LeatherRecipe(Long colorId, BigDecimal qtyPerUnit) {
     }
 
-    public record Rates(BigDecimal leatherPrice, BigDecimal hourlyMesas, BigDecimal hourlyCinchos) {
+    public record Rates(BigDecimal leatherPrice, BigDecimal cinchoLeatherPrice, BigDecimal hourlyMesas,
+                        BigDecimal hourlyCinchos) {
+        public BigDecimal leatherPriceFor(boolean cincho) {
+            return cincho ? cinchoLeatherPrice : leatherPrice;
+        }
     }
 
     public record ColorCost(long colorId, BigDecimal leatherSqft, BigDecimal leatherCost, BigDecimal totalCost) {
@@ -84,6 +89,11 @@ public final class ProductCostMath {
         public boolean hasCost() {
             return totalCost != null && totalCost.signum() > 0;
         }
+    }
+
+    /** Materiales de cuero de cincho («CUERO DE CINCHO CASUAL / REVERSIBLE»): se reconocen por el nombre. */
+    public static boolean isCinchoLeatherName(String materialName) {
+        return materialName != null && materialName.toUpperCase(Locale.ROOT).contains("CINCHO");
     }
 
     public static boolean isPackaging(String code) {
@@ -148,7 +158,7 @@ public final class ProductCostMath {
         }
 
         // --- cuero
-        BigDecimal price = nz(rates.leatherPrice());
+        BigDecimal price = nz(rates.leatherPriceFor(product.cincho()));
         BigDecimal defaultSqft = defaultLeatherSqft(leatherRecipes, product.leatherConsumption());
         BigDecimal minSqft = defaultSqft;
         BigDecimal maxSqft = defaultSqft;
