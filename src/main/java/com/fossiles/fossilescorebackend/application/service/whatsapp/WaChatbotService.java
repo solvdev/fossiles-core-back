@@ -278,21 +278,37 @@ public class WaChatbotService {
                 args.add("%" + w + "%");
                 args.add("%" + w + "%");
             }
-            rows = jdbc.queryForList("SELECT p.code, p.name, p.sale_price, p.discounted_price, c.name AS category "
+            // Agrupado por nombre: varios códigos comparten nombre (p. ej. CINCHO CASUAL LEVIS), así cabe la categoría completa.
+            rows = jdbc.queryForList("SELECT COALESCE(c.name, 'sin categoría') AS category, p.name, COUNT(*) AS n, "
+                    + "STRING_AGG(p.code, ', ' ORDER BY p.code) AS codes, MIN(p.sale_price) AS min_price, "
+                    + "MAX(p.sale_price) AS max_price, MIN(CASE WHEN p.discounted_price > 0 AND p.discounted_price < p.sale_price "
+                    + "THEN p.discounted_price END) AS min_discount, COUNT(*) OVER () AS total_groups "
                     + "FROM product p LEFT JOIN product_category c ON c.id = p.category_id WHERE " + activeFilter
-                    + " AND (" + where + ") ORDER BY c.name, p.name LIMIT 20", args.toArray());
+                    + " AND (" + where + ") GROUP BY COALESCE(c.name, 'sin categoría'), p.name "
+                    + "ORDER BY 1, 2 LIMIT " + MAX_PRODUCT_GROUPS, args.toArray());
         }
         StringBuilder sb = new StringBuilder();
         if (!rows.isEmpty()) {
-            sb.append("Productos relacionados con lo que pregunta (precio de venta):");
+            sb.append("Productos relacionados con lo que pregunta (nombre, categoría, códigos y precio de venta). "
+                    + "Es la lista completa de lo que coincide; si piden el catálogo, resúmelo por estilo y rango de precio:");
             for (Map<String, Object> r : rows) {
-                sb.append("\n- ").append(r.get("name")).append(" (").append(r.get("code")).append(", ")
-                        .append(r.get("category") == null ? "sin categoría" : r.get("category")).append("): ")
-                        .append(WaKioskRemarketingService.money((BigDecimal) r.get("sale_price")));
-                if (r.get("discounted_price") instanceof BigDecimal d && d.signum() > 0
-                        && d.compareTo((BigDecimal) r.get("sale_price")) < 0) {
-                    sb.append(" (precio con descuento: ").append(WaKioskRemarketingService.money(d)).append(")");
+                long n = ((Number) r.get("n")).longValue();
+                BigDecimal min = (BigDecimal) r.get("min_price");
+                BigDecimal max = (BigDecimal) r.get("max_price");
+                sb.append("\n- ").append(r.get("name")).append(" (").append(r.get("category")).append("; ")
+                        .append(n == 1 ? "código " : n + " códigos: ").append(shortCodes(String.valueOf(r.get("codes"))))
+                        .append("): ").append(WaKioskRemarketingService.money(min));
+                if (max != null && max.compareTo(min) != 0) {
+                    sb.append(" a ").append(WaKioskRemarketingService.money(max));
                 }
+                if (r.get("min_discount") instanceof BigDecimal d) {
+                    sb.append(" (con descuento desde ").append(WaKioskRemarketingService.money(d)).append(")");
+                }
+            }
+            long total = ((Number) rows.get(0).get("total_groups")).longValue();
+            if (total > rows.size()) {
+                sb.append("\n(Hay ").append(total - rows.size())
+                        .append(" productos más que coinciden; pide al cliente que precise estilo, color o precio.)");
             }
             return sb.toString();
         }
@@ -399,6 +415,18 @@ public class WaChatbotService {
             }
         }
         return out;
+    }
+
+    /** Máximo de productos (agrupados por nombre) que se pasan a la IA en una respuesta. */
+    static final int MAX_PRODUCT_GROUPS = 80;
+
+    /** Los primeros códigos de un grupo; el resto se resume para no llenar el contexto. */
+    static String shortCodes(String codes) {
+        String[] parts = codes.split(", ");
+        if (parts.length <= 4) {
+            return codes;
+        }
+        return String.join(", ", java.util.Arrays.copyOf(parts, 4)) + " y " + (parts.length - 4) + " más";
     }
 
     static String plain(String text) {
