@@ -78,6 +78,19 @@ public class WaAdminService {
         out.put("warranties", jdbc.queryForMap("SELECT COUNT(*) FILTER (WHERE status = 'ACTIVA' AND ends_on >= CURRENT_DATE) AS activas, "
                 + "COUNT(*) FILTER (WHERE status = 'PENDIENTE_FACTURA') AS pendientes FROM wa_warranty"));
         out.put("queued", jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE status = 'EN_COLA'", Integer.class));
+        // Tarjetas del resumen: lo que salió en 30 días, quién contestó la oferta, conversaciones vivas y fallidos de la semana.
+        out.put("invoicesSent", jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE purpose = 'FACTURA' "
+                + "AND status IN ('ENVIADO', 'ENTREGADO', 'LEIDO') AND created_at >= ?", Integer.class, since));
+        out.put("crossSellSent", jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE purpose = 'REMARKETING' "
+                + "AND status IN ('ENVIADO', 'ENTREGADO', 'LEIDO') AND created_at >= ?", Integer.class, since));
+        out.put("crossSellReplied", jdbc.queryForObject("SELECT COUNT(DISTINCT m.contact_id) FROM wa_message m "
+                + "WHERE m.purpose = 'REMARKETING' AND m.status IN ('ENVIADO', 'ENTREGADO', 'LEIDO') AND m.created_at >= ? "
+                + "AND EXISTS (SELECT 1 FROM wa_message i WHERE i.contact_id = m.contact_id AND i.direction = 'IN' "
+                + "AND i.created_at > COALESCE(m.sent_at, m.created_at))", Integer.class, since));
+        out.put("openConversations", jdbc.queryForObject("SELECT COUNT(*) FROM wa_contact "
+                + "WHERE last_inbound_at >= ?", Integer.class, Timestamp.valueOf(LocalDateTime.now().minusHours(24))));
+        out.put("failedWeek", jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE status = 'FALLIDO' AND created_at >= ?",
+                Integer.class, Timestamp.valueOf(LocalDate.now().minusDays(7).atStartOfDay())));
         return out;
     }
 
@@ -198,9 +211,23 @@ public class WaAdminService {
                 + "error, bot_state, scheduled_at, sent_at, created_at FROM wa_message WHERE contact_id = ? "
                 + "ORDER BY COALESCE(sent_at, created_at), id LIMIT 500", contactId));
         out.put("warranties", jdbc.queryForList("SELECT * FROM wa_warranty WHERE contact_id = ? ORDER BY id DESC", contactId));
+        out.put("purchases", kioskPurchases(String.valueOf(contact.get("phone"))));
         Object last = contact.get("last_inbound_at");
         out.put("windowOpen", last instanceof Timestamp t && t.toLocalDateTime().isAfter(LocalDateTime.now().minusHours(24)));
         return out;
+    }
+
+    /** Últimas compras en kiosco con ese celular (se compara por los últimos 8 dígitos), para el panel del contacto. */
+    private List<Map<String, Object>> kioskPurchases(String phone) {
+        String digits = phone == null ? "" : phone.replaceAll("\\D", "");
+        if (digits.length() < 8) {
+            return List.of();
+        }
+        String last8 = digits.substring(digits.length() - 8);
+        return jdbc.queryForList("SELECT s.id AS sale_id, s.sale_date, i.product_name, i.color_name "
+                + "FROM kiosk_sale s JOIN kiosk_sale_item i ON i.kiosk_sale_id = s.id "
+                + "WHERE s.phone IS NOT NULL AND REGEXP_REPLACE(s.phone, '\\D', '', 'g') LIKE ? "
+                + "AND COALESCE(s.status, '') <> 'VOID' ORDER BY s.sale_date DESC, s.id DESC LIMIT 8", "%" + last8);
     }
 
     /** Respuesta manual de un asesor (texto libre: solo dentro de las 24 h de la ventana de Meta). */
