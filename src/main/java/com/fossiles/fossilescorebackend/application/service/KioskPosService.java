@@ -723,7 +723,7 @@ public class KioskPosService {
         // WhatsApp: factura + garantía y remarketing (corre después del commit; nunca afecta la venta).
         if (!Boolean.TRUE.equals(saved.getTestSale())) {
             waKioskRemarketingService.onSaleCreated(
-                    saved.getId(), saved.getPhone(), safeTrim(request.getWhatsappName()), request.getWhatsappOptIn());
+                    saved.getId(), saved.getPhone(), safeTrim(request.getWhatsappName()));
         }
 
         return toSaleResponse(saved, kiosk, user);
@@ -981,6 +981,8 @@ public class KioskPosService {
             }
         }
         KioskSaleEntity saved = kioskSaleRepository.save(sale);
+        // Si el celular llega aquí (antes de certificar), la factura + garantía también sale automática.
+        waKioskRemarketingService.onSaleCreated(saved.getId(), saved.getPhone(), null);
         return toSaleResponse(saved, kiosk, user);
     }
 
