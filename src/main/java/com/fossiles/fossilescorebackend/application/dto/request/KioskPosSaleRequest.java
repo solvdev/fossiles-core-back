@@ -62,6 +62,10 @@ public class KioskPosSaleRequest {
     private Boolean chargeWithoutDiscount;
     /** Número de hoja de envío (Entrecueros). */
     private String shippingSheetNumber;
+    /** El cliente acepta recibir factura, garantía y ofertas por WhatsApp al teléfono de la venta. */
+    private Boolean whatsappOptIn;
+    /** Nombre para saludar por WhatsApp (si la factura va a CF). */
+    private String whatsappName;
 
     @NotEmpty(message = "Debes agregar al menos un producto.")
     @Valid

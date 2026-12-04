@@ -1,0 +1,251 @@
+package com.fossiles.fossilescorebackend.application.service.whatsapp;
+
+import com.fossiles.fossilescorebackend.application.exception.BusinessException;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Configuración de WhatsApp (Meta Cloud API), remarketing de kioscos y chatbot de IA.
+ * Tabla clave/valor {@code wa_setting} (scripts/migration-whatsapp-remarketing-chatbot.sql). Si la tabla no existe,
+ * todo el módulo queda apagado sin romper el resto del sistema.
+ * Los secretos (tokens, llaves) nunca salen completos hacia el front: se devuelven enmascarados.
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class WaSettingsService {
+
+    static final String TABLE = "wa_setting";
+
+    // --- Envío -----------------------------------------------------------------------------------------------
+    /** OFF (no envía nada, la cola espera), TEST (solo números de prueba), LIVE (envía a clientes reales). */
+    public static final String SEND_MODE = "WA_SEND_MODE";
+    public static final String TEST_PHONES = "WA_TEST_PHONES";
+    // --- Meta Cloud API ----------------------------------------------------------------------------------------
+    public static final String GRAPH_VERSION = "WA_GRAPH_VERSION";
+    public static final String ACCESS_TOKEN = "WA_ACCESS_TOKEN";
+    public static final String APP_SECRET = "WA_APP_SECRET";
+    public static final String VERIFY_TOKEN = "WA_VERIFY_TOKEN";
+    public static final String BUSINESS_ACCOUNT_ID = "WA_BUSINESS_ACCOUNT_ID";
+    public static final String KIOSK_PHONE_NUMBER_ID = "WA_KIOSK_PHONE_NUMBER_ID";
+    public static final String KIOSK_DISPLAY_PHONE = "WA_KIOSK_DISPLAY_PHONE";
+    public static final String ONLINE_PHONE_NUMBER_ID = "WA_ONLINE_PHONE_NUMBER_ID";
+    public static final String ONLINE_DISPLAY_PHONE = "WA_ONLINE_DISPLAY_PHONE";
+    public static final String PUBLIC_BASE_URL = "WA_PUBLIC_BASE_URL";
+    // --- Kioscos: factura + garantía ----------------------------------------------------------------------------
+    public static final String INVOICE_ENABLED = "INVOICE_ENABLED";
+    public static final String INVOICE_TEMPLATE = "INVOICE_TEMPLATE";
+    public static final String INVOICE_TEMPLATE_LANG = "INVOICE_TEMPLATE_LANG";
+    public static final String WARRANTY_MONTHS = "WARRANTY_MONTHS";
+    // --- Kioscos: remarketing (venta cruzada) -------------------------------------------------------------------
+    public static final String CROSS_SELL_ENABLED = "CROSS_SELL_ENABLED";
+    public static final String CROSS_SELL_DELAY_DAYS = "CROSS_SELL_DELAY_DAYS";
+    public static final String CROSS_SELL_SEND_HOUR = "CROSS_SELL_SEND_HOUR";
+    public static final String CROSS_SELL_TEMPLATE = "CROSS_SELL_TEMPLATE";
+    public static final String CROSS_SELL_TEMPLATE_LANG = "CROSS_SELL_TEMPLATE_LANG";
+    // --- Chatbot IA ---------------------------------------------------------------------------------------------
+    public static final String AI_ENABLED = "AI_ENABLED";
+    /** OPENAI, ANTHROPIC u OPENAI_COMPATIBLE (cualquier API con el formato /chat/completions de OpenAI). */
+    public static final String AI_PROVIDER = "AI_PROVIDER";
+    public static final String AI_API_KEY = "AI_API_KEY";
+    public static final String AI_MODEL = "AI_MODEL";
+    public static final String AI_BASE_URL = "AI_BASE_URL";
+    public static final String AI_SYSTEM_PROMPT = "AI_SYSTEM_PROMPT";
+    public static final String AI_MAX_HISTORY = "AI_MAX_HISTORY";
+    public static final String AI_HANDOFF_KEYWORDS = "AI_HANDOFF_KEYWORDS";
+    public static final String AI_STORE_INFO = "AI_STORE_INFO";
+
+    public static final Set<String> SECRET_KEYS = Set.of(ACCESS_TOKEN, APP_SECRET, AI_API_KEY);
+
+    public static final String DEFAULT_SYSTEM_PROMPT = """
+            Eres el asesor de ventas en línea de Fossiles, marca guatemalteca de artículos de cuero \
+            (cinchos, billeteras, bolsas, accesorios). Atiendes por WhatsApp en español de Guatemala, con trato \
+            amable y frases cortas (máximo 3 párrafos breves, sin markdown).
+            Reglas:
+            - Usa solo los precios y productos que aparecen en el CONTEXTO DEL SISTEMA; si no está ahí, di que lo \
+            confirmas con un asesor. Nunca inventes precios, existencias ni promociones.
+            - Si el cliente quiere comprar, pide: nombre, producto/color/talla, dirección de entrega y forma de pago.
+            - Si el cliente pide hablar con una persona, tiene un reclamo, o no puedes resolver, responde con \
+            [ASESOR] al inicio y un mensaje corto diciendo que un asesor le escribirá.
+            - Todas las compras tienen garantía de 3 meses.""";
+
+    private static final Map<String, String> DEFAULTS = new LinkedHashMap<>();
+
+    static {
+        DEFAULTS.put(SEND_MODE, "OFF");
+        DEFAULTS.put(TEST_PHONES, "");
+        DEFAULTS.put(GRAPH_VERSION, "v21.0");
+        DEFAULTS.put(ACCESS_TOKEN, "");
+        DEFAULTS.put(APP_SECRET, "");
+        DEFAULTS.put(VERIFY_TOKEN, "");
+        DEFAULTS.put(BUSINESS_ACCOUNT_ID, "");
+        DEFAULTS.put(KIOSK_PHONE_NUMBER_ID, "");
+        DEFAULTS.put(KIOSK_DISPLAY_PHONE, "");
+        DEFAULTS.put(ONLINE_PHONE_NUMBER_ID, "");
+        DEFAULTS.put(ONLINE_DISPLAY_PHONE, "");
+        DEFAULTS.put(PUBLIC_BASE_URL, "");
+        DEFAULTS.put(INVOICE_ENABLED, "true");
+        DEFAULTS.put(INVOICE_TEMPLATE, "factura_garantia");
+        DEFAULTS.put(INVOICE_TEMPLATE_LANG, "es");
+        DEFAULTS.put(WARRANTY_MONTHS, "3");
+        DEFAULTS.put(CROSS_SELL_ENABLED, "true");
+        DEFAULTS.put(CROSS_SELL_DELAY_DAYS, "7");
+        DEFAULTS.put(CROSS_SELL_SEND_HOUR, "11");
+        DEFAULTS.put(CROSS_SELL_TEMPLATE, "oferta_combina");
+        DEFAULTS.put(CROSS_SELL_TEMPLATE_LANG, "es");
+        DEFAULTS.put(AI_ENABLED, "false");
+        DEFAULTS.put(AI_PROVIDER, "OPENAI");
+        DEFAULTS.put(AI_API_KEY, "");
+        DEFAULTS.put(AI_MODEL, "");
+        DEFAULTS.put(AI_BASE_URL, "");
+        DEFAULTS.put(AI_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT);
+        DEFAULTS.put(AI_MAX_HISTORY, "12");
+        DEFAULTS.put(AI_HANDOFF_KEYWORDS, "asesor,humano,persona real,reclamo,queja");
+        DEFAULTS.put(AI_STORE_INFO, "");
+    }
+
+    private final JdbcTemplate jdbc;
+
+    public boolean tablesReady() {
+        try {
+            Boolean exists = jdbc.queryForObject(
+                    "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'wa_message')",
+                    Boolean.class);
+            return Boolean.TRUE.equals(exists);
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    /** Todos los valores efectivos (los guardados encima de los valores por defecto). */
+    public Map<String, String> all() {
+        Map<String, String> values = new LinkedHashMap<>(DEFAULTS);
+        if (!tablesReady()) {
+            return values;
+        }
+        for (Map<String, Object> row : jdbc.queryForList("SELECT setting_key, setting_value FROM " + TABLE)) {
+            Object key = row.get("setting_key");
+            if (key != null) {
+                Object value = row.get("setting_value");
+                values.put(key.toString(), value != null ? value.toString() : "");
+            }
+        }
+        return values;
+    }
+
+    public String get(String key) {
+        if (!tablesReady()) {
+            return DEFAULTS.getOrDefault(key, "");
+        }
+        List<String> values = jdbc.queryForList(
+                "SELECT setting_value FROM " + TABLE + " WHERE setting_key = ?", String.class, key);
+        if (values.isEmpty() || values.get(0) == null) {
+            return DEFAULTS.getOrDefault(key, "");
+        }
+        return values.get(0);
+    }
+
+    public boolean getBool(String key) {
+        return "true".equalsIgnoreCase(get(key).trim());
+    }
+
+    public int getInt(String key, int fallback) {
+        try {
+            return Integer.parseInt(get(key).trim());
+        } catch (NumberFormatException ex) {
+            return fallback;
+        }
+    }
+
+    public String sendMode() {
+        String mode = get(SEND_MODE).trim().toUpperCase(Locale.ROOT);
+        return Set.of("OFF", "TEST", "LIVE").contains(mode) ? mode : "OFF";
+    }
+
+    /** Valores para la pantalla: secretos enmascarados + bandera de si están configurados. */
+    public Map<String, Object> forDisplay() {
+        Map<String, Object> result = new LinkedHashMap<>();
+        Map<String, String> values = all();
+        Map<String, String> display = new LinkedHashMap<>();
+        Map<String, Boolean> secretsSet = new HashMap<>();
+        values.forEach((key, value) -> {
+            if (SECRET_KEYS.contains(key)) {
+                secretsSet.put(key, value != null && !value.isBlank());
+                display.put(key, mask(value));
+            } else {
+                display.put(key, value);
+            }
+        });
+        result.put("values", display);
+        result.put("secretsSet", secretsSet);
+        result.put("tablesReady", tablesReady());
+        return result;
+    }
+
+    /**
+     * Guarda solo las claves conocidas. Un secreto vacío o enmascarado (con •) no se toca, para que el front pueda
+     * reenviar el formulario sin borrar el token.
+     */
+    public void update(Map<String, String> changes, Long userId) throws BusinessException {
+        if (!tablesReady()) {
+            throw new BusinessException("Falta ejecutar scripts/migration-whatsapp-remarketing-chatbot.sql.");
+        }
+        if (changes == null) {
+            return;
+        }
+        for (Map.Entry<String, String> entry : changes.entrySet()) {
+            String key = entry.getKey();
+            if (!DEFAULTS.containsKey(key)) {
+                continue;
+            }
+            String value = entry.getValue() == null ? "" : entry.getValue().trim();
+            if (SECRET_KEYS.contains(key) && (value.isEmpty() || value.contains("•"))) {
+                continue;
+            }
+            if (SEND_MODE.equals(key) && !Set.of("OFF", "TEST", "LIVE").contains(value.toUpperCase(Locale.ROOT))) {
+                throw new BusinessException("Modo de envío inválido: use OFF, TEST o LIVE.");
+            }
+            upsert(key, value, userId);
+        }
+    }
+
+    /** Borra un secreto explícitamente (botón «quitar»). */
+    public void clearSecret(String key, Long userId) throws BusinessException {
+        if (!SECRET_KEYS.contains(key)) {
+            throw new BusinessException("Clave desconocida.");
+        }
+        upsert(key, "", userId);
+    }
+
+    private void upsert(String key, String value, Long userId) {
+        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
+        int updated = jdbc.update("UPDATE " + TABLE + " SET setting_value = ?, updated_by = ?, updated_at = ? "
+                + "WHERE setting_key = ?", value, userId, now, key);
+        if (updated == 0) {
+            jdbc.update("INSERT INTO " + TABLE + " (setting_key, setting_value, updated_by, updated_at) "
+                    + "VALUES (?, ?, ?, ?)", key, value, userId, now);
+        }
+    }
+
+    static String mask(String value) {
+        if (value == null || value.isBlank()) {
+            return "";
+        }
+        String trimmed = value.trim();
+        if (trimmed.length() <= 8) {
+            return "••••";
+        }
+        return trimmed.substring(0, 4) + "••••" + trimmed.substring(trimmed.length() - 4);
+    }
+}

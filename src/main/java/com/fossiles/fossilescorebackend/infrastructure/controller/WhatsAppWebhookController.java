@@ -1,0 +1,117 @@
+package com.fossiles.fossilescorebackend.infrastructure.controller;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaChatbotService;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaPublicPageService;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaSettingsService;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaStore;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WhatsAppCloudClient;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * Rutas públicas (sin JWT, /api/public/**):
+ * <ul>
+ *   <li>Webhook de Meta: verificación (GET) y mensajes/estados (POST, firmado con X-Hub-Signature-256).</li>
+ *   <li>Página de factura + garantía que se manda por WhatsApp (token aleatorio, no adivinable).</li>
+ * </ul>
+ */
+@Slf4j
+@RestController
+@RequestMapping("/api/public/whatsapp")
+@RequiredArgsConstructor
+public class WhatsAppWebhookController {
+
+    private final WaSettingsService settings;
+    private final WhatsAppCloudClient client;
+    private final WaChatbotService chatbot;
+    private final WaStore store;
+    private final WaPublicPageService publicPage;
+    private final ObjectMapper objectMapper;
+
+    @GetMapping("/webhook")
+    public ResponseEntity<String> verify(
+            @RequestParam(name = "hub.mode", required = false) String mode,
+            @RequestParam(name = "hub.verify_token", required = false) String token,
+            @RequestParam(name = "hub.challenge", required = false) String challenge) {
+        String expected = settings.get(WaSettingsService.VERIFY_TOKEN);
+        if ("subscribe".equals(mode) && expected != null && !expected.isBlank() && expected.equals(token)) {
+            return ResponseEntity.ok(challenge);
+        }
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body("verify token inválido");
+    }
+
+    @PostMapping("/webhook")
+    public ResponseEntity<String> receive(
+            @RequestBody String rawBody,
+            @RequestHeader(name = "X-Hub-Signature-256", required = false) String signature) {
+        if (!settings.tablesReady()) {
+            return ResponseEntity.ok("ignored");
+        }
+        if (!client.validSignature(rawBody, signature)) {
+            log.warn("WhatsApp webhook: firma inválida");
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body("bad signature");
+        }
+        try {
+            JsonNode root = objectMapper.readTree(rawBody);
+            for (JsonNode entry : root.path("entry")) {
+                for (JsonNode change : entry.path("changes")) {
+                    handleValue(change.path("value"));
+                }
+            }
+        } catch (Exception ex) {
+            // Siempre 200: si Meta recibe error, reintenta y desactiva el webhook tras muchos fallos.
+            log.warn("WhatsApp webhook: no se pudo procesar: {}", ex.getMessage());
+        }
+        return ResponseEntity.ok("ok");
+    }
+
+    private void handleValue(JsonNode value) {
+        String phoneNumberId = value.path("metadata").path("phone_number_id").asText(null);
+        String profileName = value.path("contacts").path(0).path("profile").path("name").asText(null);
+        for (JsonNode msg : value.path("messages")) {
+            String type = msg.path("type").asText("");
+            String text = switch (type) {
+                case "text" -> msg.path("text").path("body").asText("");
+                case "button" -> msg.path("button").path("text").asText("");
+                case "interactive" -> msg.path("interactive").path("button_reply").path("title").asText(
+                        msg.path("interactive").path("list_reply").path("title").asText(""));
+                case "image", "video", "document", "audio", "sticker" ->
+                        "[El cliente envió " + type + "]" + (msg.path(type).path("caption").isMissingNode() ? ""
+                                : " " + msg.path(type).path("caption").asText(""));
+                case "location" -> "[Ubicación] " + msg.path("location").path("latitude").asText() + ","
+                        + msg.path("location").path("longitude").asText();
+                default -> "[" + type + "]";
+            };
+            chatbot.handleInbound(phoneNumberId, msg.path("from").asText(), profileName, text, msg.path("id").asText(null));
+        }
+        for (JsonNode status : value.path("statuses")) {
+            String error = status.path("errors").path(0).path("title").asText(null);
+            String detail = status.path("errors").path(0).path("error_data").path("details").asText(null);
+            store.updateStatusByMetaId(status.path("id").asText(), status.path("status").asText(),
+                    detail != null ? error + " — " + detail : error);
+        }
+    }
+
+    @GetMapping(value = "/garantia/{token}", produces = MediaType.TEXT_HTML_VALUE + ";charset=UTF-8")
+    public ResponseEntity<String> warranty(@PathVariable String token) {
+        String html = publicPage.warrantyHtml(token);
+        if (html == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).contentType(MediaType.TEXT_HTML)
+                    .body("<html><body style=\"font-family:sans-serif;padding:40px\">Enlace no válido.</body></html>");
+        }
+        return ResponseEntity.ok().contentType(new MediaType("text", "html", java.nio.charset.StandardCharsets.UTF_8)).body(html);
+    }
+}

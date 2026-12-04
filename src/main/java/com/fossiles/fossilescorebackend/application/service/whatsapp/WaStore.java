@@ -1,0 +1,343 @@
+package com.fossiles.fossilescorebackend.application.service.whatsapp;
+
+import lombok.Builder;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
+import org.springframework.stereotype.Repository;
+
+import java.sql.PreparedStatement;
+import java.sql.Statement;
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Acceso a las tablas wa_* con SQL directo (no hay entidades JPA: ddl-auto=validate y así el módulo no impide
+ * arrancar si la migración no se ha corrido).
+ * Las etiquetas (tags) de un contacto se guardan como texto ",KIOSCO,VENTA_LINEA," para filtrar con LIKE.
+ */
+@Repository
+@RequiredArgsConstructor
+public class WaStore {
+
+    public static final String CH_KIOSCO = "KIOSCO";
+    public static final String CH_VENTA_LINEA = "VENTA_LINEA";
+
+    public static final String P_INVOICE = "FACTURA";
+    public static final String P_CROSS_SELL = "REMARKETING";
+    public static final String P_CAMPAIGN = "CAMPANA";
+    public static final String P_CHATBOT = "CHATBOT";
+    public static final String P_MANUAL = "MANUAL";
+    public static final String P_INBOUND = "ENTRANTE";
+
+    private final JdbcTemplate jdbc;
+
+    // ------------------------------------------------------------------ contactos
+
+    /**
+     * Crea o actualiza el contacto por teléfono. Nunca quita etiquetas; solo agrega. optIn=true registra el permiso;
+     * optIn=null deja el permiso como estaba.
+     */
+    public long upsertContact(String phone, String name, Collection<String> tags, Boolean optIn, String optInSource) {
+        Timestamp now = now();
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, name, tags FROM wa_contact WHERE phone = ?", phone);
+        if (rows.isEmpty()) {
+            KeyHolder kh = new GeneratedKeyHolder();
+            String tagText = mergeTags("", tags);
+            jdbc.update(con -> {
+                PreparedStatement ps = con.prepareStatement(
+                        "INSERT INTO wa_contact (phone, name, tags, opt_in, opt_in_at, opt_in_source, created_at, updated_at) "
+                                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", new String[]{"id"});
+                ps.setString(1, phone);
+                ps.setString(2, blankToNull(name));
+                ps.setString(3, tagText);
+                ps.setBoolean(4, Boolean.TRUE.equals(optIn));
+                ps.setTimestamp(5, Boolean.TRUE.equals(optIn) ? now : null);
+                ps.setString(6, Boolean.TRUE.equals(optIn) ? optInSource : null);
+                ps.setTimestamp(7, now);
+                ps.setTimestamp(8, now);
+                return ps;
+            }, kh);
+            return kh.getKey().longValue();
+        }
+        Map<String, Object> row = rows.get(0);
+        long id = ((Number) row.get("id")).longValue();
+        String tagText = mergeTags((String) row.get("tags"), tags);
+        String currentName = (String) row.get("name");
+        String newName = name != null && !name.isBlank() ? name.trim() : currentName;
+        jdbc.update("UPDATE wa_contact SET name = ?, tags = ?, updated_at = ? WHERE id = ?", newName, tagText, now, id);
+        if (Boolean.TRUE.equals(optIn)) {
+            jdbc.update("UPDATE wa_contact SET opt_in = TRUE, opt_in_at = COALESCE(opt_in_at, ?), "
+                    + "opt_in_source = COALESCE(opt_in_source, ?), opt_out_at = NULL WHERE id = ?", now, optInSource, id);
+        }
+        return id;
+    }
+
+    public void addTags(long contactId, Collection<String> tags) {
+        String current = jdbc.queryForObject("SELECT tags FROM wa_contact WHERE id = ?", String.class, contactId);
+        jdbc.update("UPDATE wa_contact SET tags = ?, updated_at = ? WHERE id = ?", mergeTags(current, tags), now(), contactId);
+    }
+
+    public void setTags(long contactId, Collection<String> tags) {
+        jdbc.update("UPDATE wa_contact SET tags = ?, updated_at = ? WHERE id = ?", mergeTags("", tags), now(), contactId);
+    }
+
+    public void removeTag(long contactId, String tag) {
+        String current = jdbc.queryForObject("SELECT tags FROM wa_contact WHERE id = ?", String.class, contactId);
+        Set<String> set = parseTags(current);
+        set.remove(normalizeTag(tag));
+        jdbc.update("UPDATE wa_contact SET tags = ?, updated_at = ? WHERE id = ?", mergeTags("", set), now(), contactId);
+    }
+
+    public void optOut(long contactId) {
+        jdbc.update("UPDATE wa_contact SET opt_in = FALSE, opt_out_at = ?, updated_at = ? WHERE id = ?", now(), now(), contactId);
+        jdbc.update("UPDATE wa_message SET status = 'CANCELADO', error = 'El cliente pidió no recibir mensajes' "
+                + "WHERE contact_id = ? AND status = 'EN_COLA' AND purpose IN (?, ?)", contactId, P_CROSS_SELL, P_CAMPAIGN);
+    }
+
+    public void setBotPaused(long contactId, boolean paused) {
+        jdbc.update("UPDATE wa_contact SET bot_paused = ?, updated_at = ? WHERE id = ?", paused, now(), contactId);
+    }
+
+    public void touchInbound(long contactId, String channel) {
+        jdbc.update("UPDATE wa_contact SET last_inbound_at = ?, last_channel = ?, updated_at = ? WHERE id = ?",
+                now(), channel, now(), contactId);
+    }
+
+    public Map<String, Object> contact(long contactId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM wa_contact WHERE id = ?", contactId);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    // ------------------------------------------------------------------ mensajes
+
+    @Builder
+    public record Draft(Long contactId, String phone, String channel, String purpose, String msgType,
+                        String templateName, String templateLang, String templateParams, String body,
+                        String sourceType, Long sourceId, Long campaignId, LocalDateTime scheduledAt, Long createdBy) {
+    }
+
+    public long enqueue(Draft d) {
+        KeyHolder kh = new GeneratedKeyHolder();
+        jdbc.update(con -> {
+            PreparedStatement ps = con.prepareStatement(
+                    "INSERT INTO wa_message (contact_id, phone, direction, channel, purpose, msg_type, template_name, "
+                            + "template_lang, template_params, body, status, source_type, source_id, campaign_id, "
+                            + "scheduled_at, created_by, created_at) "
+                            + "VALUES (?, ?, 'OUT', ?, ?, ?, ?, ?, ?, ?, 'EN_COLA', ?, ?, ?, ?, ?, ?)",
+                    Statement.RETURN_GENERATED_KEYS);
+            int i = 1;
+            setLong(ps, i++, d.contactId());
+            ps.setString(i++, d.phone());
+            ps.setString(i++, d.channel());
+            ps.setString(i++, d.purpose());
+            ps.setString(i++, d.msgType());
+            ps.setString(i++, d.templateName());
+            ps.setString(i++, d.templateLang());
+            ps.setString(i++, d.templateParams());
+            ps.setString(i++, d.body());
+            ps.setString(i++, d.sourceType());
+            setLong(ps, i++, d.sourceId());
+            setLong(ps, i++, d.campaignId());
+            ps.setTimestamp(i++, Timestamp.valueOf(d.scheduledAt() != null ? d.scheduledAt() : LocalDateTime.now()));
+            setLong(ps, i++, d.createdBy());
+            ps.setTimestamp(i, now());
+            return ps;
+        }, kh);
+        Map<String, Object> keys = kh.getKeys();
+        Object id = keys != null ? keys.get("id") : null;
+        return id instanceof Number n ? n.longValue() : 0L;
+    }
+
+    public boolean existsForSource(String sourceType, long sourceId, String purpose) {
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE source_type = ? AND source_id = ? "
+                + "AND purpose = ? AND status <> 'CANCELADO'", Integer.class, sourceType, sourceId, purpose);
+        return count != null && count > 0;
+    }
+
+    public void cancelForSource(String sourceType, long sourceId, String reason) {
+        jdbc.update("UPDATE wa_message SET status = 'CANCELADO', error = ? WHERE source_type = ? AND source_id = ? "
+                + "AND status = 'EN_COLA'", reason, sourceType, sourceId);
+    }
+
+    /** Toma mensajes vencidos para enviar; SKIP LOCKED evita que dos instancias manden el mismo. */
+    public List<Map<String, Object>> lockDue(int limit) {
+        return jdbc.queryForList("SELECT * FROM wa_message WHERE direction = 'OUT' AND status = 'EN_COLA' "
+                + "AND scheduled_at <= ? ORDER BY scheduled_at, id LIMIT ? FOR UPDATE SKIP LOCKED", now(), limit);
+    }
+
+    public void markSent(long id, String metaId) {
+        jdbc.update("UPDATE wa_message SET status = 'ENVIADO', meta_message_id = ?, sent_at = ?, error = NULL, "
+                + "attempts = attempts + 1 WHERE id = ?", metaId, now(), id);
+    }
+
+    public void markFailed(long id, String error) {
+        jdbc.update("UPDATE wa_message SET status = 'FALLIDO', error = ?, attempts = attempts + 1 WHERE id = ?", trim(error), id);
+    }
+
+    public void markSkipped(long id, String reason) {
+        jdbc.update("UPDATE wa_message SET status = 'OMITIDO', error = ? WHERE id = ?", trim(reason), id);
+    }
+
+    public void requeue(long id) {
+        jdbc.update("UPDATE wa_message SET status = 'EN_COLA', error = NULL, scheduled_at = ? WHERE id = ? "
+                + "AND status IN ('FALLIDO', 'OMITIDO')", now(), id);
+    }
+
+    public void cancel(long id) {
+        jdbc.update("UPDATE wa_message SET status = 'CANCELADO', error = 'Cancelado desde el sistema' WHERE id = ? "
+                + "AND status = 'EN_COLA'", id);
+    }
+
+    /** Estados que llegan por webhook: sent / delivered / read / failed. Nunca retrocede de LEIDO a ENTREGADO. */
+    public void updateStatusByMetaId(String metaId, String metaStatus, String error) {
+        String status = switch (metaStatus == null ? "" : metaStatus.toLowerCase(Locale.ROOT)) {
+            case "delivered" -> "ENTREGADO";
+            case "read" -> "LEIDO";
+            case "failed" -> "FALLIDO";
+            default -> null;
+        };
+        if (status == null) {
+            return;
+        }
+        if ("ENTREGADO".equals(status)) {
+            jdbc.update("UPDATE wa_message SET status = ? WHERE meta_message_id = ? AND status = 'ENVIADO'", status, metaId);
+        } else if ("LEIDO".equals(status)) {
+            jdbc.update("UPDATE wa_message SET status = ? WHERE meta_message_id = ? AND status IN ('ENVIADO','ENTREGADO')",
+                    status, metaId);
+        } else {
+            jdbc.update("UPDATE wa_message SET status = ?, error = ? WHERE meta_message_id = ?", status, trim(error), metaId);
+        }
+    }
+
+    public boolean inboundExists(String metaId) {
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE meta_message_id = ? AND direction = 'IN'",
+                Integer.class, metaId);
+        return count != null && count > 0;
+    }
+
+    /** Guarda un mensaje del cliente. botState PENDIENTE = el chatbot debe responderlo. */
+    public long insertInbound(long contactId, String phone, String channel, String body, String metaId, String botState) {
+        KeyHolder kh = new GeneratedKeyHolder();
+        jdbc.update(con -> {
+            PreparedStatement ps = con.prepareStatement(
+                    "INSERT INTO wa_message (contact_id, phone, direction, channel, purpose, msg_type, body, status, "
+                            + "meta_message_id, bot_state, scheduled_at, created_at) "
+                            + "VALUES (?, ?, 'IN', ?, ?, 'TEXT', ?, 'RECIBIDO', ?, ?, ?, ?)", Statement.RETURN_GENERATED_KEYS);
+            ps.setLong(1, contactId);
+            ps.setString(2, phone);
+            ps.setString(3, channel);
+            ps.setString(4, P_INBOUND);
+            ps.setString(5, body);
+            ps.setString(6, metaId);
+            ps.setString(7, botState);
+            ps.setTimestamp(8, now());
+            ps.setTimestamp(9, now());
+            return ps;
+        }, kh);
+        Map<String, Object> keys = kh.getKeys();
+        Object id = keys != null ? keys.get("id") : null;
+        return id instanceof Number n ? n.longValue() : 0L;
+    }
+
+    /** Mensajes del cliente que esperan respuesta del bot (uno por contacto: el más reciente). */
+    public List<Map<String, Object>> lockBotPending(int limit) {
+        return jdbc.queryForList("SELECT * FROM wa_message WHERE direction = 'IN' AND bot_state = 'PENDIENTE' "
+                + "ORDER BY created_at LIMIT ? FOR UPDATE SKIP LOCKED", limit);
+    }
+
+    public void setBotState(long contactId, String fromState, String toState) {
+        jdbc.update("UPDATE wa_message SET bot_state = ? WHERE contact_id = ? AND direction = 'IN' AND bot_state = ?",
+                toState, contactId, fromState);
+    }
+
+    /** Últimos N mensajes de texto (entrada y salida) del contacto, del más viejo al más nuevo. */
+    public List<Map<String, Object>> recentThread(long contactId, int limit) {
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT direction, body, purpose, created_at FROM wa_message "
+                + "WHERE contact_id = ? AND body IS NOT NULL AND status NOT IN ('CANCELADO','OMITIDO') "
+                + "ORDER BY created_at DESC, id DESC LIMIT ?", contactId, limit);
+        List<Map<String, Object>> ordered = new ArrayList<>(rows);
+        java.util.Collections.reverse(ordered);
+        return ordered;
+    }
+
+    /** Registra un mensaje de salida ya enviado (respuesta del bot o de un asesor). */
+    public long insertSentText(long contactId, String phone, String channel, String purpose, String body,
+                               String metaId, String error, Long userId) {
+        long id = enqueue(Draft.builder().contactId(contactId).phone(phone).channel(channel).purpose(purpose)
+                .msgType("TEXT").body(body).createdBy(userId).build());
+        if (metaId != null) {
+            markSent(id, metaId);
+        } else {
+            markFailed(id, error);
+        }
+        return id;
+    }
+
+    // ------------------------------------------------------------------ utilidades
+
+    public static String normalizeTag(String tag) {
+        if (tag == null) {
+            return "";
+        }
+        return tag.trim().toUpperCase(Locale.ROOT).replace(",", " ").replaceAll("\\s+", "_");
+    }
+
+    public static Set<String> parseTags(String text) {
+        Set<String> set = new LinkedHashSet<>();
+        if (text == null) {
+            return set;
+        }
+        for (String t : text.split(",")) {
+            String n = normalizeTag(t);
+            if (!n.isEmpty()) {
+                set.add(n);
+            }
+        }
+        return set;
+    }
+
+    static String mergeTags(String current, Collection<String> add) {
+        Set<String> set = parseTags(current);
+        if (add != null) {
+            for (String t : add) {
+                String n = normalizeTag(t);
+                if (!n.isEmpty()) {
+                    set.add(n);
+                }
+            }
+        }
+        return set.isEmpty() ? "" : "," + String.join(",", set) + ",";
+    }
+
+    private static void setLong(PreparedStatement ps, int idx, Long value) throws java.sql.SQLException {
+        if (value == null) {
+            ps.setNull(idx, java.sql.Types.BIGINT);
+        } else {
+            ps.setLong(idx, value);
+        }
+    }
+
+    private static Timestamp now() {
+        return Timestamp.valueOf(LocalDateTime.now());
+    }
+
+    private static String blankToNull(String v) {
+        return v == null || v.isBlank() ? null : v.trim();
+    }
+
+    private static String trim(String v) {
+        if (v == null) {
+            return null;
+        }
+        return v.length() > 2000 ? v.substring(0, 2000) : v;
+    }
+}

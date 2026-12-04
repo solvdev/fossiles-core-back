@@ -1,0 +1,136 @@
+-- =====================================================================================================
+-- WhatsApp: factura + garantía de kioscos, remarketing (venta cruzada), campañas y chatbot de venta en línea.
+-- Rama: feature/remarketing-chatbot-demo. Correr ANTES de desplegar el back (sin estas tablas el módulo
+-- queda apagado y el resto del sistema funciona igual).
+-- Idempotente: se puede correr más de una vez.
+-- =====================================================================================================
+
+BEGIN;
+
+-- Configuración clave/valor (tokens de Meta, llave de IA, plantillas, modo de envío...).
+CREATE TABLE IF NOT EXISTS wa_setting (
+    setting_key   VARCHAR(60) PRIMARY KEY,
+    setting_value TEXT,
+    updated_by    BIGINT,
+    updated_at    TIMESTAMP
+);
+
+-- Contactos de WhatsApp. tags = ",KIOSCO,KIOSCO_MIRAF2,VENTA_LINEA,COMPRO_CINCHOS,CAMPANA_3,"
+CREATE TABLE IF NOT EXISTS wa_contact (
+    id              BIGSERIAL PRIMARY KEY,
+    phone           VARCHAR(20)  NOT NULL UNIQUE,
+    name            VARCHAR(160),
+    tags            TEXT         NOT NULL DEFAULT '',
+    opt_in          BOOLEAN      NOT NULL DEFAULT FALSE,
+    opt_in_at       TIMESTAMP,
+    opt_in_source   VARCHAR(120),
+    opt_out_at      TIMESTAMP,
+    bot_paused      BOOLEAN      NOT NULL DEFAULT FALSE,
+    last_inbound_at TIMESTAMP,
+    last_channel    VARCHAR(20),
+    created_at      TIMESTAMP    NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMP    NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS wa_campaign (
+    id               BIGSERIAL PRIMARY KEY,
+    name             VARCHAR(160) NOT NULL,
+    channel          VARCHAR(20)  NOT NULL DEFAULT 'VENTA_LINEA',
+    segment_tags     TEXT,
+    segment_mode     VARCHAR(5)   NOT NULL DEFAULT 'ANY',
+    template_name    VARCHAR(120),
+    template_lang    VARCHAR(10)  DEFAULT 'es',
+    template_params  TEXT,
+    preview_text     TEXT,
+    bot_context      TEXT,
+    status           VARCHAR(20)  NOT NULL DEFAULT 'BORRADOR',   -- BORRADOR, PROGRAMADA, ENVIADA, CANCELADA
+    scheduled_at     TIMESTAMP,
+    launched_at      TIMESTAMP,
+    total_recipients INT          DEFAULT 0,
+    created_by       BIGINT,
+    created_at       TIMESTAMP    NOT NULL DEFAULT NOW(),
+    updated_at       TIMESTAMP    NOT NULL DEFAULT NOW()
+);
+
+-- Todos los mensajes (salida y entrada). La cola de envío es status = 'EN_COLA'.
+CREATE TABLE IF NOT EXISTS wa_message (
+    id              BIGSERIAL PRIMARY KEY,
+    contact_id      BIGINT REFERENCES wa_contact (id),
+    phone           VARCHAR(20)  NOT NULL,
+    direction       VARCHAR(3)   NOT NULL,                       -- OUT / IN
+    channel         VARCHAR(20)  NOT NULL,                       -- KIOSCO / VENTA_LINEA
+    purpose         VARCHAR(20)  NOT NULL,                       -- FACTURA, REMARKETING, CAMPANA, CHATBOT, MANUAL, ENTRANTE
+    msg_type        VARCHAR(20)  NOT NULL,                       -- TEMPLATE / TEXT
+    template_name   VARCHAR(120),
+    template_lang   VARCHAR(10),
+    template_params TEXT,
+    body            TEXT,
+    status          VARCHAR(20)  NOT NULL,                       -- EN_COLA, ENVIADO, ENTREGADO, LEIDO, FALLIDO, OMITIDO, CANCELADO, RECIBIDO
+    meta_message_id VARCHAR(160),
+    error           TEXT,
+    bot_state       VARCHAR(20),                                 -- entrantes: PENDIENTE, PROCESANDO, RESPONDIDO, ASESOR, ERROR
+    source_type     VARCHAR(30),
+    source_id       BIGINT,
+    campaign_id     BIGINT REFERENCES wa_campaign (id),
+    attempts        INT          NOT NULL DEFAULT 0,
+    scheduled_at    TIMESTAMP    NOT NULL DEFAULT NOW(),
+    sent_at         TIMESTAMP,
+    created_by      BIGINT,
+    created_at      TIMESTAMP    NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_wa_message_queue    ON wa_message (status, scheduled_at) WHERE status = 'EN_COLA';
+CREATE INDEX IF NOT EXISTS idx_wa_message_contact  ON wa_message (contact_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_wa_message_meta     ON wa_message (meta_message_id);
+CREATE INDEX IF NOT EXISTS idx_wa_message_source   ON wa_message (source_type, source_id, purpose);
+CREATE INDEX IF NOT EXISTS idx_wa_message_campaign ON wa_message (campaign_id);
+CREATE INDEX IF NOT EXISTS idx_wa_message_bot      ON wa_message (bot_state) WHERE bot_state = 'PENDIENTE';
+
+-- Garantía por venta de kiosco (se crea si el cliente aceptó WhatsApp; se activa al certificar la factura).
+CREATE TABLE IF NOT EXISTS wa_warranty (
+    id             BIGSERIAL PRIMARY KEY,
+    kiosk_sale_id  BIGINT       NOT NULL UNIQUE,
+    contact_id     BIGINT REFERENCES wa_contact (id),
+    token          VARCHAR(64)  NOT NULL UNIQUE,
+    customer_name  VARCHAR(160),
+    phone          VARCHAR(20),
+    sale_number    VARCHAR(40),
+    invoice_label  VARCHAR(80),
+    fel_uuid       VARCHAR(64),
+    total_amount   NUMERIC(12, 2),
+    starts_on      DATE,
+    ends_on        DATE,
+    status         VARCHAR(20)  NOT NULL DEFAULT 'PENDIENTE_FACTURA', -- PENDIENTE_FACTURA, ACTIVA, ANULADA
+    created_at     TIMESTAMP    NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_wa_warranty_contact ON wa_warranty (contact_id);
+
+-- Reglas «combina con»: si compró (producto o categoría) → ofrecer producto destino N días después.
+CREATE TABLE IF NOT EXISTS wa_cross_sell_rule (
+    id                 BIGSERIAL PRIMARY KEY,
+    name               VARCHAR(160),
+    source_category_id BIGINT,
+    source_product_id  BIGINT,
+    target_product_id  BIGINT       NOT NULL,
+    delay_days         INT,
+    offer_text         TEXT,
+    template_name      VARCHAR(120),
+    active             BOOLEAN      NOT NULL DEFAULT TRUE,
+    priority           INT          NOT NULL DEFAULT 100,
+    created_at         TIMESTAMP    NOT NULL DEFAULT NOW(),
+    updated_at         TIMESTAMP    NOT NULL DEFAULT NOW()
+);
+
+-- Arranca APAGADO: nada sale hasta que alguien cambie el modo a TEST (solo números de prueba) o LIVE.
+INSERT INTO wa_setting (setting_key, setting_value, updated_at)
+VALUES ('WA_SEND_MODE', 'OFF', NOW())
+ON CONFLICT (setting_key) DO NOTHING;
+
+-- Permisos del menú (la sincronización de permisos del front también los crea).
+INSERT INTO permission (code, description, module, route_path, action)
+SELECT 'MARKETING.WHATSAPP.VER', 'Ver WhatsApp y chatbot (conversaciones, campañas, bitácora)', 'MARKETING', '/whatsapp', 'VER'
+WHERE NOT EXISTS (SELECT 1 FROM permission WHERE code = 'MARKETING.WHATSAPP.VER');
+INSERT INTO permission (code, description, module, route_path, action)
+SELECT 'MARKETING.WHATSAPP.EDITAR', 'Configurar WhatsApp y chatbot (tokens, IA, reglas, campañas)', 'MARKETING', '/whatsapp', 'EDITAR'
+WHERE NOT EXISTS (SELECT 1 FROM permission WHERE code = 'MARKETING.WHATSAPP.EDITAR');
+
+COMMIT;
