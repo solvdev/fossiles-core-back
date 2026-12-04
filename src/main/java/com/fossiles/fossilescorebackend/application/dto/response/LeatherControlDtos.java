@@ -7,8 +7,9 @@ import java.util.List;
 
 /**
  * Respuestas de Control de Cuero ({@code /api/leather/control}): existencias valorizadas, movimientos
- * paginados, kardex con saldo y órdenes que esperan cuero. Se valoriza al precio promedio del cuero de
- * Costeo de productos: el cuero de cincho con el suyo y el resto con el general.
+ * paginados, kardex con saldo y órdenes que esperan cuero. La existencia se valoriza al promedio móvil
+ * del cuero ({@code stockValue} = pies² × avgCost, escala 2). Si el cuero no tiene promedio, se usa el
+ * de la lista: cinchos con el suyo y el resto con el general.
  */
 public final class LeatherControlDtos {
 
@@ -40,7 +41,8 @@ public final class LeatherControlDtos {
                               BigDecimal pendingFt2, BigDecimal shortageFt2,
                               BigDecimal avgDailyUse, Integer coverageDays,
                               BigDecimal lastUnitCost, LocalDate lastMovementDate, int movements,
-                              boolean cincho, BigDecimal pricePerSqft) {
+                              boolean cincho, BigDecimal pricePerSqft,
+                              BigDecimal avgCost, LocalDateTime avgCostUpdatedAt, LocalDate lastReceiptDate) {
     }
 
     public record DailyPoint(LocalDate date, BigDecimal receivedFt2, BigDecimal deliveredFt2) {

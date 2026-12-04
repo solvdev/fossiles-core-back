@@ -2,6 +2,7 @@ package com.fossiles.fossilescorebackend.application.service.costing;
 
 import com.fossiles.fossilescorebackend.application.dto.response.ProductCostingDtos.*;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
+import com.fossiles.fossilescorebackend.application.exception.ResourceNotFoundException;
 import com.fossiles.fossilescorebackend.application.service.costing.ProductCostEngine.Computed;
 import com.fossiles.fossilescorebackend.application.service.costing.ProductCostEngine.CurrentRates;
 import com.fossiles.fossilescorebackend.application.service.costing.ProductCostEngine.LaborConfig;
@@ -48,6 +49,19 @@ public class ProductCostingService {
     /** Precios promedio vigentes del cuero (general y de cinchos): ficha de receta y Control de Cuero. */
     @Transactional(readOnly = true)
     public Map<String, Object> leatherPrice() {
+        try {
+            return leatherPrice(null);
+        } catch (ResourceNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * Sin {@code materialId}, la respuesta de siempre. Con él, además el promedio que usaría el costeo
+     * de ese cuero: el móvil si ya tiene, y si no el de la lista de su tipo.
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Object> leatherPrice(Long materialId) throws ResourceNotFoundException {
         CurrentRates rates = engine.currentRates();
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("pricePerSqft", rates.rates().leatherPrice());
@@ -56,7 +70,40 @@ public class ProductCostingService {
         out.put("cinchoPricePerSqft", rates.rates().cinchoLeatherPrice());
         out.put("cinchoIsDefault", rates.cinchoLeatherDefault());
         out.put("cinchoSuppliers", rates.leatherPrices().stream().filter(p -> p.active() && p.cincho()).count());
+        if (materialId == null) {
+            return out;
+        }
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT m.name, li.avg_cost
+                FROM material m
+                LEFT JOIN leather_inventory li ON li.material_id = m.id
+                WHERE m.id = :id
+                """, new MapSqlParameterSource("id", materialId));
+        if (rows.isEmpty()) {
+            throw new ResourceNotFoundException("No existe el material de cuero " + materialId + ".");
+        }
+        Map<String, Object> row = rows.get(0);
+        boolean cincho = ProductCostMath.isCinchoLeatherName(row.get("name") == null ? null : row.get("name").toString());
+        BigDecimal moving = toBig(row.get("avg_cost"));
+        BigDecimal list = cincho ? rates.rates().cinchoLeatherPrice() : rates.rates().leatherPrice();
+        boolean useMoving = moving != null && moving.signum() > 0;
+        out.put("materialId", materialId);
+        out.put("avgCost", useMoving ? moving : list);
+        out.put("costSource", useMoving ? ProductCostMath.SOURCE_MOVING_AVG : ProductCostMath.SOURCE_LIST_FALLBACK);
         return out;
+    }
+
+    private static BigDecimal toBig(Object value) {
+        if (value == null) {
+            return null;
+        }
+        if (value instanceof BigDecimal decimal) {
+            return decimal;
+        }
+        if (value instanceof Number number) {
+            return new BigDecimal(number.toString());
+        }
+        return new BigDecimal(value.toString());
     }
 
     @Transactional
@@ -108,32 +155,28 @@ public class ProductCostingService {
         }
         CurrentRates rates = engine.currentRates();
         if (!Boolean.FALSE.equals(request.applyToMaterials())) {
-            if (!rates.leatherDefault()) {
-                applyLeatherPriceToMaterials(rates.rates().leatherPrice(), false, userId);
-            }
-            if (!rates.cinchoLeatherDefault()) {
-                applyLeatherPriceToMaterials(rates.rates().cinchoLeatherPrice(), true, userId);
-            }
+            syncMovingAverageOntoMaterials(userId);
         }
         return settings(rates);
     }
 
     /**
-     * Pone el promedio como costo unitario de los materiales de cuero (kardex e inventario quedan con el mismo
-     * precio). Cada promedio solo toca los suyos: el de cinchos los de cuero de cincho y el general el resto. Si el material tiene cantidad por unidad de compra, ajusta el precio de compra para que el
-     * {@code @PreUpdate} de la entidad no lo vuelva a cambiar.
+     * El costo del material sigue al promedio móvil, no al de la lista. Un cuero sin promedio no se toca:
+     * el costeo de productos usa la lista solo como respaldo.
      */
-    private void applyLeatherPriceToMaterials(BigDecimal price, boolean cincho, Long userId) {
+    private void syncMovingAverageOntoMaterials(Long userId) {
         jdbc.update("""
-                UPDATE material
-                SET unit_cost = :price,
-                    purchase_price = CASE WHEN purchase_quantity > 0 THEN ROUND(:price * purchase_quantity, 2)
-                                          ELSE purchase_price END,
-                    updated_at = :now, updated_by = COALESCE(:uid, updated_by)
-                WHERE (COALESCE(is_primary_leather, FALSE) OR UPPER(name) LIKE 'CUERO%')
-                  AND (UPPER(name) LIKE '%CINCHO%') = :cincho
-                """, new MapSqlParameterSource("price", price).addValue("cincho", cincho)
-                .addValue("now", Timestamp.valueOf(GuatemalaDateTime.now())).addValue("uid", userId));
+                UPDATE material m
+                SET unit_cost = ROUND(li.avg_cost, 4),
+                    purchase_price = CASE WHEN m.purchase_quantity IS NOT NULL AND m.purchase_quantity > 0
+                                          THEN ROUND(li.avg_cost * m.purchase_quantity, 2)
+                                          ELSE m.purchase_price END,
+                    updated_at = :now, updated_by = COALESCE(:uid, m.updated_by)
+                FROM leather_inventory li
+                WHERE li.material_id = m.id
+                  AND li.avg_cost IS NOT NULL
+                  AND (COALESCE(m.is_primary_leather, FALSE) OR UPPER(m.name) LIKE 'CUERO%')
+                """, new MapSqlParameterSource("now", Timestamp.valueOf(GuatemalaDateTime.now())).addValue("uid", userId));
     }
 
     @Transactional
@@ -213,14 +256,16 @@ public class ProductCostingService {
                     : r.totalCost().divide(p.salePrice(), 4, RoundingMode.HALF_UP);
             List<ColorCost> colors = r.colors().stream()
                     .map(cc -> new ColorCost(cc.colorId(), colorNames.getOrDefault(cc.colorId(), "Color " + cc.colorId()),
-                            cc.leatherSqft(), cc.totalCost()))
+                            cc.leatherSqft(), cc.totalCost(), cc.leatherMaterialId(), cc.leatherSku(),
+                            cc.leatherAvgCost(), cc.costSource()))
                     .toList();
             rows.add(new ProductRow(p.id(), p.code(), p.name(), p.categoryCode() == null ? null : p.categoryCode().trim(),
                     p.categoryName(), p.status(), p.salePrice(),
                     p.prdTime() == null ? null : BigDecimal.valueOf(p.prdTime()).setScale(2, RoundingMode.HALF_UP),
                     r.materialCost(), r.leatherSqft(), r.leatherCost(), r.laborCost(), r.manualCost(), c.manualNote(),
                     r.totalCost(), pct, saved.get(p.id()), r.minLeatherSqft(), r.maxLeatherSqft(), r.bomItems(),
-                    r.itemsWithoutCost(), r.bomId(), colors, r.flags()));
+                    r.itemsWithoutCost(), r.bomId(), colors, r.flags(), r.leatherMaterialId(), r.leatherSku(),
+                    r.leatherAvgCost(), r.costSource()));
         }
         return new ProductsResponse(settings(rates), rows);
     }

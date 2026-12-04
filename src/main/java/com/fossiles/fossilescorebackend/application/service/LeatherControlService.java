@@ -23,8 +23,9 @@ import java.util.*;
 
 /**
  * Control de Cuero: lecturas agregadas en SQL (sin una consulta por fila) para la pantalla
- * {@code /leather-inventory}. Las existencias, entregas y lo pendiente se valorizan al precio promedio
- * del cuero de Costeo de productos (el cuero de cincho, al promedio de cinchos).
+ * {@code /leather-inventory}. La existencia ({@code stockValue}) es pies² × promedio móvil, a 2 decimales;
+ * si el cuero no tiene promedio, se usa el de la lista (cinchos aparte). Las entregas del periodo siguen
+ * al precio de lista: no se recostean salidas ya registradas.
  *
  * <p>El saldo del kardex se ancla a la existencia actual ({@code leather_inventory}) y se reconstruye
  * hacia atrás con los movimientos vigentes (ENTRADA suma, SALIDA resta; los ANULADO no mueven porque
@@ -93,11 +94,13 @@ public class LeatherControlService {
                            COUNT(*) FILTER (WHERE movement_type = 'ENTRADA' AND movement_date BETWEEN :from AND :to) AS n_rec,
                            COUNT(*) FILTER (WHERE movement_type = 'SALIDA' AND movement_date BETWEEN :from AND :to) AS n_del,
                            SUM(quantity) FILTER (WHERE movement_type = 'SALIDA' AND movement_date > :since) AS del_window,
-                           MAX(movement_date) FILTER (WHERE movement_type IN ('ENTRADA', 'SALIDA')) AS last_date
+                           MAX(movement_date) FILTER (WHERE movement_type IN ('ENTRADA', 'SALIDA')) AS last_date,
+                           MAX(movement_date) FILTER (WHERE movement_type = 'ENTRADA') AS last_receipt
                     FROM leather_movement
                     GROUP BY material_id
                 ), last_cost AS (
-                    SELECT DISTINCT ON (material_id) material_id, unit_cost
+                    -- movement_date e id van en el SELECT: H2 exige que el ORDER BY de DISTINCT ON esté en la lista.
+                    SELECT DISTINCT ON (material_id) material_id, unit_cost, movement_date, id
                     FROM leather_movement
                     WHERE movement_type = 'ENTRADA' AND unit_cost IS NOT NULL
                     ORDER BY material_id, movement_date DESC, id DESC
@@ -105,7 +108,7 @@ public class LeatherControlService {
                 SELECT li.material_id, m.name, m.sku, m.material_color_id, mc.name AS color_name,
                        COALESCE(m.is_primary_leather, FALSE) AS is_primary,
                        li.quantity_available, mv.rec, mv.rec_cost, mv.del, mv.n_rec, mv.n_del, mv.del_window,
-                       mv.last_date, lc.unit_cost
+                       mv.last_date, lc.unit_cost, li.avg_cost, li.avg_cost_updated_at, mv.last_receipt
                 FROM leather_inventory li
                 JOIN material m ON m.id = li.material_id
                 LEFT JOIN material_color mc ON mc.id = m.material_color_id
@@ -118,7 +121,11 @@ public class LeatherControlService {
                 rs.getBoolean("is_primary"), nz(rs.getBigDecimal("quantity_available")),
                 nz(rs.getBigDecimal("rec")), nz(rs.getBigDecimal("rec_cost")), nz(rs.getBigDecimal("del")),
                 rs.getInt("n_rec"), rs.getInt("n_del"), nz(rs.getBigDecimal("del_window")),
-                rs.getObject("last_date", LocalDate.class), rs.getBigDecimal("unit_cost")});
+                rs.getObject("last_date", LocalDate.class), rs.getBigDecimal("unit_cost"),
+                rs.getBigDecimal("avg_cost"),
+                rs.getTimestamp("avg_cost_updated_at") == null ? null
+                        : rs.getTimestamp("avg_cost_updated_at").toLocalDateTime(),
+                rs.getObject("last_receipt", LocalDate.class)});
 
         PendingByMaterial pending = pendingByMaterial();
 
@@ -140,14 +147,18 @@ public class LeatherControlService {
                     ? qty.divide(avgDaily, 0, RoundingMode.DOWN).intValue() : null;
             int movements = (Integer) r[10] + (Integer) r[11];
             boolean cincho = ProductCostMath.isCinchoLeatherName((String) r[1]);
-            BigDecimal p = price.forCincho(cincho);
+            BigDecimal list = price.forCincho(cincho);
+            BigDecimal avg = (BigDecimal) r[15];
+            BigDecimal stockPrice = avg != null && avg.signum() > 0 ? avg : list;
+            BigDecimal rowStock = money(qty, stockPrice);
             rows.add(new OverviewRow(materialId, (String) r[1], (String) r[2], (Long) r[3], (String) r[4],
-                    (Boolean) r[5], qty, money(qty, p), rFt2, dFt2, money(dFt2, p), pendFt2, shortage,
-                    avgDaily, coverage, (BigDecimal) r[14], (LocalDate) r[13], movements, cincho, p));
-            stockValue = stockValue.add(money(qty, p));
-            recValue = recValue.add(money(rFt2, p));
-            delValue = delValue.add(money(dFt2, p));
-            pendValue = pendValue.add(money(pendFt2, p));
+                    (Boolean) r[5], qty, rowStock, rFt2, dFt2, money(dFt2, list), pendFt2, shortage,
+                    avgDaily, coverage, (BigDecimal) r[14], (LocalDate) r[13], movements, cincho, list,
+                    avg, (java.time.LocalDateTime) r[16], (LocalDate) r[17]));
+            stockValue = stockValue.add(rowStock);
+            recValue = recValue.add(money(rFt2, list));
+            delValue = delValue.add(money(dFt2, list));
+            pendValue = pendValue.add(money(pendFt2, list));
             stock = stock.add(qty);
             rec = rec.add(rFt2);
             recCost = recCost.add((BigDecimal) r[8]);
@@ -327,6 +338,7 @@ public class LeatherControlService {
 
         List<Object[]> head = jdbc.query("""
                 SELECT m.name, m.sku, mc.name AS color_name, COALESCE(li.quantity_available, 0) AS stock,
+                       li.avg_cost,
                        COALESCE((SELECT SUM(CASE WHEN movement_type = 'ENTRADA' THEN quantity ELSE -quantity END)
                                  FROM leather_movement
                                  WHERE material_id = :materialId AND movement_date > :to
@@ -336,12 +348,15 @@ public class LeatherControlService {
                 LEFT JOIN leather_inventory li ON li.material_id = m.id
                 WHERE m.id = :materialId
                 """, params, (rs, i) -> new Object[]{rs.getString("name"), rs.getString("sku"),
-                rs.getString("color_name"), rs.getBigDecimal("stock"), rs.getBigDecimal("net_after")});
+                rs.getString("color_name"), rs.getBigDecimal("stock"), rs.getBigDecimal("avg_cost"),
+                rs.getBigDecimal("net_after")});
         if (head.isEmpty()) throw new BusinessException("No existe el cuero " + materialId + ".");
         Object[] h = head.get(0);
-        BigDecimal p = priceFor(price, (String) h[0]);
+        BigDecimal list = priceFor(price, (String) h[0]);
+        BigDecimal avg = (BigDecimal) h[4];
+        BigDecimal p = avg != null && avg.signum() > 0 ? avg : list;
         BigDecimal stock = (BigDecimal) h[3];
-        BigDecimal closing = stock.subtract((BigDecimal) h[4]);
+        BigDecimal closing = stock.subtract((BigDecimal) h[5]);
 
         List<Movement> movs = jdbc.query("""
                 SELECT lm.id, lm.movement_type, lm.material_id, m.name AS material_name, m.sku AS material_sku,
