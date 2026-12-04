@@ -199,16 +199,34 @@ public final class KioskPnlCalculator {
                                    BigDecimal flatVariableRate, CommissionPolicy policy, BigDecimal goal,
                                    BigDecimal bonusFactor, BigDecimal productCostAmount) {
         return calculate(sales, rates, sumFixed(fixedByCategory), days, flatVariableRate, policy, goal, bonusFactor,
-                productCostAmount);
+                productCostAmount, null);
+    }
+
+    /** Igual que la anterior con lo cobrado con tarjeta como base de la comisión de tarjeta. */
+    public static Result calculate(BigDecimal sales, Rates rates, Map<String, BigDecimal> fixedByCategory, int days,
+                                   BigDecimal flatVariableRate, CommissionPolicy policy, BigDecimal goal,
+                                   BigDecimal bonusFactor, BigDecimal productCostAmount, BigDecimal cardSales) {
+        return calculate(sales, rates, sumFixed(fixedByCategory), days, flatVariableRate, policy, goal, bonusFactor,
+                productCostAmount, cardSales);
+    }
+
+    public static Result calculate(BigDecimal sales, Rates rates, BigDecimal fixedTotal, int days,
+                                   BigDecimal flatVariableRate, CommissionPolicy policy, BigDecimal goal,
+                                   BigDecimal bonusFactor, BigDecimal productCostAmount) {
+        return calculate(sales, rates, fixedTotal, days, flatVariableRate, policy, goal, bonusFactor,
+                productCostAmount, null);
     }
 
     /**
      * @param productCostAmount null = ventas × % de costo del producto (como siempre); con valor, ese monto es el
      *                          costo del producto y el punto de equilibrio usa su proporción sobre las ventas.
+     * @param cardSales         base de la comisión de tarjeta: lo cobrado con tarjeta (días del POS) + toda la venta de
+     *                          los días del histórico. null = todas las ventas (como los Excel). El punto de
+     *                          equilibrio usa la tasa efectiva (comisión de tarjeta / ventas).
      */
     public static Result calculate(BigDecimal sales, Rates rates, BigDecimal fixedTotal, int days,
                                    BigDecimal flatVariableRate, CommissionPolicy policy, BigDecimal goal,
-                                   BigDecimal bonusFactor, BigDecimal productCostAmount) {
+                                   BigDecimal bonusFactor, BigDecimal productCostAmount, BigDecimal cardSales) {
         CommissionPolicy rule = policy == null ? CommissionPolicy.LEGACY : policy;
         BigDecimal v = nz(sales);
         BigDecimal cf = nz(fixedTotal);
@@ -223,7 +241,10 @@ public final class KioskPnlCalculator {
         BigDecimal productCost = productCostAmount != null ? productCostAmount : v.multiply(pc);
         BigDecimal commissionBase = rule.grossBase() ? v : v.divide(IVA_DIVISOR, SCALE, RoundingMode.HALF_UP);
         BigDecimal salesCommission = rule.applies(v, goal) ? commissionBase.multiply(sc) : BigDecimal.ZERO;
-        BigDecimal cardCommission = v.multiply(tc);
+        BigDecimal cardCommission = (cardSales != null ? cardSales : v).multiply(tc);
+        if (cardSales != null && v.signum() != 0) {
+            tc = cardCommission.divide(v, SCALE, RoundingMode.HALF_UP);
+        }
         BigDecimal tax = v.multiply(tx);
         BigDecimal bonus = rule.bonus(v, goal).multiply(bonusFactor == null ? BigDecimal.ONE : bonusFactor);
         BigDecimal variable = productCost.add(salesCommission).add(cardCommission).add(tax).add(bonus);
