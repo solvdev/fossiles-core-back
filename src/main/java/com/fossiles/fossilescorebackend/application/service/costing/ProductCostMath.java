@@ -1,5 +1,7 @@
 package com.fossiles.fossilescorebackend.application.service.costing;
 
+import com.fossiles.fossilescorebackend.application.service.LeatherMovingAverage;
+
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.*;
@@ -10,10 +12,10 @@ import java.util.*;
  *   <li>Materiales: la receta (BOM) activa con mayor subtotal de materiales (empate: mayor id), sin el cuero.
  *       Línea = cantidad × costo unitario × medida (si la medida es &gt; 0 y distinta de 1), igual que el reporte
  *       de costos que existía.</li>
- *   <li>Cuero: pies² de la receta de cuero por color ({@code product_variant_leather}) × precio promedio del cuero.
- *       Los cinchos usan su propio promedio (otro proveedor y otro cuero que el de las bolsas).
- *       El costo «del producto» usa la cantidad más repetida entre colores (la fila sin color manda si existe);
- *       los colores que usan otra cantidad salen aparte. Sin receta de cuero se usa el consumo de la ficha.</li>
+ *   <li>Cuero: pies² de la receta ({@code product_variant_leather}) × el promedio móvil del material de esa receta.
+ *       Si el material no tiene promedio, se usa el de la lista (cinchos aparte de bolsas).
+ *       El costo «del producto» usa la fila sin color, o si no hay, la cantidad más repetida;
+ *       un color con otra cantidad o con otro cuero sale aparte. Sin receta se usa el consumo de la ficha.</li>
  *   <li>Mano de obra: horas estándar ({@code prd_time}) × costo por hora (cinchos o mesas).</li>
  *   <li>Costo manual (reventa): si existe, es el costo total; los demás componentes quedan solo de referencia.</li>
  * </ul>
@@ -30,6 +32,8 @@ public final class ProductCostMath {
     public static final String FLAG_NO_TIME = "SIN_TIEMPO";
     public static final String FLAG_MANUAL = "COSTO_MANUAL";
     public static final String FLAG_PACKAGING = "EMPAQUE";
+    public static final String SOURCE_MOVING_AVG = "MOVING_AVG";
+    public static final String SOURCE_LIST_FALLBACK = "LIST_AVG_FALLBACK";
 
     private ProductCostMath() {
     }
@@ -56,8 +60,17 @@ public final class ProductCostMath {
         }
     }
 
-    /** Receta de cuero de un color; colorId null = todos los colores. */
-    public record LeatherRecipe(Long colorId, BigDecimal qtyPerUnit) {
+    /**
+     * Receta de cuero de un color; colorId null = todos los colores.
+     * {@code movingAvg} null = el material no tiene promedio móvil y se usa la lista.
+     */
+    public record LeatherRecipe(Long colorId, Long materialId, String sku, BigDecimal qtyPerUnit, BigDecimal movingAvg) {
+        public LeatherRecipe(Long colorId, BigDecimal qtyPerUnit) {
+            this(colorId, null, null, qtyPerUnit, null);
+        }
+    }
+
+    public record ResolvedLeather(Long materialId, String sku, BigDecimal unitCost, String source) {
     }
 
     public record Rates(BigDecimal leatherPrice, BigDecimal cinchoLeatherPrice, BigDecimal hourlyMesas,
@@ -67,7 +80,8 @@ public final class ProductCostMath {
         }
     }
 
-    public record ColorCost(long colorId, BigDecimal leatherSqft, BigDecimal leatherCost, BigDecimal totalCost) {
+    public record ColorCost(long colorId, BigDecimal leatherSqft, BigDecimal leatherCost, BigDecimal totalCost,
+                            Long leatherMaterialId, String leatherSku, BigDecimal leatherAvgCost, String costSource) {
     }
 
     public record Result(
@@ -84,7 +98,11 @@ public final class ProductCostMath {
             BigDecimal minLeatherSqft,
             BigDecimal maxLeatherSqft,
             List<ColorCost> colors,
-            List<String> flags) {
+            List<String> flags,
+            Long leatherMaterialId,
+            String leatherSku,
+            BigDecimal leatherAvgCost,
+            String costSource) {
 
         public boolean hasCost() {
             return totalCost != null && totalCost.signum() > 0;
@@ -157,12 +175,15 @@ public final class ProductCostMath {
             flags.add(FLAG_MATERIALS_WITHOUT_COST);
         }
 
-        // --- cuero
-        BigDecimal price = nz(rates.leatherPriceFor(product.cincho()));
-        BigDecimal defaultSqft = defaultLeatherSqft(leatherRecipes, product.leatherConsumption());
+        // --- cuero: promedio móvil del material de la receta; si no hay, el de la lista
+        LeatherRecipe baseRecipe = defaultRecipe(leatherRecipes);
+        ResolvedLeather baseLeather = resolveLeather(baseRecipe, product.cincho(), rates);
+        BigDecimal defaultSqft = baseRecipe != null && baseRecipe.qtyPerUnit() != null
+                ? baseRecipe.qtyPerUnit()
+                : (product.leatherConsumption() == null ? BigDecimal.ZERO : product.leatherConsumption());
         BigDecimal minSqft = defaultSqft;
         BigDecimal maxSqft = defaultSqft;
-        Map<Long, BigDecimal> colorSqft = new TreeMap<>();
+        Map<Long, LeatherRecipe> colorRows = new TreeMap<>();
         if (leatherRecipes != null) {
             for (LeatherRecipe r : leatherRecipes) {
                 if (r.colorId() == null || r.qtyPerUnit() == null) {
@@ -171,12 +192,15 @@ public final class ProductCostMath {
                 BigDecimal q = r.qtyPerUnit();
                 minSqft = minSqft.min(q);
                 maxSqft = maxSqft.max(q);
-                if (q.compareTo(defaultSqft) != 0) {
-                    colorSqft.put(r.colorId(), q);
+                boolean otherQty = q.compareTo(defaultSqft) != 0;
+                boolean otherMaterial = r.materialId() != null
+                        && (baseRecipe == null || !r.materialId().equals(baseRecipe.materialId()));
+                if (otherQty || otherMaterial) {
+                    colorRows.put(r.colorId(), r);
                 }
             }
         }
-        BigDecimal leatherCost = defaultSqft.multiply(price);
+        BigDecimal leatherCost = defaultSqft.multiply(baseLeather.unitCost());
         if (defaultSqft.signum() == 0 && !product.packaging()) {
             flags.add(FLAG_NO_LEATHER);
         }
@@ -198,44 +222,65 @@ public final class ProductCostMath {
 
         List<ColorCost> colors = new ArrayList<>();
         if (!manual) {
-            for (Map.Entry<Long, BigDecimal> c : colorSqft.entrySet()) {
-                BigDecimal lc = c.getValue().multiply(price);
-                colors.add(new ColorCost(c.getKey(), scale(c.getValue()), scale(lc), scale(base.add(lc))));
+            for (Map.Entry<Long, LeatherRecipe> c : colorRows.entrySet()) {
+                LeatherRecipe recipe = c.getValue();
+                ResolvedLeather row = resolveLeather(recipe, product.cincho(), rates);
+                BigDecimal lc = recipe.qtyPerUnit().multiply(row.unitCost());
+                colors.add(new ColorCost(c.getKey(), scale(recipe.qtyPerUnit()), scale(lc), scale(base.add(lc)),
+                        row.materialId(), row.sku(), row.unitCost(), row.source()));
             }
         }
 
         return new Result(scale(materialCost), scale(defaultSqft), scale(leatherCost), hours.setScale(2, RoundingMode.HALF_UP),
                 scale(laborCost), manual ? scale(manualCost) : null, scale(total), bestBom, bestItems, bestWithoutCost,
-                scale(minSqft), scale(maxSqft), colors, flags);
+                scale(minSqft), scale(maxSqft), colors, flags, baseLeather.materialId(), baseLeather.sku(),
+                baseLeather.unitCost(), baseLeather.source());
     }
 
-    /** Fila sin color si existe; si no, la cantidad más repetida (empate: la mayor); sin receta, la ficha. */
-    static BigDecimal defaultLeatherSqft(List<LeatherRecipe> recipes, BigDecimal fallback) {
-        if (recipes != null && !recipes.isEmpty()) {
-            for (LeatherRecipe r : recipes) {
-                if (r.colorId() == null && r.qtyPerUnit() != null) {
-                    return r.qtyPerUnit();
-                }
-            }
-            Map<BigDecimal, Integer> counts = new HashMap<>();
-            for (LeatherRecipe r : recipes) {
-                if (r.qtyPerUnit() != null) {
-                    counts.merge(r.qtyPerUnit().stripTrailingZeros(), 1, Integer::sum);
-                }
-            }
-            BigDecimal best = null;
-            int bestCount = 0;
-            for (Map.Entry<BigDecimal, Integer> e : counts.entrySet()) {
-                if (e.getValue() > bestCount || (e.getValue() == bestCount && e.getKey().compareTo(best) > 0)) {
-                    best = e.getKey();
-                    bestCount = e.getValue();
-                }
-            }
-            if (best != null) {
-                return best;
+    /** Fila sin color si existe; si no, una receta de la cantidad más repetida (empate: la mayor). */
+    static LeatherRecipe defaultRecipe(List<LeatherRecipe> recipes) {
+        if (recipes == null || recipes.isEmpty()) {
+            return null;
+        }
+        for (LeatherRecipe r : recipes) {
+            if (r.colorId() == null && r.qtyPerUnit() != null) {
+                return r;
             }
         }
-        return fallback == null ? BigDecimal.ZERO : fallback;
+        Map<BigDecimal, Integer> counts = new HashMap<>();
+        for (LeatherRecipe r : recipes) {
+            if (r.qtyPerUnit() != null) {
+                counts.merge(r.qtyPerUnit().stripTrailingZeros(), 1, Integer::sum);
+            }
+        }
+        BigDecimal best = null;
+        int bestCount = 0;
+        for (Map.Entry<BigDecimal, Integer> e : counts.entrySet()) {
+            if (e.getValue() > bestCount || (e.getValue() == bestCount && (best == null || e.getKey().compareTo(best) > 0))) {
+                best = e.getKey();
+                bestCount = e.getValue();
+            }
+        }
+        if (best == null) {
+            return null;
+        }
+        for (LeatherRecipe r : recipes) {
+            if (r.qtyPerUnit() != null && r.qtyPerUnit().stripTrailingZeros().compareTo(best) == 0) {
+                return r;
+            }
+        }
+        return null;
+    }
+
+    /** Promedio móvil del material si existe; si no, el promedio de lista del tipo de producto. */
+    public static ResolvedLeather resolveLeather(LeatherRecipe recipe, boolean cincho, Rates rates) {
+        if (recipe != null && recipe.movingAvg() != null && recipe.movingAvg().signum() > 0) {
+            return new ResolvedLeather(recipe.materialId(), recipe.sku(),
+                    recipe.movingAvg().setScale(LeatherMovingAverage.SCALE, RoundingMode.HALF_UP), SOURCE_MOVING_AVG);
+        }
+        BigDecimal list = rates == null ? BigDecimal.ZERO : nz(rates.leatherPriceFor(cincho));
+        return new ResolvedLeather(recipe == null ? null : recipe.materialId(), recipe == null ? null : recipe.sku(),
+                scale(list), SOURCE_LIST_FALLBACK);
     }
 
     static BigDecimal lineCost(BomLine line, BigDecimal unitCost) {

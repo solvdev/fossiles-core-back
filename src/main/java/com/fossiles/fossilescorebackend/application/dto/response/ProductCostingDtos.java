@@ -45,7 +45,8 @@ public final class ProductCostingDtos {
 
     // ------------------------------------------------------------------ Productos
 
-    public record ColorCost(Long colorId, String colorName, BigDecimal leatherSqft, BigDecimal totalCost) {
+    public record ColorCost(Long colorId, String colorName, BigDecimal leatherSqft, BigDecimal totalCost,
+                            Long leatherMaterialId, String leatherSku, BigDecimal leatherAvgCost, String costSource) {
     }
 
     public record ProductRow(Long productId, String code, String name, String categoryCode, String categoryName,
@@ -54,7 +55,8 @@ public final class ProductCostingDtos {
                              BigDecimal laborCost, BigDecimal manualCost, String manualNote, BigDecimal totalCost,
                              BigDecimal costPct, BigDecimal savedCost, BigDecimal minLeatherSqft,
                              BigDecimal maxLeatherSqft, int bomItems, int itemsWithoutCost, Long bomId,
-                             List<ColorCost> colors, List<String> flags) {
+                             List<ColorCost> colors, List<String> flags,
+                             Long leatherMaterialId, String leatherSku, BigDecimal leatherAvgCost, String costSource) {
     }
 
     public record ProductsResponse(Settings settings, List<ProductRow> products) {

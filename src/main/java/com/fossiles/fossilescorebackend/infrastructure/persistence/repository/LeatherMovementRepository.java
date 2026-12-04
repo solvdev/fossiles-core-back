@@ -44,5 +44,16 @@ public interface LeatherMovementRepository extends JpaRepository<LeatherMovement
     List<LeatherMovementEntity> findByProductionOrderIdOrderByCreatedAtDesc(Long productionOrderId);
 
     List<LeatherMovementEntity> findAllByOrderByCreatedAtDesc();
+
+    /** Hay un movimiento registrado después de este (id mayor) para el mismo cuero. */
+    boolean existsByMaterialIdAndIdGreaterThan(Long materialId, Long id);
+
+    @Query("""
+            SELECT m.materialId, MAX(m.movementDate)
+            FROM LeatherMovementEntity m
+            WHERE m.movementType = 'ENTRADA' AND m.materialId IN :ids
+            GROUP BY m.materialId
+            """)
+    List<Object[]> findLastEntradaDateByMaterialIds(@Param("ids") Collection<Long> ids);
 }
 

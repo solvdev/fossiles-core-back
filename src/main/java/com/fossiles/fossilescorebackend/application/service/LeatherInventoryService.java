@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -33,14 +34,17 @@ public class LeatherInventoryService {
     private final SecurityUtil securityUtil;
     private final ProductionAutoPlannerService productionAutoPlannerService;
     private final TaskLeatherDeliveryService taskLeatherDeliveryService;
+    private final LeatherAverageCostService averageCostService;
 
     // ─── Inventario ──────────────────────────────────────────────────
 
     @Transactional(readOnly = true)
     public List<LeatherInventoryResponse> getAllInventory() {
         List<LeatherInventoryEntity> all = inventoryRepository.findAll();
-        Map<Long, MaterialEntity> materials = materialsById(all.stream().map(LeatherInventoryEntity::getMaterialId).toList());
-        return all.stream().map(e -> toInventoryResponse(e, materials.get(e.getMaterialId()))).toList();
+        List<Long> ids = all.stream().map(LeatherInventoryEntity::getMaterialId).toList();
+        Map<Long, MaterialEntity> materials = materialsById(ids);
+        Map<Long, LocalDate> receipts = lastReceiptDates(ids);
+        return all.stream().map(e -> toInventoryResponse(e, materials.get(e.getMaterialId()), receipts.get(e.getMaterialId()))).toList();
     }
 
     @Transactional(readOnly = true)
@@ -48,7 +52,7 @@ public class LeatherInventoryService {
         LeatherInventoryEntity inv = inventoryRepository.findByMaterialId(materialId)
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "No hay inventario de cuero para material id: " + materialId));
-        return toInventoryResponse(inv);
+        return toInventoryResponse(inv, null, lastReceiptDates(List.of(materialId)).get(materialId));
     }
 
     // ─── Movimientos ─────────────────────────────────────────────────
@@ -108,39 +112,31 @@ public class LeatherInventoryService {
     public LeatherMovementResponse createReception(LeatherMovementRequest req) throws BusinessException, ResourceNotFoundException {
         validateReception(req);
 
-        MaterialEntity material = materialRepository.findById(req.getMaterialId())
+        materialRepository.findById(req.getMaterialId())
                 .orElseThrow(() -> new ResourceNotFoundException("Material no encontrado: " + req.getMaterialId()));
 
-        // Obtener o crear inventario
-        LeatherInventoryEntity inventory = inventoryRepository.findByMaterialId(req.getMaterialId())
-                .orElseGet(() -> {
-                    LeatherInventoryEntity newInv = new LeatherInventoryEntity();
-                    newInv.setMaterialId(req.getMaterialId());
-                    return newInv;
-                });
+        LeatherInventoryEntity inventory = averageCostService.lockOrCreate(req.getMaterialId());
+        LeatherAverageCostService.Inbound inbound = averageCostService.quoteInbound(
+                inventory.getQuantityAvailable(), inventory.getAvgCost(), req.getQuantity(), req.getUnitCost());
+        BigDecimal storedCost = inbound.landed().setScale(4, RoundingMode.HALF_UP);
 
-        // Actualizar inventario
-        inventory.setQuantityAvailable(inventory.getQuantityAvailable().add(req.getQuantity()));
-        inventory.setTotalReceived(inventory.getTotalReceived().add(req.getQuantity()));
-        inventoryRepository.save(inventory);
-
-        // Crear movimiento
-        LeatherMovementEntity movement = LeatherMovementEntity.builder()
+        LeatherMovementEntity movement = movementRepository.save(LeatherMovementEntity.builder()
                 .movementType("ENTRADA")
                 .materialId(req.getMaterialId())
                 .quantity(req.getQuantity())
-                .unitCost(req.getUnitCost())
+                .unitCost(storedCost)
+                .totalCost(storedCost.multiply(req.getQuantity()).setScale(2, RoundingMode.HALF_UP))
                 .movementDate(req.getMovementDate() != null ? req.getMovementDate() : LocalDate.now())
                 .supplierId(req.getSupplierId())
                 .purchaseDocument(req.getPurchaseDocument())
                 .deliveredBy(req.getDeliveredBy())
                 .receivedBy(req.getReceivedBy())
                 .observations(req.getObservations())
-                .balanceAfter(inventory.getQuantityAvailable())
+                .balanceAfter(inbound.qtyAfter())
                 .createdBy(securityUtil.getCurrentUserId())
-                .build();
-
-        return toMovementResponse(movementRepository.save(movement));
+                .build());
+        averageCostService.commitReception(inventory, inbound, req.getQuantity(), movement.getId());
+        return toMovementResponse(movement);
     }
 
     // ─── Entrega a Producción (SALIDA) ───────────────────────────────
@@ -180,16 +176,18 @@ public class LeatherInventoryService {
             taskLeatherDeliveryService.assertOrderDeliveryFits(req.getProductionOrderId(), req.getMaterialId(), req.getQuantity());
         }
 
-        // Actualizar inventario
+        // La salida se lleva el promedio vigente y no lo mueve. En cero se conserva el último promedio.
+        BigDecimal stamped = LeatherAverageCostService.stamp(inventory.getAvgCost());
         inventory.setQuantityAvailable(inventory.getQuantityAvailable().subtract(req.getQuantity()));
         inventory.setTotalDelivered(inventory.getTotalDelivered().add(req.getQuantity()));
         inventoryRepository.save(inventory);
 
-        // Crear movimiento
         LeatherMovementEntity movement = LeatherMovementEntity.builder()
                 .movementType("SALIDA")
                 .materialId(req.getMaterialId())
                 .quantity(req.getQuantity())
+                .unitCost(stamped)
+                .totalCost(stamped == null ? null : stamped.multiply(req.getQuantity()).setScale(2, RoundingMode.HALF_UP))
                 .movementDate(req.getMovementDate() != null ? req.getMovementDate() : LocalDate.now())
                 .productionOrderId(req.getProductionOrderId())
                 .deliveredBy(req.getDeliveredBy())
@@ -217,14 +215,31 @@ public class LeatherInventoryService {
 
     @Transactional
     public LeatherMovementResponse updateMovement(Long id, LeatherMovementRequest req) throws ResourceNotFoundException, BusinessException {
-        LeatherMovementEntity mov = movementRepository.findById(id)
+        LeatherMovementEntity mov = movementRepository.findByIdForUpdate(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Movimiento no encontrado: " + id));
 
         if ("ANULADO".equals(mov.getMovementType())) {
             throw new BusinessException("No se puede editar un movimiento anulado.");
         }
 
-        // Solo se actualizan campos descriptivos, NO cantidad ni material
+        if ("ENTRADA".equals(mov.getMovementType())) {
+            boolean qtyChange = req.getQuantity() != null && req.getQuantity().compareTo(mov.getQuantity()) != 0;
+            boolean costChange = req.getUnitCost() != null
+                    && (mov.getUnitCost() == null || req.getUnitCost().compareTo(mov.getUnitCost()) != 0);
+            if (qtyChange || costChange) {
+                BigDecimal newQty = req.getQuantity() != null ? req.getQuantity() : mov.getQuantity();
+                BigDecimal newCost = req.getUnitCost() != null ? req.getUnitCost() : mov.getUnitCost();
+                if (newQty == null || newQty.signum() <= 0) {
+                    throw new BusinessException("La cantidad debe ser mayor a 0.");
+                }
+                if (newCost == null || newCost.signum() <= 0) {
+                    throw new BusinessException(UNIT_COST_REQUIRED);
+                }
+                averageCostService.repriceLatestReception(mov, newQty, newCost);
+            }
+        }
+        // En una SALIDA el unit_cost estampado y la cantidad no se editan por aquí.
+
         if (req.getDeliveredBy() != null) mov.setDeliveredBy(req.getDeliveredBy());
         if (req.getReceivedBy() != null) mov.setReceivedBy(req.getReceivedBy());
         if (req.getObservations() != null) mov.setObservations(req.getObservations());
@@ -251,19 +266,15 @@ public class LeatherInventoryService {
         LeatherInventoryEntity inventory = inventoryRepository.findByMaterialIdForUpdate(original.getMaterialId())
                 .orElseThrow(() -> new BusinessException("No se encontró inventario para este material."));
 
-        // Revertir el efecto en inventario
-        if ("ENTRADA".equals(original.getMovementType())) {
-            // La entrada sumó al inventario → restar
-            if (inventory.getQuantityAvailable().compareTo(original.getQuantity()) < 0) {
-                throw new BusinessException(
-                        "No se puede anular: el stock disponible (" + inventory.getQuantityAvailable() +
-                        ") es menor a la cantidad de la entrada (" + original.getQuantity() +
-                        "). Ya se entregó parte de este cuero.");
-            }
+        BigDecimal qtyBeforeCancel = inventory.getQuantityAvailable();
+        String originalType = original.getMovementType();
+        if ("ENTRADA".equals(originalType)) {
+            // Si hay algo posterior, revertLatestReception lo rechaza. La existencia puede quedar
+            // negativa: es el saldo de antes de esta entrada.
+            averageCostService.revertLatestReception(original);
             inventory.setQuantityAvailable(inventory.getQuantityAvailable().subtract(original.getQuantity()));
             inventory.setTotalReceived(inventory.getTotalReceived().subtract(original.getQuantity()));
-        } else if ("SALIDA".equals(original.getMovementType())) {
-            // La salida restó del inventario → devolver
+        } else if ("SALIDA".equals(originalType)) {
             inventory.setQuantityAvailable(inventory.getQuantityAvailable().add(original.getQuantity()));
             inventory.setTotalDelivered(inventory.getTotalDelivered().subtract(original.getQuantity()));
         }
@@ -288,7 +299,11 @@ public class LeatherInventoryService {
                 .balanceAfter(inventory.getQuantityAvailable())
                 .createdBy(securityUtil.getCurrentUserId())
                 .build();
-        movementRepository.save(reversal);
+        LeatherMovementEntity savedReversal = movementRepository.save(reversal);
+        if ("SALIDA".equals(originalType)) {
+            averageCostService.recordDeliveryCancel(inventory, qtyBeforeCancel, original.getQuantity(),
+                    original.getUnitCost(), savedReversal.getId());
+        }
 
         // Marcar el original como anulado
         original.setMovementType("ANULADO");
@@ -303,11 +318,16 @@ public class LeatherInventoryService {
 
     // ─── Validaciones ────────────────────────────────────────────────
 
+    static final String UNIT_COST_REQUIRED = "El costo unitario es obligatorio y debe ser mayor a 0. "
+            + "Indique el costo puesto del pie², sin IVA, con flete y DAI.";
+
     private void validateReception(LeatherMovementRequest req) throws BusinessException {
         if (req.getMaterialId() == null)
             throw new BusinessException("Debe seleccionar un tipo de cuero.");
         if (req.getQuantity() == null || req.getQuantity().compareTo(BigDecimal.ZERO) <= 0)
             throw new BusinessException("La cantidad debe ser mayor a 0.");
+        if (req.getUnitCost() == null || req.getUnitCost().signum() <= 0)
+            throw new BusinessException(UNIT_COST_REQUIRED);
         if (req.getDeliveredBy() == null || req.getDeliveredBy().isBlank())
             throw new BusinessException("Debe indicar quién entrega el cuero.");
         if (req.getReceivedBy() == null || req.getReceivedBy().isBlank())
@@ -413,14 +433,10 @@ public class LeatherInventoryService {
 
     // ─── Mappers ─────────────────────────────────────────────────────
 
-    private LeatherInventoryResponse toInventoryResponse(LeatherInventoryEntity e) {
-        MaterialEntity m = e.getMaterialId() != null
-                ? materialRepository.findById(e.getMaterialId()).orElse(null)
-                : null;
-        return toInventoryResponse(e, m);
-    }
-
-    private LeatherInventoryResponse toInventoryResponse(LeatherInventoryEntity e, MaterialEntity m) {
+    private LeatherInventoryResponse toInventoryResponse(LeatherInventoryEntity e, MaterialEntity m, LocalDate lastReceipt) {
+        if (m == null && e.getMaterialId() != null) {
+            m = materialRepository.findById(e.getMaterialId()).orElse(null);
+        }
         return LeatherInventoryResponse.builder()
                 .id(e.getId())
                 .materialId(e.getMaterialId())
@@ -430,7 +446,22 @@ public class LeatherInventoryService {
                 .totalReceived(e.getTotalReceived())
                 .totalDelivered(e.getTotalDelivered())
                 .updatedAt(e.getUpdatedAt())
+                .avgCost(e.getAvgCost())
+                .avgCostUpdatedAt(e.getAvgCostUpdatedAt())
+                .lastReceiptDate(lastReceipt)
                 .build();
+    }
+
+    private Map<Long, LocalDate> lastReceiptDates(Collection<Long> ids) {
+        Set<Long> clean = ids.stream().filter(Objects::nonNull).collect(Collectors.toSet());
+        if (clean.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, LocalDate> out = new HashMap<>();
+        for (Object[] row : movementRepository.findLastEntradaDateByMaterialIds(clean)) {
+            out.put((Long) row[0], (LocalDate) row[1]);
+        }
+        return out;
     }
 
     private Map<Long, MaterialEntity> materialsById(Collection<Long> ids) {
