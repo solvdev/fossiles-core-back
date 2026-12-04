@@ -5621,6 +5621,8 @@ public class ProductDistributionService {
                     // Solo empaques SUM- no cuenta como envío directo: no descarga Devoluciones.
                     .directKioskShipment(isDirectKioskShipment(entity, distribution) && !details.isEmpty())
                     .withoutDistribution(entity.isWithoutDistribution())
+                    .directSaleCustomerId(entity.getDirectSaleCustomerId())
+                    .directSaleKind(entity.getDirectSaleKind())
                     .pendingProduction(isPendingProductionShipment(entity))
                     .productionOrderId(entity.getProductionOrderId())
                     .partialReleaseId(entity.getPartialReleaseId())

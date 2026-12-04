@@ -610,8 +610,8 @@ public class DayPlanService {
                 continue;
             }
             ProductionOrderEntity po = orders.get(id);
-            // Las OPL tienen su cupo reservado (0): una prioridad manual no las mueve.
-            if (po != null && !ProductionPlanningConstants.isOnlineSaleOrder(po.getOrderType(), po.getCode())) {
+            // OPL (0) y OPCK (1) tienen su lugar reservado: una prioridad manual no las mueve.
+            if (po != null && !ProductionOrderPlanPriority.hasReservedPriority(po)) {
                 out.put(id, e.getValue());
             }
         }
@@ -696,8 +696,13 @@ public class DayPlanService {
     private DayData loadDay(LocalDate day, LocalDate firstDay) throws BusinessException {
         List<TaskEntity> raw = new ArrayList<>(taskRepository.findByScheduledDate(day));
         if (day.equals(firstDay)) {
-            // Las IN_PROGRESS de días anteriores siguen ocupando mesa: se pliegan al primer día hábil.
-            raw.addAll(taskRepository.findUnfinishedCarryOver(firstDay));
+            // Las IN_PROGRESS del día hábil anterior siguen ocupando mesa: se pliegan al primer día hábil.
+            // Solo las de ayer, igual que el tablero: las abiertas de hace días (nadie las cerró) llenaban
+            // todas las mesas con su hora mínima y mandaban las tareas nuevas a mañana.
+            LocalDate carryFrom = ProductionPlanningConstants.previousWorkday(firstDay);
+            taskRepository.findUnfinishedCarryOver(firstDay).stream()
+                    .filter(t -> t.getScheduledDate() != null && !t.getScheduledDate().isBefore(carryFrom))
+                    .forEach(raw::add);
         }
         Map<Long, TaskEntity> unique = new LinkedHashMap<>();
         for (TaskEntity t : raw) {

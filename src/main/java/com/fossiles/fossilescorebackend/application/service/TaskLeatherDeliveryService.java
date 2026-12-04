@@ -19,6 +19,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -39,6 +40,11 @@ import java.util.Objects;
 public class TaskLeatherDeliveryService {
 
     public static final String CONFIG_PER_PRODUCT = "produccion.cuero.kardex_por_producto";
+    /** Encendido, el cuero de las tareas solo lo entrega Materiales por requisición; el troquel ya no lo entrega. */
+    public static final String CONFIG_BY_MATERIALS = "produccion.cuero.entrega_por_materiales";
+    public static final String PERM_DELIVER_LEATHER = "PRODUCCION.VISTA_MATERIALES.ENTREGAR_CUERO";
+    public static final String MATERIALS_OWNS_MESSAGE = "El cuero de las tareas lo entrega Materiales por requisición "
+            + "(Entrega de Materiales → Cuero por entregar).";
     private static final String SALIDA = "SALIDA";
     private static final String ANULADO = "ANULADO";
 
@@ -51,9 +57,39 @@ public class TaskLeatherDeliveryService {
     private final TaskItemRepository taskItemRepository;
     private final LeatherRequirementService leatherRequirementService;
     private final SecurityUtil securityUtil;
+    private final LeatherAverageCostService averageCostService;
 
     public boolean perProductEnabled() {
-        return systemConfigRepository.findByConfigKey(CONFIG_PER_PRODUCT)
+        return flag(CONFIG_PER_PRODUCT);
+    }
+
+    /** Con el interruptor encendido, Armar el día, «Cortar todo» y Maquila ya no entregan cuero. */
+    public boolean materialsOwnsLeather() {
+        return flag(CONFIG_BY_MATERIALS);
+    }
+
+    /** Quien tiene el permiso de Materiales (o un rol ADMIN) puede entregar o devolver cuero de tareas. */
+    @Transactional(readOnly = true)
+    public boolean canHandleTaskLeather() {
+        return securityUtil.getCurrentUser()
+                .map(user -> user.getRoles() != null && user.getRoles().stream()
+                        .filter(Objects::nonNull)
+                        .anyMatch(role -> (role.getName() != null
+                                && role.getName().toUpperCase(java.util.Locale.ROOT).contains("ADMIN"))
+                                || (role.getPermissions() != null && role.getPermissions().stream()
+                                        .anyMatch(p -> p != null && PERM_DELIVER_LEATHER.equals(p.getCode())))))
+                .orElse(false);
+    }
+
+    /** Marcar o devolver cuero de una tarea fuera de la requisición: solo Materiales si el interruptor está encendido. */
+    public void assertMayHandleTaskLeather() throws BusinessException {
+        if (materialsOwnsLeather() && !canHandleTaskLeather()) {
+            throw new BusinessException(MATERIALS_OWNS_MESSAGE);
+        }
+    }
+
+    private boolean flag(String key) {
+        return systemConfigRepository.findByConfigKey(key)
                 .map(config -> "true".equalsIgnoreCase(String.valueOf(config.getConfigValue()).trim()))
                 .orElse(false);
     }
@@ -86,6 +122,113 @@ public class TaskLeatherDeliveryService {
         taskItemRepository.save(item);
     }
 
+    // ─── Requisición de Materiales ────────────────────────────────────────────
+
+    /**
+     * Una línea del vale. {@code actualFt2} null = lo exacto de la receta; otra cantidad exige {@code reason}.
+     * Sin receta, Materiales indica el cuero ({@code manualMaterialId}), los pies² y el motivo.
+     */
+    public record RequisitionLine(Long requisitionId, String requisitionCode, String receivedBy, String deliveredBy,
+                                  BigDecimal actualFt2, String reason, Long manualMaterialId) {
+    }
+
+    /** Lo que salió por un producto: material, pies² de receta, pies² entregados y una nota si no hubo salida. */
+    public record Delivered(Long materialId, BigDecimal expectedFt2, BigDecimal deliveredFt2, String note) {
+    }
+
+    /**
+     * Entrega el cuero de un producto por requisición: siempre descuenta el kardex (con o sin el interruptor
+     * por producto), deja la salida ligada al vale y marca el producto. Todo o nada lo maneja quien llama.
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Delivered deliverByRequisition(TaskEntity task, TaskItemEntity item, RequisitionLine line)
+            throws BusinessException {
+        if (Boolean.TRUE.equals(item.getLeatherDelivered()) || Boolean.TRUE.equals(task.getLeatherDelivered())
+                || movementRepository.findFirstByTaskItemIdAndMovementType(item.getId(), SALIDA).isPresent()) {
+            throw new BusinessException(describe(item) + " de la tarea " + task.getCode() + " ya tiene el cuero entregado.");
+        }
+        String reason = line.reason() == null ? null : line.reason().trim();
+        boolean hasReason = reason != null && !reason.isEmpty();
+        BigDecimal actual = line.actualFt2();
+        if (actual != null && actual.signum() < 0) {
+            throw new BusinessException("Los pies² de " + describe(item) + " no pueden ser negativos.");
+        }
+        Delivered result;
+        var need = needOf(item);
+        if (need == null || need.noneRequired()) {
+            result = new Delivered(null, BigDecimal.ZERO, BigDecimal.ZERO, "No lleva cuero");
+        } else if (need.blocked()) {
+            if (line.manualMaterialId() == null || actual == null || !hasReason) {
+                throw new BusinessException(describe(item) + " no tiene receta de cuero: indique el cuero, los pies² "
+                        + "entregados y el motivo.");
+            }
+            result = actual.signum() == 0
+                    ? new Delivered(line.manualMaterialId(), null, BigDecimal.ZERO, "Sin cuero: " + reason)
+                    : salida(task, item, line.manualMaterialId(), actual, null, line, reason);
+        } else {
+            Long orderId = lineOrderId(task, item);
+            if (orderId != null && hasOrderDelivery(orderId, need.materialId())) {
+                result = new Delivered(need.materialId(), need.qtyFt2(), BigDecimal.ZERO,
+                        "Cubierto por la entrega por OP del kardex");
+            } else {
+                BigDecimal qty = actual != null ? actual : need.qtyFt2();
+                if (qty.compareTo(need.qtyFt2()) != 0 && !hasReason) {
+                    throw new BusinessException("Para " + describe(item) + " la receta pide " + need.qtyFt2()
+                            + " ft² y se entregan " + qty + ": indique el motivo.");
+                }
+                result = qty.signum() == 0
+                        ? new Delivered(need.materialId(), need.qtyFt2(), BigDecimal.ZERO, "Sin cuero: " + reason)
+                        : salida(task, item, need.materialId(), qty, need.qtyFt2(), line,
+                                qty.compareTo(need.qtyFt2()) != 0 ? reason : null);
+            }
+        }
+        item.setLeatherDelivered(true);
+        item.setLeatherDeliveredAt(GuatemalaDateTime.now());
+        taskItemRepository.save(item);
+        return result;
+    }
+
+    private Delivered salida(TaskEntity task, TaskItemEntity item, Long materialId, BigDecimal qty, BigDecimal expected,
+                             RequisitionLine line, String reason) throws BusinessException {
+        LeatherInventoryEntity inventory = inventoryRepository.findByMaterialIdForUpdate(materialId)
+                .orElseThrow(() -> new BusinessException("El material elegido para " + describe(item)
+                        + " no está en el inventario de cuero."));
+        if (inventory.getQuantityAvailable().compareTo(qty) < 0) {
+            throw new BusinessException("Cuero insuficiente para " + describe(item) + " (tarea " + task.getCode()
+                    + "): se necesitan " + qty + " ft² y hay " + inventory.getQuantityAvailable() + " ft² en el kardex.");
+        }
+        BigDecimal stamped = LeatherAverageCostService.stamp(inventory.getAvgCost());
+        inventory.setQuantityAvailable(inventory.getQuantityAvailable().subtract(qty));
+        inventory.setTotalDelivered(inventory.getTotalDelivered().add(qty));
+        inventoryRepository.save(inventory);
+        String obs = "Requisición " + line.requisitionCode() + ": tarea " + task.getCode() + ", " + describe(item)
+                + " (" + nz(item.getQuantity()) + " u.)" + (reason != null ? " · Motivo: " + reason : "");
+        movementRepository.save(LeatherMovementEntity.builder()
+                .movementType(SALIDA)
+                .materialId(materialId)
+                .quantity(qty)
+                .unitCost(stamped)
+                .totalCost(stamped == null ? null : stamped.multiply(qty).setScale(2, RoundingMode.HALF_UP))
+                .expectedQuantity(expected)
+                .movementDate(GuatemalaDateTime.today())
+                .productionOrderId(lineOrderId(task, item))
+                .taskItemId(item.getId())
+                .requisitionId(line.requisitionId())
+                .deliveredBy(line.deliveredBy())
+                .receivedBy(line.receivedBy())
+                .observations(obs.length() > 500 ? obs.substring(0, 500) : obs)
+                .balanceAfter(inventory.getQuantityAvailable())
+                .createdBy(securityUtil.getCurrentUserId())
+                .build());
+        return new Delivered(materialId, expected, qty, null);
+    }
+
+    /** La bandera de la tarea pasa a ser el Y de sus productos (tras una requisición). */
+    @Transactional(rollbackFor = Exception.class)
+    public void refreshTaskLeatherFlag(TaskEntity task) {
+        refreshTaskFlag(task, false);
+    }
+
     private void discount(TaskEntity task, TaskItemEntity item) throws BusinessException {
         // Ya entregado (con salida propia o con la bandera de antes del interruptor): no se descuenta otra vez.
         if (Boolean.TRUE.equals(item.getLeatherDelivered())
@@ -112,6 +255,7 @@ public class TaskLeatherDeliveryService {
             throw new BusinessException("Cuero insuficiente para " + describe(item) + ": se necesitan "
                     + need.qtyFt2() + " ft² y hay " + inventory.getQuantityAvailable() + " ft² en el kardex.");
         }
+        BigDecimal stamped = LeatherAverageCostService.stamp(inventory.getAvgCost());
         inventory.setQuantityAvailable(inventory.getQuantityAvailable().subtract(need.qtyFt2()));
         inventory.setTotalDelivered(inventory.getTotalDelivered().add(need.qtyFt2()));
         inventoryRepository.save(inventory);
@@ -119,6 +263,9 @@ public class TaskLeatherDeliveryService {
                 .movementType(SALIDA)
                 .materialId(need.materialId())
                 .quantity(need.qtyFt2())
+                .unitCost(stamped)
+                .totalCost(stamped == null ? null
+                        : stamped.multiply(need.qtyFt2()).setScale(2, RoundingMode.HALF_UP))
                 .movementDate(GuatemalaDateTime.today())
                 .productionOrderId(orderId)
                 .taskItemId(item.getId())
@@ -136,16 +283,19 @@ public class TaskLeatherDeliveryService {
         }
         LeatherInventoryEntity inventory = inventoryRepository.findByMaterialIdForUpdate(original.getMaterialId())
                 .orElseThrow(() -> new BusinessException("No hay inventario para devolver el cuero."));
-        inventory.setQuantityAvailable(inventory.getQuantityAvailable().add(original.getQuantity()));
+        BigDecimal qtyBefore = inventory.getQuantityAvailable();
+        BigDecimal stamped = original.getUnitCost();
+        inventory.setQuantityAvailable(qtyBefore.add(original.getQuantity()));
         inventory.setTotalDelivered(inventory.getTotalDelivered().subtract(original.getQuantity()));
         inventoryRepository.save(inventory);
         original.setMovementType(ANULADO);
         original.setObservations(append(original.getObservations(), "ANULADO: " + reason));
         movementRepository.saveAndFlush(original);
-        movementRepository.save(LeatherMovementEntity.builder()
+        LeatherMovementEntity reversal = movementRepository.save(LeatherMovementEntity.builder()
                 .movementType(ANULADO)
                 .materialId(original.getMaterialId())
                 .quantity(original.getQuantity())
+                .unitCost(stamped)
                 .movementDate(GuatemalaDateTime.today())
                 .productionOrderId(original.getProductionOrderId())
                 .taskItemId(original.getTaskItemId())
@@ -153,6 +303,7 @@ public class TaskLeatherDeliveryService {
                 .balanceAfter(inventory.getQuantityAvailable())
                 .createdBy(securityUtil.getCurrentUserId())
                 .build());
+        averageCostService.recordDeliveryCancel(inventory, qtyBefore, original.getQuantity(), stamped, reversal.getId());
     }
 
     // ─── Entrega por orden desde el kardex (solo con el interruptor) ──────────

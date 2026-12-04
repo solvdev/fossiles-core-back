@@ -13,6 +13,9 @@ import java.util.List;
 public interface AccountingEntryRepository extends JpaRepository<AccountingEntryEntity, Long>,
         org.springframework.data.jpa.repository.JpaSpecificationExecutor<AccountingEntryEntity> {
     List<AccountingEntryEntity> findByDocumentTypeAndDocumentId(String documentType, Long documentId);
+
+    List<AccountingEntryEntity> findByDocumentTypeAndDocumentIdInOrderByIdAsc(String documentType,
+                                                                             java.util.Collection<Long> documentIds);
     
     List<AccountingEntryEntity> findByDocumentType(String documentType);
     
