@@ -103,4 +103,25 @@ public final class ProductCostingDtos {
     public record CostOfSalesResponse(LocalDate from, LocalDate to, CostOfSales totals, List<CostOfSales> sites,
                                       boolean hasVersions, String note) {
     }
+
+    /**
+     * Un producto en el desglose del costo de lo vendido (solo ventas del POS, sin empaques).
+     *
+     * @param realCost         Σ cantidad × costo vigente en la fecha (solo unidades con costo)
+     * @param unitCost         costo promedio por unidad con costo
+     * @param costPct          costo real / lo vendido de esas mismas unidades
+     * @param sharePct         parte del costo real total del periodo
+     * @param unitsWithoutCost unidades sin costo en Costeo (esas se estiman con el %)
+     */
+    public record CostOfSalesProduct(Long productId, String code, String name, BigDecimal units, BigDecimal sales,
+                                     BigDecimal realCost, BigDecimal unitCost, BigDecimal costPct,
+                                     BigDecimal sharePct, BigDecimal unitsWithoutCost, BigDecimal salesWithoutCost) {
+    }
+
+    /** Desglose por producto: con costo (mayor costo primero) y sin costo (mayor venta primero). */
+    public record CostOfSalesProductsResponse(LocalDate from, LocalDate to, BigDecimal realCost, BigDecimal units,
+                                              BigDecimal sales, List<CostOfSalesProduct> products,
+                                              List<CostOfSalesProduct> withoutCost, boolean hasVersions,
+                                              String note) {
+    }
 }
