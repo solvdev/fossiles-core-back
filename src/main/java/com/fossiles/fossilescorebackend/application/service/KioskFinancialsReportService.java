@@ -134,7 +134,8 @@ public class KioskFinancialsReportService {
                     if (!include) {
                         continue;
                     }
-                    MonthCalc mc = calcMonth(yd, site.getId(), y, m, monthSales, BigDecimal.ONE, requiredCodes,
+                    MonthCalc mc = calcMonth(yd, site.getId(), y, m, monthSales, ss.cardBaseBetween(mFrom, mTo),
+                            BigDecimal.ONE, requiredCodes,
                             mTo.getDayOfMonth(), flatRate, slice(cogs, site.getId(), mFrom, mTo));
                     Acc monthAcc = Acc.ofMonth(m, mc, mTo.getDayOfMonth(), ss.daily().subMap(mFrom, true, mTo, true));
                     acc.add(monthAcc);
@@ -508,9 +509,15 @@ public class KioskFinancialsReportService {
                     long baseDays = ChronoUnit.DAYS.between(baseSliceFrom, baseSliceTo) + 1;
                     BigDecimal baseFactor = dayFactor(Math.max(baseDays, 0), bym.lengthOfMonth());
 
-                    MonthCalc c = calcMonth(yd, site.getId(), y, m, cur, curFactor, requiredCodes, ym.lengthOfMonth(), null,
+                    BigDecimal curCard = ss == null || sliceFrom.isAfter(salesSliceTo)
+                            ? BigDecimal.ZERO : ss.cardBaseBetween(sliceFrom, salesSliceTo);
+                    BigDecimal baseCard = bs == null || baseSliceFrom.isAfter(baseSliceTo)
+                            ? BigDecimal.ZERO : bs.cardBaseBetween(baseSliceFrom, baseSliceTo);
+                    MonthCalc c = calcMonth(yd, site.getId(), y, m, cur, curCard, curFactor, requiredCodes,
+                            ym.lengthOfMonth(), null,
                             slice(cogs, site.getId(), sliceFrom, salesSliceTo));
-                    MonthCalc b = calcMonth(ybd, site.getId(), by, m, base, baseFactor, requiredCodes, bym.lengthOfMonth(), null,
+                    MonthCalc b = calcMonth(ybd, site.getId(), by, m, base, baseCard, baseFactor, requiredCodes,
+                            bym.lengthOfMonth(), null,
                             slice(baseCogs, site.getId(), baseSliceFrom, baseSliceTo));
 
                     sSales = sSales.add(cur);
@@ -737,7 +744,8 @@ public class KioskFinancialsReportService {
             }
             BigDecimal factor = dayFactor(ChronoUnit.DAYS.between(sliceFrom, sliceTo) + 1, ym.lengthOfMonth());
             YearData yd = years.computeIfAbsent(ym.getYear(), this::loadYear);
-            MonthCalc c = calcMonth(yd, siteId, ym.getYear(), ym.getMonthValue(), monthSales, factor, requiredCodes,
+            MonthCalc c = calcMonth(yd, siteId, ym.getYear(), ym.getMonthValue(), monthSales,
+                    ss.cardBaseBetween(sliceFrom, sliceTo), factor, requiredCodes,
                     ym.lengthOfMonth(), null, new CogsSlice(cogsDays, sliceFrom, sliceTo));
             t.sales = t.sales.add(monthSales);
             t.cost = t.cost.add(c.result().totalCost());
@@ -837,8 +845,9 @@ public class KioskFinancialsReportService {
         return days == null || from.isAfter(to) ? CogsSlice.NONE : new CogsSlice(days, from, to);
     }
 
+    /** @param cardSales base de la comisión de tarjeta (ver {@link SiteSales#cardBaseBetween}). */
     private MonthCalc calcMonth(YearData yd, Long siteId, int year, int month, BigDecimal sales,
-                                BigDecimal factor, List<String> requiredCodes, int daysInMonth,
+                                BigDecimal cardSales, BigDecimal factor, List<String> requiredCodes, int daysInMonth,
                                 BigDecimal flatVariableRate, CogsSlice cogs) {
         PeriodKey key = new PeriodKey(siteId, year, month);
         KioskPeriodConfigEntity cfg = yd.configs.get(key);
@@ -871,7 +880,8 @@ public class KioskFinancialsReportService {
             productCost = split.total();
         }
         KioskPnlCalculator.Result result = KioskPnlCalculator.calculate(sales, rates, scaled, daysInMonth,
-                flatVariableRate, KioskPnlCalculator.CommissionPolicy.forPeriod(year, month), goal, factor, productCost);
+                flatVariableRate, KioskPnlCalculator.CommissionPolicy.forPeriod(year, month), goal, factor, productCost,
+                cardSales);
         if (estimated == null) {
             estimated = result.productCost();
         }
