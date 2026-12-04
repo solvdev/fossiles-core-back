@@ -74,6 +74,21 @@ public class WhatsAppCloudClient {
         return post(phoneNumberId, body);
     }
 
+    /** Imagen por enlace público (Meta la descarga); como el texto libre, solo dentro de la ventana de 24 h. */
+    public SendResult sendImage(String phoneNumberId, String to, String link, String caption) {
+        Map<String, Object> image = new LinkedHashMap<>();
+        image.put("link", link);
+        if (caption != null && !caption.isBlank()) {
+            image.put("caption", caption.length() > 1000 ? caption.substring(0, 1000) : caption);
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("messaging_product", "whatsapp");
+        body.put("to", to);
+        body.put("type", "image");
+        body.put("image", image);
+        return post(phoneNumberId, body);
+    }
+
     private SendResult post(String phoneNumberId, Map<String, Object> body) {
         String token = settings.get(WaSettingsService.ACCESS_TOKEN);
         if (token == null || token.isBlank()) {

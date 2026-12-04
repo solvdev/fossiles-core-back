@@ -116,6 +116,9 @@ public class WaDispatchService {
             }
             return client.sendTemplate(phoneNumberId, to, template, (String) msg.get("template_lang"), params);
         }
+        if (WaStore.T_IMAGE.equals(msg.get("msg_type"))) {
+            return client.sendImage(phoneNumberId, to, (String) msg.get("template_params"), (String) msg.get("body"));
+        }
         return client.sendText(phoneNumberId, to, (String) msg.get("body"));
     }
 

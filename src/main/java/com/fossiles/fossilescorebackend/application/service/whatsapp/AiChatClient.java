@@ -2,6 +2,8 @@ package com.fossiles.fossilescorebackend.application.service.whatsapp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -23,6 +25,8 @@ import java.util.Map;
  *   <li>ANTHROPIC: Claude, {@code /v1/messages}.</li>
  * </ul>
  * Proveedor, llave, modelo y URL salen de {@link WaSettingsService}.
+ * <p>Con herramientas ({@link ToolDef}) la IA consulta el sistema por su cuenta: el cliente ejecuta cada llamada con el
+ * {@link ToolRunner} y le devuelve el resultado, hasta que la IA responde con texto o se alcanzan {@link #MAX_TOOL_ROUNDS}.</p>
  */
 @Slf4j
 @Component
@@ -32,6 +36,8 @@ public class AiChatClient {
     static final String ANTHROPIC_BASE = "https://api.anthropic.com";
     static final String DEFAULT_OPENAI_MODEL = "gpt-4o-mini";
     static final String DEFAULT_CLAUDE_MODEL = "claude-opus-5-5";
+    /** Vueltas de herramientas por respuesta: suficiente para buscar, ver detalle y mandar fotos. */
+    static final int MAX_TOOL_ROUNDS = 6;
 
     private final WaSettingsService settings;
     private final ObjectMapper objectMapper;
@@ -53,7 +59,22 @@ public class AiChatClient {
     public record AiResult(boolean ok, String text, String error, String provider, String model) {
     }
 
+    /** Herramienta que la IA puede llamar. parameters es un JSON Schema de tipo object. */
+    public record ToolDef(String name, String description, Map<String, Object> parameters) {
+    }
+
+    /** Ejecuta una herramienta y devuelve el resultado en texto para la IA. */
+    @FunctionalInterface
+    public interface ToolRunner {
+        String run(String name, JsonNode arguments);
+    }
+
     public AiResult chat(String systemPrompt, List<AiMessage> history) {
+        return chat(systemPrompt, history, List.of(), null);
+    }
+
+    public AiResult chat(String systemPrompt, List<AiMessage> history, List<ToolDef> tools, ToolRunner runner) {
+        List<ToolDef> toolList = tools == null || runner == null ? List.of() : tools;
         String provider = settings.get(WaSettingsService.AI_PROVIDER).trim().toUpperCase(Locale.ROOT);
         String apiKey = settings.get(WaSettingsService.AI_API_KEY).trim();
         String model = settings.get(WaSettingsService.AI_MODEL).trim();
@@ -68,10 +89,10 @@ public class AiChatClient {
         try {
             if ("ANTHROPIC".equals(provider)) {
                 return callAnthropic(apiKey, model.isEmpty() ? DEFAULT_CLAUDE_MODEL : model,
-                        baseUrl.isEmpty() ? ANTHROPIC_BASE : stripSlash(baseUrl), systemPrompt, messages);
+                        baseUrl.isEmpty() ? ANTHROPIC_BASE : stripSlash(baseUrl), systemPrompt, messages, toolList, runner);
             }
             return callOpenAi(apiKey, model.isEmpty() ? DEFAULT_OPENAI_MODEL : model,
-                    baseUrl.isEmpty() ? OPENAI_BASE : stripSlash(baseUrl), systemPrompt, messages, provider);
+                    baseUrl.isEmpty() ? OPENAI_BASE : stripSlash(baseUrl), systemPrompt, messages, provider, toolList, runner);
         } catch (RestClientResponseException ex) {
             return new AiResult(false, null, "IA " + ex.getStatusCode().value() + ": " + errorMessage(ex.getResponseBodyAsString()),
                     provider, model);
@@ -82,75 +103,146 @@ public class AiChatClient {
     }
 
     private AiResult callOpenAi(String apiKey, String model, String baseUrl, String system, List<AiMessage> messages,
-                                String provider) throws Exception {
-        List<Map<String, Object>> payloadMessages = new ArrayList<>();
+                                String provider, List<ToolDef> tools, ToolRunner runner) throws Exception {
+        ArrayNode payloadMessages = objectMapper.createArrayNode();
         if (system != null && !system.isBlank()) {
-            payloadMessages.add(Map.of("role", "system", "content", system));
+            payloadMessages.addObject().put("role", "system").put("content", system);
         }
         for (AiMessage m : messages) {
-            payloadMessages.add(Map.of("role", m.role(), "content", m.content()));
+            payloadMessages.addObject().put("role", m.role()).put("content", m.content());
         }
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("model", model);
-        body.put("messages", payloadMessages);
-        String response = http.post()
-                .uri(baseUrl + "/chat/completions")
-                .header("Authorization", "Bearer " + apiKey)
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(body)
-                .retrieve()
-                .body(String.class);
-        JsonNode json = objectMapper.readTree(response == null ? "{}" : response);
-        String text = json.path("choices").path(0).path("message").path("content").asText("");
-        if (text.isBlank()) {
-            return new AiResult(false, null, "La IA no devolvió texto.", provider, model);
+        ArrayNode toolsJson = objectMapper.createArrayNode();
+        for (ToolDef t : tools) {
+            ObjectNode fn = toolsJson.addObject().put("type", "function").putObject("function");
+            fn.put("name", t.name()).put("description", t.description());
+            fn.set("parameters", objectMapper.valueToTree(t.parameters()));
         }
-        return new AiResult(true, text.trim(), null, provider, model);
+        for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+            ObjectNode body = objectMapper.createObjectNode();
+            body.put("model", model);
+            body.set("messages", payloadMessages);
+            // En la última vuelta ya no se ofrecen herramientas: la IA tiene que contestar con lo que juntó.
+            if (!toolsJson.isEmpty() && round < MAX_TOOL_ROUNDS) {
+                body.set("tools", toolsJson);
+            }
+            String response = http.post()
+                    .uri(baseUrl + "/chat/completions")
+                    .header("Authorization", "Bearer " + apiKey)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(objectMapper.writeValueAsString(body))
+                    .retrieve()
+                    .body(String.class);
+            JsonNode message = objectMapper.readTree(response == null ? "{}" : response).path("choices").path(0).path("message");
+            JsonNode calls = message.path("tool_calls");
+            if (calls.isArray() && !calls.isEmpty() && runner != null) {
+                payloadMessages.add(message);
+                for (JsonNode call : calls) {
+                    String name = call.path("function").path("name").asText("");
+                    JsonNode args = parseArgs(call.path("function").path("arguments").asText("{}"));
+                    payloadMessages.addObject().put("role", "tool").put("tool_call_id", call.path("id").asText(""))
+                            .put("content", runTool(runner, name, args));
+                }
+                continue;
+            }
+            String text = message.path("content").asText("");
+            if (text.isBlank()) {
+                return new AiResult(false, null, "La IA no devolvió texto.", provider, model);
+            }
+            return new AiResult(true, text.trim(), null, provider, model);
+        }
+        return new AiResult(false, null, "La IA no terminó de responder (demasiadas consultas).", provider, model);
     }
 
-    private AiResult callAnthropic(String apiKey, String model, String baseUrl, String system, List<AiMessage> messages)
-            throws Exception {
-        List<Map<String, Object>> payloadMessages = new ArrayList<>();
+    private AiResult callAnthropic(String apiKey, String model, String baseUrl, String system, List<AiMessage> messages,
+                                   List<ToolDef> tools, ToolRunner runner) throws Exception {
+        ArrayNode payloadMessages = objectMapper.createArrayNode();
         for (AiMessage m : messages) {
-            payloadMessages.add(Map.of("role", m.role(), "content", m.content()));
+            payloadMessages.addObject().put("role", m.role()).put("content", m.content());
         }
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("model", model);
-        body.put("max_tokens", 4000);
-        if (system != null && !system.isBlank()) {
-            body.put("system", system);
+        ArrayNode toolsJson = objectMapper.createArrayNode();
+        for (ToolDef t : tools) {
+            ObjectNode tool = toolsJson.addObject().put("name", t.name()).put("description", t.description());
+            tool.set("input_schema", objectMapper.valueToTree(t.parameters()));
         }
-        body.put("messages", payloadMessages);
         boolean currentGen = supportsEffortAndFallbacks(model);
-        if (currentGen) {
-            // Chat corto: esfuerzo bajo es suficiente y responde más rápido.
-            body.put("output_config", Map.of("effort", "low"));
-            // Si el filtro de seguridad rechaza, el servidor reintenta con otro modelo en vez de dejar al cliente sin respuesta.
-            body.put("fallbacks", "default");
-        }
-        RestClient.RequestBodySpec request = http.post()
-                .uri(baseUrl + "/v1/messages")
-                .header("x-api-key", apiKey)
-                .header("anthropic-version", "2023-06-01")
-                .contentType(MediaType.APPLICATION_JSON);
-        if (currentGen) {
-            request = request.header("anthropic-beta", "server-side-fallback-2026-07-01");
-        }
-        String response = request.body(body).retrieve().body(String.class);
-        JsonNode json = objectMapper.readTree(response == null ? "{}" : response);
-        if ("refusal".equals(json.path("stop_reason").asText())) {
-            return new AiResult(false, null, "La IA rechazó responder este mensaje.", "ANTHROPIC", model);
-        }
-        StringBuilder text = new StringBuilder();
-        for (JsonNode block : json.path("content")) {
-            if ("text".equals(block.path("type").asText())) {
-                text.append(block.path("text").asText(""));
+        for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+            ObjectNode body = objectMapper.createObjectNode();
+            body.put("model", model);
+            body.put("max_tokens", 4000);
+            if (system != null && !system.isBlank()) {
+                body.put("system", system);
             }
+            body.set("messages", payloadMessages);
+            if (!toolsJson.isEmpty()) {
+                body.set("tools", toolsJson);
+                if (round >= MAX_TOOL_ROUNDS) {
+                    // Última vuelta: tiene que contestar con lo que ya juntó.
+                    body.putObject("tool_choice").put("type", "none");
+                }
+            }
+            if (currentGen) {
+                // Chat corto: esfuerzo bajo es suficiente y responde más rápido.
+                body.putObject("output_config").put("effort", "low");
+                // Si el filtro de seguridad rechaza, el servidor reintenta con otro modelo en vez de dejar al cliente sin respuesta.
+                body.put("fallbacks", "default");
+            }
+            RestClient.RequestBodySpec request = http.post()
+                    .uri(baseUrl + "/v1/messages")
+                    .header("x-api-key", apiKey)
+                    .header("anthropic-version", "2023-06-01")
+                    .contentType(MediaType.APPLICATION_JSON);
+            if (currentGen) {
+                request = request.header("anthropic-beta", "server-side-fallback-2026-07-01");
+            }
+            String response = request.body(objectMapper.writeValueAsString(body)).retrieve().body(String.class);
+            JsonNode json = objectMapper.readTree(response == null ? "{}" : response);
+            String stop = json.path("stop_reason").asText();
+            if ("refusal".equals(stop)) {
+                return new AiResult(false, null, "La IA rechazó responder este mensaje.", "ANTHROPIC", model);
+            }
+            if ("tool_use".equals(stop) && runner != null) {
+                // El turno del asistente se devuelve tal cual (con sus bloques tool_use) y luego los resultados.
+                payloadMessages.addObject().put("role", "assistant").set("content", json.path("content"));
+                ArrayNode results = payloadMessages.addObject().put("role", "user").putArray("content");
+                for (JsonNode block : json.path("content")) {
+                    if ("tool_use".equals(block.path("type").asText())) {
+                        results.addObject().put("type", "tool_result").put("tool_use_id", block.path("id").asText())
+                                .put("content", runTool(runner, block.path("name").asText(), block.path("input")));
+                    }
+                }
+                continue;
+            }
+            StringBuilder text = new StringBuilder();
+            for (JsonNode block : json.path("content")) {
+                if ("text".equals(block.path("type").asText())) {
+                    text.append(block.path("text").asText(""));
+                }
+            }
+            if (text.toString().isBlank()) {
+                return new AiResult(false, null, "La IA no devolvió texto.", "ANTHROPIC", model);
+            }
+            return new AiResult(true, text.toString().trim(), null, "ANTHROPIC", model);
         }
-        if (text.toString().isBlank()) {
-            return new AiResult(false, null, "La IA no devolvió texto.", "ANTHROPIC", model);
+        return new AiResult(false, null, "La IA no terminó de responder (demasiadas consultas).", "ANTHROPIC", model);
+    }
+
+    private String runTool(ToolRunner runner, String name, JsonNode args) {
+        try {
+            String out = runner.run(name, args == null ? objectMapper.createObjectNode() : args);
+            return out == null || out.isBlank() ? "Sin resultados." : out;
+        } catch (Exception ex) {
+            log.warn("IA: la herramienta {} falló: {}", name, ex.getMessage());
+            return "Error consultando el sistema: " + ex.getMessage();
         }
-        return new AiResult(true, text.toString().trim(), null, "ANTHROPIC", model);
+    }
+
+    private JsonNode parseArgs(String raw) {
+        try {
+            JsonNode n = objectMapper.readTree(raw == null || raw.isBlank() ? "{}" : raw);
+            return n.isObject() ? n : objectMapper.createObjectNode();
+        } catch (Exception ex) {
+            return objectMapper.createObjectNode();
+        }
     }
 
     /** effort y fallbacks existen en la generación 5 de Claude; en modelos viejos darían 400. */

@@ -207,7 +207,7 @@ public class WaAdminService {
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("contact", contact);
-        out.put("messages", jdbc.queryForList("SELECT id, direction, channel, purpose, msg_type, template_name, body, status, "
+        out.put("messages", jdbc.queryForList("SELECT id, direction, channel, purpose, msg_type, template_name, template_params, body, status, "
                 + "error, bot_state, scheduled_at, sent_at, created_at FROM wa_message WHERE contact_id = ? "
                 + "ORDER BY COALESCE(sent_at, created_at), id LIMIT 500", contactId));
         out.put("warranties", jdbc.queryForList("SELECT * FROM wa_warranty WHERE contact_id = ? ORDER BY id DESC", contactId));

@@ -35,6 +35,8 @@ public class WaStore {
     public static final String P_CROSS_SELL = "REMARKETING";
     public static final String P_CAMPAIGN = "CAMPANA";
     public static final String P_CHATBOT = "CHATBOT";
+    /** Foto enviada por el bot: el enlace público va en template_params (no hay columna aparte) y el pie en body. */
+    public static final String T_IMAGE = "IMAGE";
     public static final String P_MANUAL = "MANUAL";
     public static final String P_INBOUND = "ENTRANTE";
 
@@ -261,7 +263,7 @@ public class WaStore {
 
     /** Últimos N mensajes de texto (entrada y salida) del contacto, del más viejo al más nuevo. */
     public List<Map<String, Object>> recentThread(long contactId, int limit) {
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT direction, body, purpose, created_at FROM wa_message "
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT direction, body, purpose, msg_type, created_at FROM wa_message "
                 + "WHERE contact_id = ? AND body IS NOT NULL AND status NOT IN ('CANCELADO','OMITIDO') "
                 + "ORDER BY created_at DESC, id DESC LIMIT ?", contactId, limit);
         List<Map<String, Object>> ordered = new ArrayList<>(rows);
@@ -274,6 +276,19 @@ public class WaStore {
                                String metaId, String error, Long userId) {
         long id = enqueue(Draft.builder().contactId(contactId).phone(phone).channel(channel).purpose(purpose)
                 .msgType("TEXT").body(body).createdBy(userId).build());
+        if (metaId != null) {
+            markSent(id, metaId);
+        } else {
+            markFailed(id, error);
+        }
+        return id;
+    }
+
+    /** Registra una foto ya enviada (o que falló) en la conversación. */
+    public long insertSentImage(long contactId, String phone, String channel, String purpose, String link, String caption,
+                                String metaId, String error) {
+        long id = enqueue(Draft.builder().contactId(contactId).phone(phone).channel(channel).purpose(purpose)
+                .msgType(T_IMAGE).templateParams(link).body(caption).build());
         if (metaId != null) {
             markSent(id, metaId);
         } else {

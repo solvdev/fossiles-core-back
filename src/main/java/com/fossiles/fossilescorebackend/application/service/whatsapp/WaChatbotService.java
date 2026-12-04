@@ -8,7 +8,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.text.Normalizer;
 import java.time.LocalDateTime;
@@ -23,9 +22,10 @@ import java.util.Set;
 /**
  * Chatbot de venta en línea por WhatsApp.
  * El webhook guarda cada mensaje del cliente con bot_state=PENDIENTE; cada 5 s este servicio junta los mensajes de un
- * mismo cliente (espera 4 s de silencio, porque la gente escribe en varios mensajes), arma el contexto con datos reales
- * del sistema (productos y precios que menciona, sus compras en kioscos, su garantía, la campaña que recibió) y
- * responde con el proveedor de IA configurado (OpenAI, modelo afinado de Fossiles, o Claude).
+ * mismo cliente (espera 4 s de silencio, porque la gente escribe en varios mensajes) y responde con el proveedor de IA
+ * configurado (OpenAI, modelo afinado de Fossiles, o Claude). La IA consulta el sistema por su cuenta con las
+ * herramientas de {@link WaBotTools} (catálogo, existencias, fotos, pagos y envíos, kioscos, pedidos del cliente);
+ * las fotos que pida se envían después de su texto.
  * Si el cliente pide un asesor, el bot se pausa para ese contacto y lo marca con la etiqueta REQUIERE_ASESOR.
  */
 @Slf4j
@@ -47,6 +47,7 @@ public class WaChatbotService {
     private final AiChatClient ai;
     private final WhatsAppCloudClient client;
     private final WaDispatchService dispatch;
+    private final WaBotTools tools;
     private final PlatformTransactionManager transactionManager;
 
     // ------------------------------------------------------------------ entrada (webhook)
@@ -131,8 +132,9 @@ public class WaChatbotService {
             store.setBotState(contactId, "PROCESANDO", "ASESOR");
             return;
         }
-        String system = buildSystemPrompt(contactId, phone, recentCustomerText(history));
-        AiChatClient.AiResult result = ai.chat(system, history);
+        String system = buildSystemPrompt(contactId);
+        WaBotTools.Session session = new WaBotTools.Session(contactId, phone);
+        AiChatClient.AiResult result = ai.chat(system, history, tools.definitions(), (n, a) -> tools.run(session, n, a));
         if (!result.ok()) {
             log.warn("Chatbot: la IA falló para {}: {}", phone, result.error());
             handoff(contactId);
@@ -144,9 +146,29 @@ public class WaChatbotService {
         if (reply.startsWith(HANDOFF_MARK)) {
             reply = reply.substring(HANDOFF_MARK.length()).trim();
             handoff(contactId);
+        } else if (session.handoff()) {
+            handoff(contactId);
         }
-        replyNow(contactId, phone, channel, reply);
+        if (!reply.isBlank()) {
+            replyNow(contactId, phone, channel, reply);
+        }
+        sendPhotos(contactId, phone, channel, session.photos());
         store.setBotState(contactId, "PROCESANDO", "RESPONDIDO");
+    }
+
+    /** Fotos que pidió la IA con enviar_fotos, después de su texto. Respeta el modo de envío (TEST/OFF) como el texto. */
+    private void sendPhotos(long contactId, String phone, String channel, List<WaBotTools.Photo> photos) {
+        for (WaBotTools.Photo photo : photos) {
+            String blocked = dispatch.blockReason(phone);
+            if (blocked != null) {
+                long id = store.enqueue(WaStore.Draft.builder().contactId(contactId).phone(phone).channel(channel)
+                        .purpose(WaStore.P_CHATBOT).msgType(WaStore.T_IMAGE).templateParams(photo.url()).body(photo.caption()).build());
+                store.markSkipped(id, blocked);
+                continue;
+            }
+            WhatsAppCloudClient.SendResult r = client.sendImage(dispatch.phoneNumberIdFor(channel), phone, photo.url(), photo.caption());
+            store.insertSentImage(contactId, phone, channel, WaStore.P_CHATBOT, photo.url(), photo.caption(), r.messageId(), r.error());
+        }
     }
 
     /** Envía un texto libre (ventana de 24 h abierta porque el cliente escribió) y lo deja en la conversación. */
@@ -201,16 +223,23 @@ public class WaChatbotService {
             List<Long> ids = jdbc.queryForList("SELECT id FROM wa_contact WHERE phone = ?", Long.class, normalizedPhone);
             contactId = ids.isEmpty() ? null : ids.get(0);
         }
-        String system = buildSystemPrompt(contactId, normalizedPhone, recentCustomerText(history));
-        AiChatClient.AiResult result = ai.chat(system, history);
+        String system = buildSystemPrompt(contactId);
+        WaBotTools.Session session = new WaBotTools.Session(contactId, normalizedPhone);
+        AiChatClient.AiResult result = ai.chat(system, history, tools.definitions(), (n, a) -> tools.run(session, n, a));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("ok", result.ok());
         out.put("reply", result.text());
         out.put("error", result.error());
         out.put("provider", result.provider());
         out.put("model", result.model());
-        out.put("handoff", result.text() != null && result.text().startsWith(HANDOFF_MARK));
+        out.put("handoff", session.handoff() || (result.text() != null && result.text().startsWith(HANDOFF_MARK)));
         out.put("systemPrompt", system);
+        out.put("toolCalls", session.trace());
+        List<Map<String, Object>> photos = new ArrayList<>();
+        for (WaBotTools.Photo p : session.photos()) {
+            photos.add(Map.of("code", p.code(), "url", p.url(), "caption", p.caption()));
+        }
+        out.put("photos", photos);
         return out;
     }
 
@@ -221,106 +250,44 @@ public class WaChatbotService {
         List<AiChatClient.AiMessage> history = new ArrayList<>();
         for (Map<String, Object> row : store.recentThread(contactId, max)) {
             String role = "IN".equals(row.get("direction")) ? "user" : "assistant";
-            history.add(new AiChatClient.AiMessage(role, String.valueOf(row.get("body"))));
+            String body = String.valueOf(row.get("body"));
+            history.add(new AiChatClient.AiMessage(role, WaStore.T_IMAGE.equals(row.get("msg_type")) ? "[Foto enviada] " + body : body));
         }
         return history;
     }
 
-    String buildSystemPrompt(Long contactId, String phone, String customerText) {
+    /** Cómo usar las herramientas: va siempre, aunque las instrucciones guardadas sean de antes de tenerlas. */
+    static final String TOOLS_GUIDE = """
+            CÓMO TRABAJAS:
+            - Tienes herramientas que consultan el sistema de Fossiles en tiempo real. Úsalas antes de dar precios, \
+            existencias, colores, tallas, fotos, formas de pago, costos y tiempos de envío, kioscos o el estado de un pedido. \
+            Nunca supongas esos datos ni uses los de tu memoria.
+            - Catálogo: usa buscar_productos y resume por estilo y rango de precio en pocas líneas; ofrece detalle o fotos \
+            de lo que le interese. No pegues listas larguísimas.
+            - Si el cliente quiere ver un producto, usa enviar_fotos con sus códigos y dile que ahí van las fotos.
+            - Antes de confirmar color o talla, revisa ver_producto; si no hay en bodega, di cuánto tarda en fabricarse \
+            según formas_pago_y_envio.
+            - Para pasar a una persona usa pasar_a_asesor.
+            - Escribe para WhatsApp: corto, cálido, sin markdown, sin tablas ni asteriscos.""";
+
+    String buildSystemPrompt(Long contactId) {
         StringBuilder sb = new StringBuilder(settings.get(WaSettingsService.AI_SYSTEM_PROMPT).trim());
+        sb.append("\n\n").append(TOOLS_GUIDE);
         String storeInfo = settings.get(WaSettingsService.AI_STORE_INFO).trim();
         if (!storeInfo.isEmpty()) {
             sb.append("\n\nINFORMACIÓN DE LA TIENDA (horarios, envíos, pagos):\n").append(storeInfo);
         }
-        sb.append("\n\nCONTEXTO DEL SISTEMA (datos reales de Fossiles al ")
-                .append(LocalDateTime.now().toLocalDate()).append("):");
-        String products = productContext(customerText);
-        sb.append("\n").append(products);
+        sb.append("\n\nCONTEXTO DEL SISTEMA: hoy es ").append(LocalDateTime.now().toLocalDate())
+                .append(". Productos, precios, existencias, envíos y pedidos los obtienes con las herramientas.");
         if (contactId != null) {
+            Map<String, Object> contact = store.contact(contactId);
+            if (contact != null && contact.get("name") != null) {
+                sb.append("\nNombre del cliente: ").append(contact.get("name"));
+            }
             String campaign = campaignContext(contactId);
             if (campaign != null) {
                 sb.append("\n\nCAMPAÑA QUE RECIBIÓ ESTE CLIENTE:\n").append(campaign);
             }
-            String warranty = warrantyContext(contactId);
-            if (warranty != null) {
-                sb.append("\n\nGARANTÍAS DEL CLIENTE:\n").append(warranty);
-            }
-            Map<String, Object> contact = store.contact(contactId);
-            if (contact != null && contact.get("name") != null) {
-                sb.append("\n\nNombre del cliente: ").append(contact.get("name"));
-            }
-        }
-        if (phone != null) {
-            String purchases = purchaseContext(phone);
-            if (purchases != null) {
-                sb.append("\n\nCOMPRAS ANTERIORES DEL CLIENTE EN KIOSCOS:\n").append(purchases);
-            }
-        }
-        return sb.toString();
-    }
-
-    /** Productos cuyo nombre o categoría coincide con lo que escribe el cliente; si nada coincide, el resumen por categoría. */
-    private String productContext(String customerText) {
-        Set<String> words = keywords(customerText);
-        String activeFilter = "COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('INACTIVE','INACTIVO','INACTIVA','DISCONTINUED',"
-                + "'DESCONTINUADO') AND COALESCE(p.sale_price, 0) > 0";
-        String norm = "LOWER(TRANSLATE(%s, 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))";
-        List<Map<String, Object>> rows = List.of();
-        if (!words.isEmpty()) {
-            StringBuilder where = new StringBuilder();
-            List<Object> args = new ArrayList<>();
-            for (String w : words) {
-                if (where.length() > 0) {
-                    where.append(" OR ");
-                }
-                where.append(String.format(norm, "p.name")).append(" LIKE ? OR ")
-                        .append(String.format(norm, "COALESCE(c.name, '')")).append(" LIKE ?");
-                args.add("%" + w + "%");
-                args.add("%" + w + "%");
-            }
-            // Agrupado por nombre: varios códigos comparten nombre (p. ej. CINCHO CASUAL LEVIS), así cabe la categoría completa.
-            rows = jdbc.queryForList("SELECT COALESCE(c.name, 'sin categoría') AS category, p.name, COUNT(*) AS n, "
-                    + "STRING_AGG(p.code, ', ' ORDER BY p.code) AS codes, MIN(p.sale_price) AS min_price, "
-                    + "MAX(p.sale_price) AS max_price, MIN(CASE WHEN p.discounted_price > 0 AND p.discounted_price < p.sale_price "
-                    + "THEN p.discounted_price END) AS min_discount, COUNT(*) OVER () AS total_groups "
-                    + "FROM product p LEFT JOIN product_category c ON c.id = p.category_id WHERE " + activeFilter
-                    + " AND (" + where + ") GROUP BY COALESCE(c.name, 'sin categoría'), p.name "
-                    + "ORDER BY 1, 2 LIMIT " + MAX_PRODUCT_GROUPS, args.toArray());
-        }
-        StringBuilder sb = new StringBuilder();
-        if (!rows.isEmpty()) {
-            sb.append("Productos relacionados con lo que pregunta (nombre, categoría, códigos y precio de venta). "
-                    + "Es la lista completa de lo que coincide; si piden el catálogo, resúmelo por estilo y rango de precio:");
-            for (Map<String, Object> r : rows) {
-                long n = ((Number) r.get("n")).longValue();
-                BigDecimal min = (BigDecimal) r.get("min_price");
-                BigDecimal max = (BigDecimal) r.get("max_price");
-                sb.append("\n- ").append(r.get("name")).append(" (").append(r.get("category")).append("; ")
-                        .append(n == 1 ? "código " : n + " códigos: ").append(shortCodes(String.valueOf(r.get("codes"))))
-                        .append("): ").append(WaKioskRemarketingService.money(min));
-                if (max != null && max.compareTo(min) != 0) {
-                    sb.append(" a ").append(WaKioskRemarketingService.money(max));
-                }
-                if (r.get("min_discount") instanceof BigDecimal d) {
-                    sb.append(" (con descuento desde ").append(WaKioskRemarketingService.money(d)).append(")");
-                }
-            }
-            long total = ((Number) rows.get(0).get("total_groups")).longValue();
-            if (total > rows.size()) {
-                sb.append("\n(Hay ").append(total - rows.size())
-                        .append(" productos más que coinciden; pide al cliente que precise estilo, color o precio.)");
-            }
-            return sb.toString();
-        }
-        List<Map<String, Object>> cats = jdbc.queryForList("SELECT COALESCE(c.name, 'Otros') AS category, COUNT(*) AS n, "
-                + "MIN(p.sale_price) AS min_price, MAX(p.sale_price) AS max_price FROM product p "
-                + "LEFT JOIN product_category c ON c.id = p.category_id WHERE " + activeFilter
-                + " GROUP BY COALESCE(c.name, 'Otros') ORDER BY COUNT(*) DESC LIMIT 25");
-        sb.append("No mencionó un producto concreto. Catálogo por categoría (rango de precios):");
-        for (Map<String, Object> c : cats) {
-            sb.append("\n- ").append(c.get("category")).append(": ").append(c.get("n")).append(" productos, de ")
-                    .append(WaKioskRemarketingService.money((BigDecimal) c.get("min_price"))).append(" a ")
-                    .append(WaKioskRemarketingService.money((BigDecimal) c.get("max_price")));
         }
         return sb.toString();
     }
@@ -343,40 +310,6 @@ public class WaChatbotService {
         return sb.toString();
     }
 
-    private String warrantyContext(long contactId) {
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT sale_number, invoice_label, ends_on, status FROM wa_warranty "
-                + "WHERE contact_id = ? AND status = 'ACTIVA' ORDER BY ends_on DESC LIMIT 3", contactId);
-        if (rows.isEmpty()) {
-            return null;
-        }
-        StringBuilder sb = new StringBuilder();
-        for (Map<String, Object> r : rows) {
-            sb.append("- Factura ").append(r.get("invoice_label")).append(", garantía vigente hasta ").append(r.get("ends_on")).append("\n");
-        }
-        sb.append("Para hacer válida la garantía el cliente lleva el producto y su factura a cualquier kiosco.");
-        return sb.toString();
-    }
-
-    private String purchaseContext(String phone) {
-        String last8 = phone.length() >= 8 ? phone.substring(phone.length() - 8) : phone;
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT s.sale_date, i.product_name, i.color_name "
-                + "FROM kiosk_sale s JOIN kiosk_sale_item i ON i.kiosk_sale_id = s.id "
-                + "WHERE s.phone IS NOT NULL AND REGEXP_REPLACE(s.phone, '\\D', '', 'g') LIKE ? "
-                + "AND COALESCE(s.status, '') <> 'VOID' ORDER BY s.sale_date DESC LIMIT 6", "%" + last8);
-        if (rows.isEmpty()) {
-            return null;
-        }
-        StringBuilder sb = new StringBuilder();
-        for (Map<String, Object> r : rows) {
-            sb.append("- ").append(r.get("sale_date")).append(": ").append(r.get("product_name"));
-            if (r.get("color_name") != null && !r.get("color_name").toString().isBlank()) {
-                sb.append(" ").append(r.get("color_name"));
-            }
-            sb.append("\n");
-        }
-        return sb.toString().trim();
-    }
-
     private static String lastUserText(List<AiChatClient.AiMessage> history) {
         for (int i = history.size() - 1; i >= 0; i--) {
             if ("user".equals(history.get(i).role())) {
@@ -384,19 +317,6 @@ public class WaChatbotService {
             }
         }
         return "";
-    }
-
-    /** Texto de los últimos 3 mensajes del cliente (para buscar productos). */
-    private static String recentCustomerText(List<AiChatClient.AiMessage> history) {
-        StringBuilder sb = new StringBuilder();
-        int taken = 0;
-        for (int i = history.size() - 1; i >= 0 && taken < 3; i--) {
-            if ("user".equals(history.get(i).role())) {
-                sb.append(' ').append(history.get(i).content());
-                taken++;
-            }
-        }
-        return sb.toString();
     }
 
     static Set<String> keywords(String text) {
@@ -416,9 +336,6 @@ public class WaChatbotService {
         }
         return out;
     }
-
-    /** Máximo de productos (agrupados por nombre) que se pasan a la IA en una respuesta. */
-    static final int MAX_PRODUCT_GROUPS = 80;
 
     /** Los primeros códigos de un grupo; el resto se resume para no llenar el contexto. */
     static String shortCodes(String codes) {
