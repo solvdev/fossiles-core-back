@@ -92,4 +92,13 @@ public class ProductCostingController {
             @RequestParam(required = false) Long siteId) throws BusinessException {
         return ResponseEntity.ok(costOfSalesService.costOfSales(from, to, siteId));
     }
+
+    /** Costo de lo vendido por producto en [from, to]; siteIds = sitios de Finanzas kioscos (vacío = todos). */
+    @GetMapping("/cost-of-sales/products")
+    public ResponseEntity<CostOfSalesProductsResponse> costOfSalesByProduct(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(required = false) List<Long> siteIds) throws BusinessException {
+        return ResponseEntity.ok(costOfSalesService.byProduct(from, to, siteIds));
+    }
 }
