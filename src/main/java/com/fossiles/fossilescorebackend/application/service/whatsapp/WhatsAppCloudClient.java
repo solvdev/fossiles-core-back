@@ -1,0 +1,143 @@
+package com.fossiles.fossilescorebackend.application.service.whatsapp;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Cliente mínimo de WhatsApp Cloud API (Meta Graph). Solo envía; el webhook entra por
+ * {@code WhatsAppWebhookController}. Los datos (token, phone_number_id) vienen de {@link WaSettingsService}.
+ */
+@Slf4j
+@Component
+public class WhatsAppCloudClient {
+
+    private static final String GRAPH = "https://graph.facebook.com/";
+
+    private final WaSettingsService settings;
+    private final ObjectMapper objectMapper;
+    private final RestClient http;
+
+    public WhatsAppCloudClient(WaSettingsService settings, ObjectMapper objectMapper) {
+        this.settings = settings;
+        this.objectMapper = objectMapper;
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(10_000);
+        factory.setReadTimeout(30_000);
+        this.http = RestClient.builder().requestFactory(factory).build();
+    }
+
+    public record SendResult(boolean ok, String messageId, String error) {
+    }
+
+    public SendResult sendTemplate(String phoneNumberId, String to, String templateName, String lang, List<String> params) {
+        Map<String, Object> template = new LinkedHashMap<>();
+        template.put("name", templateName);
+        template.put("language", Map.of("code", lang == null || lang.isBlank() ? "es" : lang));
+        if (params != null && !params.isEmpty()) {
+            List<Map<String, Object>> parameters = new ArrayList<>();
+            for (String p : params) {
+                parameters.add(Map.of("type", "text", "text", sanitizeParam(p)));
+            }
+            template.put("components", List.of(Map.of("type", "body", "parameters", parameters)));
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("messaging_product", "whatsapp");
+        body.put("to", to);
+        body.put("type", "template");
+        body.put("template", template);
+        return post(phoneNumberId, body);
+    }
+
+    /** Texto libre: solo se permite dentro de las 24 h desde el último mensaje del cliente. */
+    public SendResult sendText(String phoneNumberId, String to, String text) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("messaging_product", "whatsapp");
+        body.put("to", to);
+        body.put("type", "text");
+        body.put("text", Map.of("preview_url", true, "body", text == null ? "" : text));
+        return post(phoneNumberId, body);
+    }
+
+    private SendResult post(String phoneNumberId, Map<String, Object> body) {
+        String token = settings.get(WaSettingsService.ACCESS_TOKEN);
+        if (token == null || token.isBlank()) {
+            return new SendResult(false, null, "Falta el token de acceso de Meta (Configuración).");
+        }
+        if (phoneNumberId == null || phoneNumberId.isBlank()) {
+            return new SendResult(false, null, "Falta el Phone Number ID del número que envía (Configuración).");
+        }
+        String url = GRAPH + settings.get(WaSettingsService.GRAPH_VERSION).trim() + "/" + phoneNumberId.trim() + "/messages";
+        try {
+            String response = http.post()
+                    .uri(url)
+                    .header("Authorization", "Bearer " + token.trim())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body)
+                    .retrieve()
+                    .body(String.class);
+            JsonNode json = objectMapper.readTree(response == null ? "{}" : response);
+            String id = json.path("messages").path(0).path("id").asText(null);
+            return new SendResult(id != null, id, id == null ? "Meta no devolvió id: " + response : null);
+        } catch (RestClientResponseException ex) {
+            return new SendResult(false, null, metaError(ex.getResponseBodyAsString(), ex.getStatusCode().value()));
+        } catch (Exception ex) {
+            log.warn("WhatsApp: error enviando a Meta: {}", ex.getMessage());
+            return new SendResult(false, null, "Error de conexión con Meta: " + ex.getMessage());
+        }
+    }
+
+    private String metaError(String body, int status) {
+        try {
+            JsonNode err = objectMapper.readTree(body).path("error");
+            String msg = err.path("message").asText("");
+            String detail = err.path("error_data").path("details").asText("");
+            return "Meta " + status + ": " + msg + (detail.isBlank() ? "" : " — " + detail);
+        } catch (Exception ignored) {
+            return "Meta " + status + ": " + body;
+        }
+    }
+
+    /** Valida la cabecera X-Hub-Signature-256 del webhook con el App Secret. Sin App Secret configurado: no valida. */
+    public boolean validSignature(String rawBody, String signatureHeader) {
+        String secret = settings.get(WaSettingsService.APP_SECRET);
+        if (secret == null || secret.isBlank()) {
+            return true;
+        }
+        if (signatureHeader == null || !signatureHeader.startsWith("sha256=")) {
+            return false;
+        }
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.trim().getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            String expected = HexFormat.of().formatHex(mac.doFinal(rawBody.getBytes(StandardCharsets.UTF_8)));
+            return MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),
+                    signatureHeader.substring(7).getBytes(StandardCharsets.UTF_8));
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
+    /** Meta rechaza parámetros con saltos de línea, tabs o más de 4 espacios seguidos. */
+    static String sanitizeParam(String value) {
+        if (value == null || value.isBlank()) {
+            return "-";
+        }
+        return value.replaceAll("[\\r\\n\\t]+", " ").replaceAll(" {4,}", "   ").trim();
+    }
+}

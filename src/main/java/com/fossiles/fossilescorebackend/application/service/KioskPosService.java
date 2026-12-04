@@ -168,6 +168,7 @@ public class KioskPosService {
     private final KioskSiteRepository kioskSiteRepository;
     private final KioskSalesSourceResolver kioskSalesSourceResolver;
     private final KioskPosExtraRequestService kioskPosExtraRequestService;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaKioskRemarketingService waKioskRemarketingService;
 
     @Transactional(readOnly = true)
     public KioskPosContextResponse getCurrentContext(
@@ -717,6 +718,12 @@ public class KioskPosService {
                     parsed.hardwareCondition(),
                     saleWithoutInvoice ? KioscoInventoryService.ventaSinFacturaReason(saved.getSaleNumber()) : null
             );
+        }
+
+        // WhatsApp: factura + garantía y remarketing (corre después del commit; nunca afecta la venta).
+        if (!Boolean.TRUE.equals(saved.getTestSale())) {
+            waKioskRemarketingService.onSaleCreated(
+                    saved.getId(), saved.getPhone(), safeTrim(request.getWhatsappName()), request.getWhatsappOptIn());
         }
 
         return toSaleResponse(saved, kiosk, user);
@@ -1288,6 +1295,7 @@ public class KioskPosService {
         sale.setStatus(SALE_STATUS_VOID);
         sale.setFelStatus(sale.getInvoiceId() != null ? "VOID" : sale.getFelStatus());
         KioskSaleEntity saved = kioskSaleRepository.save(sale);
+        waKioskRemarketingService.onSaleVoided(saved.getId());
         return toSaleResponse(saved, kiosk, user);
     }
 

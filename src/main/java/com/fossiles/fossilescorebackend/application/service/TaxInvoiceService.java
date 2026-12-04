@@ -81,6 +81,7 @@ public class TaxInvoiceService {
     private final TaxInvoiceAttemptService taxInvoiceAttemptService;
     private final TaxInvoiceAccessGuard taxInvoiceAccessGuard;
     private final KioscoSaleExitReclassifier kioscoSaleExitReclassifier;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaKioskRemarketingService waKioskRemarketingService;
 
     @Transactional
     public TaxInvoiceResponse issueFromKioskSale(KioskSaleEntity sale, boolean requestInvoice)
@@ -1713,9 +1714,12 @@ public class TaxInvoiceService {
             sale.setFelCertifiedAt(invoice.getFelCertifiedAt());
             // Una venta que quedó sin factura (salida) y luego se factura vuelve a ser venta en el inventario.
             restoreSaleMovementsQuietly(sale);
+            // WhatsApp: factura + garantía al cliente (después del commit; no afecta la certificación).
+            waKioskRemarketingService.onInvoiceCertified(sale.getId());
         } else if ("DRAFT".equals(invoice.getStatus())) {
             clearKioskSaleFelFields(sale);
         } else if ("VOID".equals(invoice.getStatus())) {
+            waKioskRemarketingService.onSaleVoided(sale.getId());
             sale.setFelStatus("VOID");
             sale.setFelUuid(null);
             sale.setFelSerie(null);

@@ -1,0 +1,237 @@
+package com.fossiles.fossilescorebackend.infrastructure.controller;
+
+import com.fossiles.fossilescorebackend.application.exception.BusinessException;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaAdminService;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaCampaignService;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaAccessGuard;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+
+/** Módulo Marketing > WhatsApp y Chatbot. Permisos MARKETING.WHATSAPP.VER / EDITAR (validados en el servicio). */
+@RestController
+@RequestMapping("/api/whatsapp")
+@RequiredArgsConstructor
+public class WhatsAppAdminController {
+
+    private final WaAdminService admin;
+    private final WaCampaignService campaigns;
+    private final WaAccessGuard guard;
+
+    @GetMapping("/overview")
+    public ResponseEntity<Map<String, Object>> overview() throws BusinessException {
+        return ResponseEntity.ok(admin.overview());
+    }
+
+    // --- configuración
+    @GetMapping("/settings")
+    public ResponseEntity<Map<String, Object>> settings() throws BusinessException {
+        return ResponseEntity.ok(admin.getSettings());
+    }
+
+    @PutMapping("/settings")
+    public ResponseEntity<Map<String, Object>> updateSettings(@RequestBody Map<String, String> values) throws BusinessException {
+        return ResponseEntity.ok(admin.updateSettings(values));
+    }
+
+    @DeleteMapping("/settings/secret/{key}")
+    public ResponseEntity<Map<String, Object>> clearSecret(@PathVariable String key) throws BusinessException {
+        return ResponseEntity.ok(admin.clearSecret(key));
+    }
+
+    @PostMapping("/test-send")
+    public ResponseEntity<Map<String, Object>> testSend(@RequestBody Map<String, Object> body) throws BusinessException {
+        return ResponseEntity.ok(admin.testSend(body));
+    }
+
+    @PostMapping("/bot/test")
+    public ResponseEntity<Map<String, Object>> testBot(@RequestBody Map<String, Object> body) throws BusinessException {
+        return ResponseEntity.ok(admin.testBot(body));
+    }
+
+    // --- bitácora / cola
+    @GetMapping("/messages")
+    public ResponseEntity<List<Map<String, Object>>> messages(
+            @RequestParam(required = false) String purpose,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String channel,
+            @RequestParam(required = false) String phone,
+            @RequestParam(required = false) Integer days) throws BusinessException {
+        return ResponseEntity.ok(admin.messages(purpose, status, channel, phone, days));
+    }
+
+    @PostMapping("/messages/{id}/retry")
+    public ResponseEntity<Void> retry(@PathVariable long id) throws BusinessException {
+        admin.retryMessage(id);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/messages/{id}/cancel")
+    public ResponseEntity<Void> cancel(@PathVariable long id) throws BusinessException {
+        admin.cancelMessage(id);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/queue/process")
+    public ResponseEntity<Map<String, Object>> processQueue() throws BusinessException {
+        return ResponseEntity.ok(admin.processQueueNow());
+    }
+
+    // --- conversaciones
+    @GetMapping("/conversations")
+    public ResponseEntity<List<Map<String, Object>>> conversations(
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) String tag,
+            @RequestParam(required = false) Boolean needsAdvisor) throws BusinessException {
+        return ResponseEntity.ok(admin.conversations(search, tag, needsAdvisor));
+    }
+
+    @GetMapping("/conversations/{contactId}")
+    public ResponseEntity<Map<String, Object>> thread(@PathVariable long contactId) throws BusinessException {
+        return ResponseEntity.ok(admin.thread(contactId));
+    }
+
+    @PostMapping("/conversations/{contactId}/reply")
+    public ResponseEntity<Map<String, Object>> reply(@PathVariable long contactId, @RequestBody Map<String, String> body)
+            throws BusinessException {
+        return ResponseEntity.ok(admin.reply(contactId, body.get("text")));
+    }
+
+    @PostMapping("/conversations/{contactId}/bot")
+    public ResponseEntity<Map<String, Object>> bot(@PathVariable long contactId, @RequestBody Map<String, Boolean> body)
+            throws BusinessException {
+        return ResponseEntity.ok(admin.setBotPaused(contactId, Boolean.TRUE.equals(body.get("paused"))));
+    }
+
+    // --- contactos y etiquetas
+    @GetMapping("/contacts")
+    public ResponseEntity<List<Map<String, Object>>> contacts(
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) String tag,
+            @RequestParam(required = false) Boolean optInOnly) throws BusinessException {
+        return ResponseEntity.ok(admin.contacts(search, tag, optInOnly));
+    }
+
+    @PutMapping("/contacts/{id}")
+    public ResponseEntity<Map<String, Object>> updateContact(@PathVariable long id, @RequestBody Map<String, Object> body)
+            throws BusinessException {
+        return ResponseEntity.ok(admin.updateContact(id, body));
+    }
+
+    @PostMapping("/contacts/import")
+    public ResponseEntity<Map<String, Object>> importContacts(
+            @RequestParam(required = false) Integer months,
+            @RequestParam(defaultValue = "false") boolean optInOnlineWhatsapp) throws BusinessException {
+        return ResponseEntity.ok(admin.importContacts(months, optInOnlineWhatsapp));
+    }
+
+    @GetMapping("/tags")
+    public ResponseEntity<List<Map<String, Object>>> tags() throws BusinessException {
+        return ResponseEntity.ok(admin.tags());
+    }
+
+    // --- kioscos: reglas de venta cruzada y garantías
+    @GetMapping("/rules")
+    public ResponseEntity<List<Map<String, Object>>> rules() throws BusinessException {
+        return ResponseEntity.ok(admin.rules());
+    }
+
+    @PostMapping("/rules")
+    public ResponseEntity<List<Map<String, Object>>> createRule(@RequestBody Map<String, Object> body) throws BusinessException {
+        return ResponseEntity.ok(admin.saveRule(null, body));
+    }
+
+    @PutMapping("/rules/{id}")
+    public ResponseEntity<List<Map<String, Object>>> updateRule(@PathVariable long id, @RequestBody Map<String, Object> body)
+            throws BusinessException {
+        return ResponseEntity.ok(admin.saveRule(id, body));
+    }
+
+    @DeleteMapping("/rules/{id}")
+    public ResponseEntity<List<Map<String, Object>>> deleteRule(@PathVariable long id) throws BusinessException {
+        return ResponseEntity.ok(admin.deleteRule(id));
+    }
+
+    @GetMapping("/warranties")
+    public ResponseEntity<List<Map<String, Object>>> warranties(@RequestParam(required = false) String search)
+            throws BusinessException {
+        return ResponseEntity.ok(admin.warranties(search));
+    }
+
+    @GetMapping("/lookup/products")
+    public ResponseEntity<List<Map<String, Object>>> lookupProducts(@RequestParam(required = false) String q)
+            throws BusinessException {
+        return ResponseEntity.ok(admin.lookupProducts(q));
+    }
+
+    @GetMapping("/lookup/categories")
+    public ResponseEntity<List<Map<String, Object>>> lookupCategories() throws BusinessException {
+        return ResponseEntity.ok(admin.lookupCategories());
+    }
+
+    // --- campañas
+    @GetMapping("/campaigns")
+    public ResponseEntity<List<Map<String, Object>>> campaigns() throws BusinessException {
+        guard.assertCanView();
+        return ResponseEntity.ok(campaigns.list());
+    }
+
+    @PostMapping("/campaigns")
+    public ResponseEntity<Map<String, Object>> createCampaign(@RequestBody Map<String, Object> body) throws BusinessException {
+        guard.assertCanEdit();
+        return ResponseEntity.ok(campaigns.save(null, body, guard.currentUserId()));
+    }
+
+    @PutMapping("/campaigns/{id}")
+    public ResponseEntity<Map<String, Object>> updateCampaign(@PathVariable long id, @RequestBody Map<String, Object> body)
+            throws BusinessException {
+        guard.assertCanEdit();
+        return ResponseEntity.ok(campaigns.save(id, body, guard.currentUserId()));
+    }
+
+    @GetMapping("/campaigns/audience")
+    public ResponseEntity<Map<String, Object>> audience(
+            @RequestParam(required = false) String tags,
+            @RequestParam(required = false) String mode) throws BusinessException {
+        guard.assertCanView();
+        return ResponseEntity.ok(campaigns.audience(tags, mode));
+    }
+
+    @PostMapping("/campaigns/{id}/launch")
+    public ResponseEntity<Map<String, Object>> launch(@PathVariable long id) throws BusinessException {
+        guard.assertCanEdit();
+        return ResponseEntity.ok(campaigns.launchNow(id, guard.currentUserId()));
+    }
+
+    @PostMapping("/campaigns/{id}/schedule")
+    public ResponseEntity<Map<String, Object>> schedule(@PathVariable long id, @RequestBody Map<String, String> body)
+            throws BusinessException {
+        guard.assertCanEdit();
+        String when = body.get("scheduledAt");
+        LocalDateTime at;
+        try {
+            at = when == null || when.isBlank() ? LocalDateTime.now() : LocalDateTime.parse(when.length() == 16 ? when + ":00" : when);
+        } catch (Exception ex) {
+            throw new BusinessException("Fecha/hora inválida.");
+        }
+        return ResponseEntity.ok(campaigns.schedule(id, at));
+    }
+
+    @PostMapping("/campaigns/{id}/cancel")
+    public ResponseEntity<Map<String, Object>> cancelCampaign(@PathVariable long id) throws BusinessException {
+        guard.assertCanEdit();
+        return ResponseEntity.ok(campaigns.cancel(id));
+    }
+}
