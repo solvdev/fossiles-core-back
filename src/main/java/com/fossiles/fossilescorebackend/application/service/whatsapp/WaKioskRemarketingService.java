@@ -53,9 +53,12 @@ public class WaKioskRemarketingService {
 
     // ------------------------------------------------------------------ ganchos (llamados desde POS / FEL)
 
-    /** POS: la venta se guardó. Solo registra si el cliente dio teléfono y aceptó WhatsApp. */
-    public void onSaleCreated(Long saleId, String phone, String name, Boolean optIn) {
-        if (saleId == null || !Boolean.TRUE.equals(optIn) || WaPhone.normalize(phone) == null) {
+    /**
+     * POS: la venta se guardó (o se le agregó el celular después). Automático: toda venta con un celular válido recibe
+     * su factura + garantía por WhatsApp; no hay casilla en el POS.
+     */
+    public void onSaleCreated(Long saleId, String phone, String name) {
+        if (saleId == null || WaPhone.normalize(phone) == null) {
             return;
         }
         afterCommit("venta " + saleId, () -> registerSale(saleId, phone, name));
@@ -110,7 +113,7 @@ public class WaKioskRemarketingService {
     void registerSale(Long saleId, String rawPhone, String name) {
         String phone = WaPhone.normalize(rawPhone);
         Map<String, Object> sale = saleHeader(saleId);
-        if (sale == null || phone == null) {
+        if (sale == null || phone == null || Boolean.TRUE.equals(sale.get("test_sale"))) {
             return;
         }
         List<String> tags = new ArrayList<>();
@@ -126,7 +129,9 @@ public class WaKioskRemarketingService {
             }
         }
         String contactName = cleanName(name, (String) sale.get("customer_name"));
-        long contactId = store.upsertContact(phone, contactName, tags, true, "POS " + sale.get("sale_number"));
+        // Dio su celular en la venta: queda con permiso; puede darse de baja respondiendo BAJA.
+        long contactId = store.upsertContact(phone, contactName, tags, true,
+                "POS: dio su celular en la venta " + sale.get("sale_number"));
         Integer exists = jdbc.queryForObject("SELECT COUNT(*) FROM wa_warranty WHERE kiosk_sale_id = ?", Integer.class, saleId);
         if (exists == null || exists == 0) {
             jdbc.update("INSERT INTO wa_warranty (kiosk_sale_id, contact_id, token, customer_name, phone, sale_number, "
@@ -142,7 +147,12 @@ public class WaKioskRemarketingService {
     void activate(Long saleId) {
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM wa_warranty WHERE kiosk_sale_id = ?", saleId);
         if (rows.isEmpty()) {
-            return; // el cliente no dio permiso de WhatsApp
+            // Venta sin registro previo (p. ej. certificada desde Reportes): si tiene celular, registrarla ahora.
+            Map<String, Object> sale = saleHeader(saleId);
+            if (sale != null && WaPhone.normalize((String) sale.get("phone")) != null) {
+                registerSale(saleId, (String) sale.get("phone"), null); // registra y activa (ya está certificada)
+            }
+            return;
         }
         Map<String, Object> warranty = rows.get(0);
         if (!"PENDIENTE_FACTURA".equals(warranty.get("status"))) {
@@ -263,7 +273,7 @@ public class WaKioskRemarketingService {
 
     private Map<String, Object> saleHeader(Long saleId) {
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT s.id, s.sale_number, s.sale_date, s.customer_name, s.customer_tax_id, s.total_amount, "
+                "SELECT s.id, s.sale_number, s.sale_date, s.customer_name, s.customer_tax_id, s.total_amount, s.phone, s.test_sale, "
                         + "s.fel_status, s.fel_uuid, s.fel_serie, s.fel_numero, l.code AS kiosk_code, l.name AS kiosk_name "
                         + "FROM kiosk_sale s LEFT JOIN locations l ON l.id = s.kiosk_location_id WHERE s.id = ?", saleId);
         return rows.isEmpty() ? null : rows.get(0);
