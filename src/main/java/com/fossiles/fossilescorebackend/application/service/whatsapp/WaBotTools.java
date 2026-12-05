@@ -31,7 +31,7 @@ import java.util.TreeMap;
 @RequiredArgsConstructor
 public class WaBotTools {
 
-    static final int MAX_PHOTOS_PER_ANSWER = 3;
+    static final int MAX_PHOTOS_PER_ANSWER = 8;
     private static final int MAX_GROUPS = 60;
     private static final String NORM = "LOWER(TRANSLATE(%s, 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))";
     /** Días (con decimales) entre la compra y el despacho; sirve igual si las columnas son date o timestamp. */
