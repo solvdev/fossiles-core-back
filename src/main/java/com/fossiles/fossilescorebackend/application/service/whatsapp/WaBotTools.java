@@ -284,12 +284,12 @@ public class WaBotTools {
         }
         boolean hasText = !words.isEmpty() || exactCode != null;
         List<Map<String, Object>> rows = jdbc.queryForList("WITH m AS (SELECT p.id, p.code, " + pname() + " AS name, p.sale_price, p.discounted_price, "
-                + "p.image_url, p.audience_category, COALESCE(c.name, 'sin categoría') AS category, (" + score + ") AS score "
+                + "p.image_url, p.audience_category, p.cincho_for_kids, p.cincho_type, COALESCE(c.name, 'sin categoría') AS category, (" + score + ") AS score "
                 + "FROM product p LEFT JOIN product_category c ON c.id = p.category_id WHERE " + where + ") "
                 + "SELECT m.category, m.name, COUNT(*) AS n, STRING_AGG(m.code, ', ' ORDER BY m.code) AS codes, "
                 + "MIN(m.sale_price) AS min_price, MAX(m.sale_price) AS max_price, "
                 + "MIN(CASE WHEN m.discounted_price > 0 AND m.discounted_price < m.sale_price THEN m.discounted_price END) AS min_discount, "
-                + "COUNT(*) FILTER (WHERE m.image_url LIKE 'http%') AS photos, MAX(m.audience_category) AS audience, "
+                + "COUNT(*) FILTER (WHERE m.image_url LIKE 'http%') AS photos, MAX(m.audience_category) AS audience, BOOL_OR(COALESCE(m.cincho_for_kids, false)) AS kids, MAX(m.cincho_type) AS style, "
                 + "(SELECT COUNT(DISTINCT ks.location_id) FROM kiosco_stock ks JOIN locations l ON l.id = ks.location_id "
                 + "WHERE ks.product_id = ANY(ARRAY_AGG(m.id)) AND ks.current_stock > 0 AND " + REAL_KIOSK + ") AS kiosks, "
                 + "MAX(m.score) AS score, COUNT(*) OVER () AS total_groups FROM m "
@@ -304,8 +304,13 @@ public class WaBotTools {
             BigDecimal min = (BigDecimal) r.get("min_price");
             BigDecimal max = (BigDecimal) r.get("max_price");
             sb.append("\n- ").append(r.get("name")).append("; ").append(r.get("category"));
-            if (r.get("audience") != null) {
+            if (Boolean.TRUE.equals(r.get("kids"))) {
+                sb.append("; para niño");
+            } else if (r.get("audience") != null) {
                 sb.append("; ").append(r.get("audience"));
+            }
+            if (r.get("style") != null) {
+                sb.append("; estilo ").append(String.valueOf(r.get("style")).toLowerCase(Locale.ROOT));
             }
             sb.append("; ").append(n == 1 ? "código " : n + " códigos: ").append(WaChatbotService.shortCodes(String.valueOf(r.get("codes"))))
                     .append("; ").append(money(min));
