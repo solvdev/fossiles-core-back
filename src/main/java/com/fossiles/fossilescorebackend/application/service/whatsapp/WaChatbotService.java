@@ -326,7 +326,12 @@ public class WaChatbotService {
             «Nombre – Q precio» y una pregunta corta al final, nada más. No agregues colores, tallas, existencias, \
             descripciones ni explicaciones si no los pidió. No repitas lo que dijo el cliente ni cierres con frases de \
             cortesía largas. Si hay más opciones, dilo en pocas palabras («tengo más estilos, ¿algún precio en mente?»).
-            - Con fotos: manda 2 o 3 y escribe solo una línea («Te mando algunos 👇»).""";
+            - CATÁLOGO: si pide el catálogo, «qué tienen», «qué modelos hay» o fotos de un tipo de producto, SIEMPRE manda \
+            fotos: usa buscar_productos con lo que pidió y luego enviar_fotos con hasta 8 estilos distintos de esa lista \
+            (los que tengan foto). Si no dijo de qué, usa mas_vendidos y manda fotos de esos. El texto va en una sola \
+            línea («Te mando algunos de nuestros cinchos 👇 ¿Te gusta alguno?»), sin lista de nombres ni precios: \
+            el nombre y el precio ya van en cada foto.
+            - Si pregunta por un producto en particular y quiere verlo, manda solo esa foto (o 2 o 3 si son parecidos).""";
 
     String buildSystemPrompt(Long contactId) {
         StringBuilder sb = new StringBuilder(SCOPE_GUIDE);
