@@ -65,6 +65,8 @@ public class WaSettingsService {
     public static final String AI_MAX_HISTORY = "AI_MAX_HISTORY";
     public static final String AI_HANDOFF_KEYWORDS = "AI_HANDOFF_KEYWORDS";
     public static final String AI_STORE_INFO = "AI_STORE_INFO";
+    /** Mensaje con los datos que se piden para tomar un pedido; el bot lo manda tal cual. */
+    public static final String AI_ORDER_FORM = "AI_ORDER_FORM";
 
     public static final Set<String> SECRET_KEYS = Set.of(ACCESS_TOKEN, APP_SECRET, AI_API_KEY);
 
@@ -75,10 +77,24 @@ public class WaSettingsService {
             Reglas:
             - Usa solo los precios, productos, existencias y tiempos que te devuelvan las herramientas del sistema; si \
             no aparecen, di que lo confirmas con un asesor. Nunca inventes precios, existencias ni promociones.
-            - Si el cliente quiere comprar, pide: nombre, producto/color/talla, dirección de entrega y forma de pago.
+            - Si el cliente quiere comprar, mándale el formulario de pedido.
             - Si el cliente pide hablar con una persona, tiene un reclamo, o no puedes resolver, responde con \
             [ASESOR] al inicio y un mensaje corto diciendo que un asesor le escribirá.
             - Todas las compras tienen garantía de 3 meses.""";
+
+    public static final String DEFAULT_ORDER_FORM = """
+            ¡Con muchísimo gusto tomamos tu pedido! 🛍️✨ Por favor lléname y envíame estos datos para coordinar tu envío:
+
+            👤 Nombre completo:
+            📍 Dirección exacta: (municipio y departamento)
+            🗺️ Indicaciones de entrega: (referencias)
+            📱 Celular 1 y Celular 2 (opcional):
+            🧾 Datos de factura: (NIT y correo electrónico)
+            💳 Forma de pago: (Contra entrega solo efectivo, depósito/transferencia o tarjeta/VisaLink)
+            🛍️ Producto: (nombre, color y talla si es cincho)
+            🎁 ¿Desea empaque de regalo?: (Sí / No)
+
+            Quedo atento a tus datos para confirmar tu orden 😊📦""";
 
     private static final Map<String, String> DEFAULTS = new LinkedHashMap<>();
 
@@ -113,6 +129,7 @@ public class WaSettingsService {
         DEFAULTS.put(AI_MAX_HISTORY, "12");
         DEFAULTS.put(AI_HANDOFF_KEYWORDS, "asesor,humano,persona real,reclamo,queja");
         DEFAULTS.put(AI_STORE_INFO, "");
+        DEFAULTS.put(AI_ORDER_FORM, DEFAULT_ORDER_FORM);
     }
 
     private final JdbcTemplate jdbc;
