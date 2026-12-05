@@ -145,7 +145,7 @@ public class WaChatbotService {
                     result.error(), contactId);
             return;
         }
-        String reply = result.text();
+        String reply = cleanReply(result.text());
         if (reply.startsWith(HANDOFF_MARK)) {
             reply = reply.substring(HANDOFF_MARK.length()).trim();
             handoff(contactId);
@@ -237,7 +237,7 @@ public class WaChatbotService {
         boolean marked = result.text() != null && result.text().startsWith(HANDOFF_MARK);
         out.put("ok", result.ok());
         // Igual que en WhatsApp: la marca no se le muestra al cliente.
-        out.put("reply", marked ? result.text().substring(HANDOFF_MARK.length()).trim() : result.text());
+        out.put("reply", cleanReply(marked ? result.text().substring(HANDOFF_MARK.length()) : result.text()));
         out.put("error", result.error());
         out.put("provider", result.provider());
         out.put("model", result.model());
@@ -258,14 +258,58 @@ public class WaChatbotService {
     private List<AiChatClient.AiMessage> historyFor(long contactId) {
         int max = Math.max(2, Math.min(40, settings.getInt(WaSettingsService.AI_MAX_HISTORY, 12)));
         List<AiChatClient.AiMessage> history = new ArrayList<>();
+        // Las fotos seguidas van en UNA línea corta con solo los nombres: así gastan menos tokens y la IA no copia
+        // el formato de las leyendas (código, precio) en su respuesta.
+        List<String> photoNames = new ArrayList<>();
         for (Map<String, Object> row : store.recentThread(contactId, max)) {
+            if (WaStore.T_IMAGE.equals(row.get("msg_type"))) {
+                photoNames.add(photoName(row.get("body")));
+                continue;
+            }
+            flushPhotos(history, photoNames);
             String role = "IN".equals(row.get("direction")) ? "user" : "assistant";
             String body = String.valueOf(row.get("body"));
-            String prefix = WaStore.T_IMAGE.equals(row.get("msg_type")) ? "[Foto enviada] "
-                    : "NOTE".equals(row.get("msg_type")) ? "[Nota interna, el cliente no la vio] " : "";
+            String prefix = "NOTE".equals(row.get("msg_type")) ? "[Nota interna, el cliente no la vio] " : "";
             history.add(new AiChatClient.AiMessage(role, prefix + body));
         }
+        flushPhotos(history, photoNames);
         return history;
+    }
+
+    private static final String PHOTOS_MARK = "(fotos enviadas: ";
+
+    private static void flushPhotos(List<AiChatClient.AiMessage> history, List<String> names) {
+        if (names.isEmpty()) {
+            return;
+        }
+        history.add(new AiChatClient.AiMessage("assistant", PHOTOS_MARK + String.join(", ", names) + ")"));
+        names.clear();
+    }
+
+    /** «CINCHO ADRIANO (FOSS-19) · Q 345.00» → «Cincho adriano». */
+    static String photoName(Object caption) {
+        String c = caption == null ? "" : caption.toString();
+        int dot = c.indexOf(" · ");
+        if (dot >= 0) {
+            c = c.substring(0, dot);
+        }
+        return WaBotTools.titleCase(c.replaceAll("\\s*\\([^)]*\\)", "").trim());
+    }
+
+    /** Quita de la respuesta las líneas que imitan el registro de fotos: las fotos ya llegan solas, con su leyenda. */
+    static String cleanReply(String reply) {
+        if (reply == null) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        for (String line : reply.split("\n", -1)) {
+            String t = line.trim();
+            if (t.startsWith("[Foto") || t.startsWith(PHOTOS_MARK) || t.startsWith("(Foto")) {
+                continue;
+            }
+            out.append(line).append('\n');
+        }
+        return out.toString().replaceAll("\n{3,}", "\n\n").trim();
     }
 
     /**
