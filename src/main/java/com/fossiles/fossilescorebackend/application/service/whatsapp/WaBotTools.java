@@ -33,9 +33,9 @@ public class WaBotTools {
 
     static final int MAX_PHOTOS_PER_ANSWER = 6;
     private static final int MAX_GROUPS = 60;
-    /** Lo que el bot puede ofrecer: activo, con precio y que no sea de Entrecueros (otro canal, no va en venta en línea). */
+    /** Lo que el bot puede ofrecer: activo y con precio. */
     private static final String ACTIVE = "COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('INACTIVE','INACTIVO','INACTIVA',"
-            + "'DISCONTINUED','DESCONTINUADO') AND COALESCE(p.sale_price, 0) > 0 AND NOT COALESCE(p.entrecueros_enabled, false)";
+            + "'DISCONTINUED','DESCONTINUADO') AND COALESCE(p.sale_price, 0) > 0";
     private static final String NORM = "LOWER(TRANSLATE(%s, 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))";
     /** Días (con decimales) entre la compra y el despacho; sirve igual si las columnas son date o timestamp. */
     private static final String DAYS_TO_DISPATCH = "EXTRACT(EPOCH FROM (CAST(dispatched_at AS timestamp) "
@@ -43,9 +43,22 @@ public class WaBotTools {
     /** Kioscos de verdad: fuera el de demostración y Entrecueros (otro canal). */
     private static final String REAL_KIOSK = "l.categoria = 'KIOSKO' AND l.code NOT IN ('TST', 'ETRC')";
 
+    /**
+     * Marcas de terceros: solo Entrecueros vende con marca y es el mismo producto (mismo código), así que en venta en
+     * línea el bot lo ofrece pero sin la marca. Se suman las que haya en la dimensión de stock (hardware_condition).
+     */
+    private static final List<String> KNOWN_BRANDS = List.of("TOMMY HILFIGER", "HILFIGER", "TOMMY", "LACOSTE", "LEVIS",
+            "NAUTICA", "TIMBERLAND", "ABERCROMBIE", "CALVIN KLEIN", "RALPH LAUREN", "GUESS");
+    private static final Set<String> NOT_BRANDS = Set.of("NUEVO", "VIEJO", "NINO", "NIÑO", "DAMA", "SINTETICO");
+    private static final long BRANDS_TTL_MS = 10 * 60 * 1000L;
+
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final WaSettingsService settings;
+
+    private volatile List<String> brands;
+    private volatile String brandRegex;
+    private volatile long brandsLoadedAt;
 
     /** Estado de una respuesta: a quién se contesta, fotos por enviar, paso a asesor y bitácora para el probador. */
     public static class Session {
@@ -224,7 +237,7 @@ public class WaBotTools {
         List<Object> args = new ArrayList<>();
         StringBuilder score = new StringBuilder("0");
         for (String w : words) {
-            score.append(" + CASE WHEN ").append(String.format(NORM, "p.name")).append(" LIKE ? OR ")
+            score.append(" + CASE WHEN ").append(String.format(NORM, pname())).append(" LIKE ? OR ")
                     .append(String.format(NORM, "COALESCE(c.name, '')")).append(" LIKE ? OR LOWER(p.code) LIKE ? THEN 1 ELSE 0 END");
             args.add("%" + w + "%");
             args.add("%" + w + "%");
@@ -249,7 +262,7 @@ public class WaBotTools {
             args.add(maxPrice);
         }
         boolean hasText = !words.isEmpty() || exactCode != null;
-        List<Map<String, Object>> rows = jdbc.queryForList("WITH m AS (SELECT p.id, p.code, p.name, p.sale_price, p.discounted_price, "
+        List<Map<String, Object>> rows = jdbc.queryForList("WITH m AS (SELECT p.id, p.code, " + pname() + " AS name, p.sale_price, p.discounted_price, "
                 + "p.image_url, p.audience_category, COALESCE(c.name, 'sin categoría') AS category, (" + score + ") AS score "
                 + "FROM product p LEFT JOIN product_category c ON c.id = p.category_id WHERE " + where + ") "
                 + "SELECT m.category, m.name, COUNT(*) AS n, STRING_AGG(m.code, ', ' ORDER BY m.code) AS codes, "
@@ -300,7 +313,7 @@ public class WaBotTools {
     }
 
     private String categorySummary() {
-        List<Map<String, Object>> cats = jdbc.queryForList("SELECT COALESCE(c.name, 'Otros') AS category, COUNT(DISTINCT p.name) AS n, "
+        List<Map<String, Object>> cats = jdbc.queryForList("SELECT COALESCE(c.name, 'Otros') AS category, COUNT(DISTINCT " + pname() + ") AS n, "
                 + "MIN(p.sale_price) AS min_price, MAX(p.sale_price) AS max_price FROM product p "
                 + "LEFT JOIN product_category c ON c.id = p.category_id WHERE " + ACTIVE
                 + " GROUP BY COALESCE(c.name, 'Otros') ORDER BY COUNT(*) DESC");
@@ -606,7 +619,7 @@ public class WaBotTools {
             sb.append("Pedidos en línea:");
             for (Map<String, Object> r : online) {
                 sb.append("\n- ").append(r.get("sale_number") != null ? r.get("sale_number") : "sin número").append(" del ")
-                        .append(String.valueOf(r.get("sale_date")).substring(0, 10)).append(": ").append(r.get("product_name"));
+                        .append(String.valueOf(r.get("sale_date")).substring(0, 10)).append(": ").append(stripBrand(r.get("product_name")));
                 if (r.get("color_name") != null) {
                     sb.append(" ").append(r.get("color_name"));
                 }
@@ -632,7 +645,7 @@ public class WaBotTools {
         if (!kiosk.isEmpty()) {
             sb.append("\nCompras en kioscos:");
             for (Map<String, Object> r : kiosk) {
-                sb.append("\n- ").append(String.valueOf(r.get("sale_date")).substring(0, 10)).append(": ").append(r.get("product_name"));
+                sb.append("\n- ").append(String.valueOf(r.get("sale_date")).substring(0, 10)).append(": ").append(stripBrand(r.get("product_name")));
                 if (r.get("color_name") != null) {
                     sb.append(" ").append(r.get("color_name"));
                 }
@@ -702,9 +715,9 @@ public class WaBotTools {
             }
             sb.append("\nSon promociones de kiosco; para compras en línea, que un asesor confirme si aplican.");
         }
-        List<Map<String, Object>> discounted = jdbc.queryForList("SELECT p.name, MIN(p.sale_price) AS price, "
+        List<Map<String, Object>> discounted = jdbc.queryForList("SELECT " + pname() + " AS name, MIN(p.sale_price) AS price, "
                 + "MIN(p.discounted_price) AS discounted FROM product p WHERE " + ACTIVE + " AND p.discounted_price > 0 "
-                + "AND p.discounted_price < p.sale_price GROUP BY p.name ORDER BY MIN(p.discounted_price) LIMIT 15");
+                + "AND p.discounted_price < p.sale_price GROUP BY " + pname() + " ORDER BY MIN(p.discounted_price) LIMIT 15");
         if (discounted.isEmpty()) {
             sb.append("\nProductos con precio rebajado: ninguno.");
         } else {
@@ -871,10 +884,10 @@ public class WaBotTools {
         args.add(price.multiply(new BigDecimal("0.65")));
         args.add(price.multiply(new BigDecimal("1.35")));
         args.add(price);
-        List<Map<String, Object>> similar = jdbc.queryForList("SELECT p.name, MIN(" + eff + ") AS min_price, MAX(" + eff + ") AS max_price, "
-                + "BOOL_OR(p.image_url LIKE 'http%') AS photo FROM product p WHERE " + ACTIVE + " AND p.category_id = ? AND p.name <> ?"
+        List<Map<String, Object>> similar = jdbc.queryForList("SELECT " + pname() + " AS name, MIN(" + eff + ") AS min_price, MAX(" + eff + ") AS max_price, "
+                + "BOOL_OR(p.image_url LIKE 'http%') AS photo FROM product p WHERE " + ACTIVE + " AND p.category_id = ? AND " + pname() + " <> ?"
                 + audienceFilter + " AND " + eff + " BETWEEN ? AND ? AND " + inStock
-                + " GROUP BY p.name ORDER BY ABS(MIN(" + eff + ") - ?), p.name LIMIT 5", args.toArray());
+                + " GROUP BY " + pname() + " ORDER BY ABS(MIN(" + eff + ") - ?), " + pname() + " LIMIT 5", args.toArray());
         appendSuggestions(sb, "Parecidos", similar);
 
         List<Object> cheapArgs = new ArrayList<>(List.of(categoryId == null ? -1L : categoryId, base.get("name")));
@@ -882,13 +895,13 @@ public class WaBotTools {
             cheapArgs.add(audience);
         }
         cheapArgs.add(price.multiply(new BigDecimal("0.9")));
-        List<Map<String, Object>> cheaper = jdbc.queryForList("SELECT p.name, MIN(" + eff + ") AS min_price, MAX(" + eff + ") AS max_price, "
-                + "BOOL_OR(p.image_url LIKE 'http%') AS photo FROM product p WHERE " + ACTIVE + " AND p.category_id = ? AND p.name <> ?"
+        List<Map<String, Object>> cheaper = jdbc.queryForList("SELECT " + pname() + " AS name, MIN(" + eff + ") AS min_price, MAX(" + eff + ") AS max_price, "
+                + "BOOL_OR(p.image_url LIKE 'http%') AS photo FROM product p WHERE " + ACTIVE + " AND p.category_id = ? AND " + pname() + " <> ?"
                 + audienceFilter + " AND " + eff + " < ? AND p.sale_price > 10 AND " + inStock
-                + " GROUP BY p.name ORDER BY MIN(" + eff + ") DESC LIMIT 3", cheapArgs.toArray());
+                + " GROUP BY " + pname() + " ORDER BY MIN(" + eff + ") DESC LIMIT 3", cheapArgs.toArray());
         appendSuggestions(sb, "Más económicos", cheaper);
 
-        List<Map<String, Object>> rules = jdbc.queryForList("SELECT DISTINCT p.name, " + eff + " AS min_price, " + eff + " AS max_price, "
+        List<Map<String, Object>> rules = jdbc.queryForList("SELECT DISTINCT " + pname() + " AS name, " + eff + " AS min_price, " + eff + " AS max_price, "
                 + "p.image_url LIKE 'http%' AS photo, r.offer_text FROM wa_cross_sell_rule r JOIN product p ON p.id = r.target_product_id "
                 + "WHERE r.active AND " + ACTIVE + " AND (r.source_product_id = ? OR r.source_category_id = ?) LIMIT 4",
                 baseId, categoryId == null ? -1L : categoryId);
@@ -959,10 +972,10 @@ public class WaBotTools {
                 + "JOIN kiosk_sale s ON s.id = i.kiosk_sale_id WHERE s.sale_date >= ? AND COALESCE(s.status, '') <> 'VOID' "
                 + "GROUP BY i.product_id UNION ALL SELECT product_id, SUM(quantity) FROM online_sale WHERE sale_date >= ? "
                 + "AND COALESCE(status, '') NOT IN ('ANULADA', 'DEVOLUCION') GROUP BY product_id) "
-                + "SELECT p.name, COALESCE(c.name, 'sin categoría') AS category, MIN(" + eff + ") AS min_price, MAX(" + eff + ") AS max_price, "
+                + "SELECT " + pname() + " AS name, COALESCE(c.name, 'sin categoría') AS category, MIN(" + eff + ") AS min_price, MAX(" + eff + ") AS max_price, "
                 + "BOOL_OR(p.image_url LIKE 'http%') AS photo FROM sold JOIN product p ON p.id = sold.product_id "
                 + "LEFT JOIN product_category c ON c.id = p.category_id WHERE " + where
-                + " GROUP BY p.name, COALESCE(c.name, 'sin categoría') ORDER BY SUM(sold.q) DESC LIMIT " + limit, args.toArray());
+                + " GROUP BY " + pname() + ", COALESCE(c.name, 'sin categoría') ORDER BY SUM(sold.q) DESC LIMIT " + limit, args.toArray());
     }
 
     String registerOrder(Session session, JsonNode args) {
@@ -1016,14 +1029,14 @@ public class WaBotTools {
      */
     private List<Map<String, Object>> findProducts(String codeOrName) {
         String q = codeOrName.trim();
-        String select = "SELECT p.id, p.code, p.name, p.sale_price, p.discounted_price, p.image_url, p.audience_category, "
+        String select = "SELECT p.id, p.code, " + pname() + " AS name, p.sale_price, p.discounted_price, p.image_url, p.audience_category, "
                 + "p.cincho_type, p.cincho_for_kids, COALESCE(c.name, 'sin categoría') AS category FROM product p "
                 + "LEFT JOIN product_category c ON c.id = p.category_id WHERE " + ACTIVE;
         List<Map<String, Object>> byCode = jdbc.queryForList(select + " AND UPPER(p.code) = UPPER(?)", q);
         if (!byCode.isEmpty()) {
             return byCode;
         }
-        List<Map<String, Object>> byName = jdbc.queryForList(select + " AND " + String.format(NORM, "p.name") + " = ? ORDER BY p.code",
+        List<Map<String, Object>> byName = jdbc.queryForList(select + " AND " + String.format(NORM, pname()) + " = ? ORDER BY p.code",
                 WaChatbotService.plain(q));
         if (!byName.isEmpty()) {
             return byName;
@@ -1035,7 +1048,7 @@ public class WaBotTools {
         StringBuilder score = new StringBuilder("0");
         List<Object> args = new ArrayList<>();
         for (String w : words) {
-            score.append(" + CASE WHEN ").append(String.format(NORM, "p.name")).append(" LIKE ? THEN 2 ")
+            score.append(" + CASE WHEN ").append(String.format(NORM, pname())).append(" LIKE ? THEN 2 ")
                     .append("WHEN ").append(String.format(NORM, "COALESCE(c.name, '')")).append(" LIKE ? THEN 1 ELSE 0 END");
             args.add("%" + w + "%");
             args.add("%" + w + "%");
@@ -1203,6 +1216,57 @@ public class WaBotTools {
 
     private static String money(BigDecimal value) {
         return WaKioskRemarketingService.money(value);
+    }
+
+    /** Nombre del producto sin marcas de terceros, como expresión SQL sobre {@code p.name}. */
+    private String pname() {
+        return "TRIM(REGEXP_REPLACE(REGEXP_REPLACE(p.name, '" + brandRegex() + "', ' ', 'gi'), '\\s{2,}', ' ', 'g'))";
+    }
+
+    /** Lo mismo en Java, para nombres que llegan guardados en las ventas o en textos libres. */
+    String stripBrand(Object name) {
+        if (name == null) {
+            return "";
+        }
+        String out = name.toString();
+        for (String b : brands()) {
+            out = out.replaceAll("(?i)\\b" + b.replace(" ", "\\s+") + "\\b", " ");
+        }
+        return out.replaceAll("\\s{2,}", " ").trim();
+    }
+
+    private String brandRegex() {
+        brands();
+        return brandRegex;
+    }
+
+    private List<String> brands() {
+        long now = System.currentTimeMillis();
+        if (brands != null && now - brandsLoadedAt < BRANDS_TTL_MS) {
+            return brands;
+        }
+        Set<String> all = new LinkedHashSet<>(KNOWN_BRANDS);
+        try {
+            for (String raw : jdbc.queryForList("SELECT DISTINCT UPPER(TRIM(hardware_condition)) FROM kiosco_stock "
+                    + "WHERE hardware_condition IS NOT NULL AND TRIM(hardware_condition) <> ''", String.class)) {
+                for (String part : raw.split(":")) {
+                    String b = part.trim();
+                    // Solo letras, números y espacios: va dentro de un literal SQL y de una expresión regular.
+                    if (b.length() >= 3 && b.matches("[A-Z0-9 ]+") && !NOT_BRANDS.contains(b)) {
+                        all.add(b);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("No se pudieron leer las marcas del stock: {}", e.getMessage());
+        }
+        // Las más largas primero, para que «TOMMY HILFIGER» se quite entera antes que «TOMMY».
+        List<String> sorted = new ArrayList<>(all);
+        sorted.sort((a, b) -> b.length() - a.length());
+        brandRegex = "\\y(" + String.join("|", sorted.stream().map(b -> b.replace(" ", "\\s+")).toList()) + ")\\y";
+        brands = sorted;
+        brandsLoadedAt = now;
+        return sorted;
     }
 
     private static boolean isUrl(Object value) {
