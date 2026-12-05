@@ -48,6 +48,7 @@ public class WaChatbotService {
     private final WhatsAppCloudClient client;
     private final WaDispatchService dispatch;
     private final WaBotTools tools;
+    private final WaInfoTopicService infoTopics;
     private final PlatformTransactionManager transactionManager;
 
     // ------------------------------------------------------------------ entrada (webhook)
@@ -365,6 +366,8 @@ public class WaChatbotService {
             cual (con sus emojis y saltos de línea); si ya sabes el producto, puedes llenarle esa línea. Cuando te mande \
             los datos, usa registrar_pedido; si falta algo importante, pídelo en una línea. Eso avisa al asesor, que \
             confirma el total con envío y el pago. No digas que el pedido ya está confirmado ni pidas datos de tarjeta.
+            - Si preguntan por algo de TEMAS DE LA TIENDA (tallas, términos, cuentas, garantía…), usa info_tienda y \
+            responde corto con su información; sus fotos se mandan solas.
             - Para pasar a una persona por otro motivo (regla 4) usa pasar_a_asesor.
             - TONO: escribe como una vendedora guatemalteca amable por WhatsApp, cercana y alegre, nunca como robot. \
             Usa 2 o 3 emojis por mensaje que vayan con lo que dices (🛍️ ✨ 😊 👇 💼 👜 🎁 📦 🙌), tutea, y evita frases \
@@ -399,6 +402,23 @@ public class WaChatbotService {
         String storeInfo = settings.get(WaSettingsService.AI_STORE_INFO).trim();
         if (!storeInfo.isEmpty()) {
             sb.append("\n\nINFORMACIÓN DE LA TIENDA (horarios, envíos, pagos):\n").append(storeInfo);
+        }
+        List<Map<String, Object>> topics = infoTopics.activeTopics();
+        if (!topics.isEmpty()) {
+            sb.append("\n\nTEMAS DE LA TIENDA (usa info_tienda con el título para leer el texto y mandar sus fotos):");
+            for (Map<String, Object> t : topics) {
+                sb.append("\n- ").append(t.get("title"));
+                if (t.get("when_to_use") != null) {
+                    sb.append(" — úsalo cuando: ").append(t.get("when_to_use"));
+                }
+                int photos = WaInfoTopicService.images(t.get("images")).size();
+                if (photos > 0) {
+                    sb.append(" (").append(photos).append(photos == 1 ? " foto)" : " fotos)");
+                }
+                if (Boolean.TRUE.equals(t.get("send_on_order"))) {
+                    sb.append(" [se manda solo al registrar un pedido]");
+                }
+            }
         }
         sb.append("\n\nCONTEXTO DEL SISTEMA: hoy es ").append(LocalDateTime.now().toLocalDate())
                 .append(". Productos, precios, existencias, envíos y pedidos los obtienes con las herramientas.");
