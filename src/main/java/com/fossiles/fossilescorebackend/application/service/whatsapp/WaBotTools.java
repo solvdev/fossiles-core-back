@@ -91,27 +91,29 @@ public class WaBotTools {
                                 "precio_min", prop("number", "Precio mínimo en quetzales."),
                                 "precio_max", prop("number", "Precio máximo en quetzales.")), List.of())),
                 new AiChatClient.ToolDef("ver_producto",
-                        "Detalle de un producto por código (o nombre): precio, descuento, foto, colores y tallas disponibles "
-                                + "en bodega (de ahí salen las ventas en línea) y kioscos que lo tienen. Si el nombre tiene varios "
-                                + "códigos, los lista para que elijas.",
-                        schema(Map.of("codigo", prop("string", "Código del producto (p. ej. FOSS-19) o su nombre.")),
-                                List.of("codigo"))),
+                        "Detalle de un producto por su nombre (como lo dice el cliente) o código: precio, descuento, foto, "
+                                + "colores y tallas disponibles en bodega (de ahí salen las ventas en línea) y kioscos que lo tienen. "
+                                + "Si el nombre coincide con varios productos, los lista para que preguntes cuál.",
+                        schema(Map.of("producto", prop("string", "Nombre como lo escribe el cliente (p. ej. «billetera Giorgio», "
+                                + "«el Bob») o código (p. ej. B-56).")), List.of("producto"))),
                 new AiChatClient.ToolDef("enviar_fotos",
-                        "Envía al cliente por WhatsApp la foto de cada producto (por código), con nombre y precio. Se mandan "
-                                + "justo después de tu respuesta, así que en tu texto di que ahí van las fotos. Máximo "
-                                + MAX_PHOTOS_PER_ANSWER + " por respuesta.",
-                        schema(Map.of("codigos", Map.of("type", "array", "items", Map.of("type", "string"),
-                                "description", "Códigos de producto, p. ej. [\"FOSS-19\", \"L-38\"].")), List.of("codigos"))),
+                        "Envía al cliente por WhatsApp la foto de cada producto, con nombre y precio. Acepta el nombre tal como "
+                                + "lo dice el cliente (no hace falta el código). Se mandan justo después de tu respuesta, así que en "
+                                + "tu texto di que ahí van las fotos. Si un nombre coincide con varios productos, te dice cuáles para "
+                                + "que preguntes. Máximo " + MAX_PHOTOS_PER_ANSWER + " fotos por respuesta.",
+                        schema(Map.of("productos", Map.of("type", "array", "items", Map.of("type", "string"),
+                                "description", "Nombres o códigos, p. ej. [\"billetera Giorgio\", \"cincho Bob\"].")),
+                                List.of("productos"))),
                 new AiChatClient.ToolDef("formas_pago_y_envio",
                         "Formas de pago, paqueterías y costo de envío que se usan en las ventas en línea, y cuántos días tarda "
                                 + "en despacharse un pedido (si hay en bodega y si se fabrica), según los pedidos reales recientes.",
                         schema(Map.of(), List.of())),
                 new AiChatClient.ToolDef("buscar_kioscos",
                         "Kioscos de Fossiles con su dirección. Filtra por lugar (departamento, municipio, centro comercial o "
-                                + "zona) y, si das un código, solo los que tienen ese producto.",
+                                + "zona) y, si das un producto, solo los que lo tienen.",
                         schema(Map.of(
                                 "lugar", prop("string", "Departamento, municipio, centro comercial o zona."),
-                                "codigo", prop("string", "Código de producto para ver en qué kioscos hay.")), List.of())),
+                                "producto", prop("string", "Nombre o código del producto para ver en qué kioscos hay.")), List.of())),
                 new AiChatClient.ToolDef("pedidos_del_cliente",
                         "Pedidos en línea de este cliente (estado, paquetería, guía, fecha de despacho), sus compras en kioscos "
                                 + "y sus garantías vigentes. Úsala si pregunta por su pedido, su compra o su garantía.",
@@ -130,10 +132,10 @@ public class WaBotTools {
             result = switch (name) {
                 case "buscar_productos" -> searchProducts(text(args, "texto"), text(args, "categoria"), text(args, "para"),
                         number(args, "precio_min"), number(args, "precio_max"));
-                case "ver_producto" -> productDetail(text(args, "codigo"));
-                case "enviar_fotos" -> queuePhotos(session, args.path("codigos"));
+                case "ver_producto" -> productDetail(firstText(args, "producto", "codigo", "nombre"));
+                case "enviar_fotos" -> queuePhotos(session, firstNode(args, "productos", "codigos", "producto", "codigo", "nombre"));
                 case "formas_pago_y_envio" -> paymentAndShipping();
-                case "buscar_kioscos" -> kiosks(text(args, "lugar"), text(args, "codigo"));
+                case "buscar_kioscos" -> kiosks(text(args, "lugar"), firstText(args, "producto", "codigo"));
                 case "pedidos_del_cliente" -> customerOrders(session);
                 case "pasar_a_asesor" -> {
                     session.handoff = true;
@@ -158,7 +160,7 @@ public class WaBotTools {
     // ------------------------------------------------------------------ catálogo
 
     String searchProducts(String text, String category, String audience, BigDecimal minPrice, BigDecimal maxPrice) {
-        Set<String> words = WaChatbotService.keywords(text);
+        Set<String> words = nameWords(text);
         String exactCode = text == null ? null : text.trim().toUpperCase(Locale.ROOT);
         if (words.isEmpty() && exactCode != null && exactCode.length() < 4) {
             exactCode = exactCode.isEmpty() ? null : exactCode;
@@ -265,8 +267,12 @@ public class WaBotTools {
         if (products.isEmpty()) {
             return "No encontré un producto activo con «" + codeOrName + "». Usa buscar_productos.";
         }
+        String ambiguous = ambiguity(codeOrName, products);
+        if (ambiguous != null) {
+            return ambiguous;
+        }
         if (products.size() > 1) {
-            StringBuilder sb = new StringBuilder("«").append(codeOrName).append("» tiene ").append(products.size())
+            StringBuilder sb = new StringBuilder("«").append(products.get(0).get("name")).append("» tiene ").append(products.size())
                     .append(" códigos; pide ver_producto con el código que interese:");
             for (Map<String, Object> p : products.subList(0, Math.min(25, products.size()))) {
                 sb.append("\n- ").append(p.get("code")).append(": ").append(money((BigDecimal) p.get("sale_price")))
@@ -335,45 +341,65 @@ public class WaBotTools {
 
     // ------------------------------------------------------------------ fotos
 
-    String queuePhotos(Session session, JsonNode codes) {
+    String queuePhotos(Session session, JsonNode requested) {
         List<String> wanted = new ArrayList<>();
-        if (codes != null && codes.isArray()) {
-            codes.forEach(c -> wanted.add(c.asText("").trim()));
-        } else if (codes != null && codes.isTextual()) {
-            wanted.add(codes.asText().trim());
+        if (requested != null && requested.isArray()) {
+            requested.forEach(c -> wanted.add(c.asText("").trim()));
+        } else if (requested != null && requested.isTextual()) {
+            wanted.add(requested.asText().trim());
         }
         List<String> queued = new ArrayList<>();
         List<String> missing = new ArrayList<>();
-        for (String code : wanted) {
-            if (code.isEmpty()) {
+        List<String> ambiguous = new ArrayList<>();
+        for (String item : wanted) {
+            if (item.isEmpty()) {
                 continue;
             }
-            if (session.photos.size() >= MAX_PHOTOS_PER_ANSWER) {
-                missing.add(code + " (límite de " + MAX_PHOTOS_PER_ANSWER + " fotos por mensaje)");
+            List<Map<String, Object>> products = findProducts(item);
+            if (products.isEmpty()) {
+                missing.add(item + " (no existe en el catálogo)");
                 continue;
             }
-            Map<String, Object> p = findProducts(code).stream().filter(r -> isUrl(r.get("image_url"))).findFirst().orElse(null);
-            if (p == null) {
-                missing.add(code);
+            String many = ambiguity(item, products);
+            if (many != null) {
+                ambiguous.add(many);
                 continue;
             }
-            String productCode = String.valueOf(p.get("code"));
-            if (session.photos.stream().anyMatch(ph -> ph.code().equals(productCode))) {
-                continue;
+            // Un mismo nombre puede tener varios códigos (colores/variantes): hasta 3 fotos distintas.
+            Set<String> urls = new LinkedHashSet<>();
+            int before = session.photos.size();
+            for (Map<String, Object> p : products) {
+                if (!isUrl(p.get("image_url")) || urls.size() >= 3) {
+                    continue;
+                }
+                String url = String.valueOf(p.get("image_url"));
+                String code = String.valueOf(p.get("code"));
+                if (!urls.add(url) || session.photos.stream().anyMatch(ph -> ph.url().equals(url))) {
+                    continue;
+                }
+                if (session.photos.size() >= MAX_PHOTOS_PER_ANSWER) {
+                    missing.add(p.get("name") + " (límite de " + MAX_PHOTOS_PER_ANSWER + " fotos por mensaje)");
+                    break;
+                }
+                session.photos.add(new Photo(code, url, p.get("name") + " (" + code + ") · " + money((BigDecimal) p.get("sale_price"))));
+                queued.add(p.get("name") + " (" + code + ")");
             }
-            String caption = p.get("name") + " (" + productCode + ") · " + money((BigDecimal) p.get("sale_price"));
-            session.photos.add(new Photo(productCode, String.valueOf(p.get("image_url")), caption));
-            queued.add(productCode);
+            if (session.photos.size() == before && urls.isEmpty()) {
+                missing.add(products.get(0).get("name") + " (no tiene foto cargada)");
+            }
         }
         StringBuilder sb = new StringBuilder();
         if (!queued.isEmpty()) {
             sb.append("Se enviarán después de tu mensaje las fotos de: ").append(String.join(", ", queued)).append(".");
         }
         if (!missing.isEmpty()) {
-            sb.append(sb.length() > 0 ? " " : "").append("Sin foto disponible: ").append(String.join(", ", missing))
+            sb.append(sb.length() > 0 ? " " : "").append("Sin foto: ").append(String.join(", ", missing))
                     .append(". No prometas esas fotos; ofrece que un asesor las consiga.");
         }
-        return sb.length() == 0 ? "No se indicó ningún código." : sb.toString();
+        for (String a : ambiguous) {
+            sb.append(sb.length() > 0 ? "\n" : "").append(a);
+        }
+        return sb.length() == 0 ? "No se indicó ningún producto." : sb.toString();
     }
 
     // ------------------------------------------------------------------ pago, envío y tiempos
@@ -552,6 +578,10 @@ public class WaBotTools {
 
     // ------------------------------------------------------------------ utilidades
 
+    /**
+     * Productos por código, nombre exacto o, si no, por las palabras del nombre como las escribe el cliente
+     * («billetera giorgio», «el bob negro»): se quedan los que más palabras comparten con el nombre.
+     */
     private List<Map<String, Object>> findProducts(String codeOrName) {
         String q = codeOrName.trim();
         String select = "SELECT p.id, p.code, p.name, p.sale_price, p.discounted_price, p.image_url, p.audience_category, "
@@ -566,8 +596,71 @@ public class WaBotTools {
         if (!byName.isEmpty()) {
             return byName;
         }
-        return jdbc.queryForList(select + " AND " + String.format(NORM, "p.name") + " LIKE ? ORDER BY p.code LIMIT 25",
-                "%" + WaChatbotService.plain(q) + "%");
+        Set<String> words = nameWords(q);
+        if (words.isEmpty()) {
+            return List.of();
+        }
+        StringBuilder score = new StringBuilder("0");
+        List<Object> args = new ArrayList<>();
+        for (String w : words) {
+            score.append(" + CASE WHEN ").append(String.format(NORM, "p.name")).append(" LIKE ? THEN 2 ")
+                    .append("WHEN ").append(String.format(NORM, "COALESCE(c.name, '')")).append(" LIKE ? THEN 1 ELSE 0 END");
+            args.add("%" + w + "%");
+            args.add("%" + w + "%");
+        }
+        List<Map<String, Object>> scored = jdbc.queryForList("SELECT * FROM (SELECT x.*, MAX(x.score) OVER () AS best FROM ("
+                + select.replace("SELECT p.id,", "SELECT (" + score + ") AS score, p.id,") + ") x) y "
+                + "WHERE y.score > 1 AND y.score = y.best ORDER BY y.name, y.code LIMIT 60", args.toArray());
+        return scored;
+    }
+
+    /** Si las coincidencias son de varios productos distintos (p. ej. billetera y cincho Giorgio), pide aclarar. */
+    private String ambiguity(String asked, List<Map<String, Object>> products) {
+        Map<String, List<Map<String, Object>>> byName = new LinkedHashMap<>();
+        for (Map<String, Object> p : products) {
+            byName.computeIfAbsent(String.valueOf(p.get("name")), k -> new ArrayList<>()).add(p);
+        }
+        if (byName.size() <= 1) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder("«").append(asked).append("» coincide con ").append(byName.size())
+                .append(" productos; pregunta al cliente cuál quiere:");
+        int shown = 0;
+        for (Map.Entry<String, List<Map<String, Object>>> e : byName.entrySet()) {
+            if (shown++ >= 12) {
+                sb.append("\n- y ").append(byName.size() - 12).append(" más");
+                break;
+            }
+            Map<String, Object> first = e.getValue().get(0);
+            sb.append("\n- ").append(e.getKey()).append(" (").append(first.get("category")).append(", ")
+                    .append(money((BigDecimal) first.get("sale_price"))).append(")");
+        }
+        return sb.toString();
+    }
+
+    private static final Set<String> NAME_STOP = Set.of("foto", "fotos", "imagen", "imagenes", "muestrame", "muestra",
+            "mandame", "manda", "enviame", "envia", "pasame", "quiero", "quisiera", "tienen", "tiene", "tienes", "hay", "del",
+            "las", "los", "una", "uno", "unos", "unas", "que", "con", "por", "sin", "mas", "muy", "ese", "esa", "eso", "este",
+            "esta", "esos", "esas", "estos", "estas", "precio", "cuanto", "cuesta", "vale", "modelo", "producto", "productos",
+            "ver", "verlo", "verla", "porfa", "favor", "hola", "gracias", "para", "como", "donde", "algun", "alguna",
+            "disponible", "color", "talla", "tallas", "colores", "bonito", "bonita", "otro", "otra");
+
+    /** Palabras para buscar por nombre: desde 3 letras (hay nombres como «Bob»), sin muletillas, en singular. */
+    static Set<String> nameWords(String text) {
+        Set<String> out = new LinkedHashSet<>();
+        if (text == null) {
+            return out;
+        }
+        for (String raw : WaChatbotService.plain(text).split("[^a-z0-9]+")) {
+            if (raw.length() < 3 || NAME_STOP.contains(raw)) {
+                continue;
+            }
+            out.add(raw.length() > 4 && raw.endsWith("s") ? raw.substring(0, raw.length() - 1) : raw);
+            if (out.size() >= 6) {
+                break;
+            }
+        }
+        return out;
     }
 
     private long warehouseUnits(long productId) {
@@ -693,6 +786,29 @@ public class WaBotTools {
         }
         String s = n.asText("").trim();
         return s.isEmpty() ? null : s;
+    }
+
+    private static String firstText(JsonNode args, String... fields) {
+        for (String f : fields) {
+            JsonNode n = args == null ? null : args.get(f);
+            if (n != null && n.isArray() && !n.isEmpty()) {
+                n = n.get(0);
+            }
+            if (n != null && !n.isNull() && !n.asText("").isBlank()) {
+                return n.asText().trim();
+            }
+        }
+        return null;
+    }
+
+    private static JsonNode firstNode(JsonNode args, String... fields) {
+        for (String f : fields) {
+            JsonNode n = args == null ? null : args.get(f);
+            if (n != null && !n.isNull()) {
+                return n;
+            }
+        }
+        return null;
     }
 
     private static BigDecimal number(JsonNode args, String field) {
