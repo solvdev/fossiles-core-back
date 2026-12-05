@@ -81,7 +81,7 @@ public class WaBotTools {
         return List.of(
                 new AiChatClient.ToolDef("buscar_productos",
                         "Busca en el catálogo de Fossiles (productos activos con precio). Agrupa por nombre: cada línea trae "
-                                + "categoría, códigos, rango de precio, unidades en bodega, en cuántos kioscos hay y si tiene foto. "
+                                + "categoría, códigos, rango de precio, si hay en bodega, en cuántos kioscos hay y si tiene foto. "
                                 + "Sin texto ni categoría devuelve el resumen por categoría. Úsala para catálogos, precios y "
                                 + "«qué tienen de…».",
                         schema(Map.of(
@@ -110,7 +110,8 @@ public class WaBotTools {
                         schema(Map.of(), List.of())),
                 new AiChatClient.ToolDef("buscar_kioscos",
                         "Kioscos de Fossiles con su dirección. Filtra por lugar (departamento, municipio, centro comercial o "
-                                + "zona) y, si das un producto, solo los que lo tienen.",
+                                + "zona) y, si das un producto, solo los que lo tienen con sus unidades por color y talla "
+                                + "(úsala para «¿cuántos hay en tal kiosco?»).",
                         schema(Map.of(
                                 "lugar", prop("string", "Departamento, municipio, centro comercial o zona."),
                                 "producto", prop("string", "Nombre o código del producto para ver en qué kioscos hay.")), List.of())),
@@ -232,7 +233,7 @@ public class WaBotTools {
             }
             long warehouse = ((Number) r.get("warehouse")).longValue();
             long kiosks = ((Number) r.get("kiosks")).longValue();
-            sb.append("; ").append(warehouse > 0 ? warehouse + " u. en bodega" : "sin existencia en bodega (se fabrica)");
+            sb.append("; ").append(warehouse > 0 ? "disponible en bodega" : "sin existencia en bodega (se fabrica)");
             if (kiosks > 0) {
                 sb.append(", en ").append(kiosks).append(kiosks == 1 ? " kiosco" : " kioscos");
             }
@@ -276,7 +277,8 @@ public class WaBotTools {
                     .append(" códigos; pide ver_producto con el código que interese:");
             for (Map<String, Object> p : products.subList(0, Math.min(25, products.size()))) {
                 sb.append("\n- ").append(p.get("code")).append(": ").append(money((BigDecimal) p.get("sale_price")))
-                        .append(", ").append(warehouseUnits(((Number) p.get("id")).longValue())).append(" u. en bodega")
+                        .append(", ").append(warehouseUnits(((Number) p.get("id")).longValue()) > 0
+                                ? "disponible en bodega" : "se fabrica")
                         .append(isUrl(p.get("image_url")) ? ", con foto" : ", sin foto");
             }
             return sb.toString();
@@ -307,12 +309,13 @@ public class WaBotTools {
         if (warehouse.isEmpty()) {
             sb.append("\nBodega (ventas en línea): sin existencia; se fabrica bajo pedido (ver tiempos en formas_pago_y_envio).");
         } else {
-            sb.append("\nBodega (ventas en línea), por color:");
+            // Cantidades de bodega no se comparten con el cliente: solo qué colores y tallas hay.
+            sb.append("\nBodega (ventas en línea), disponible en:");
             for (Map<String, Object> w : warehouse) {
-                sb.append("\n- ").append(w.get("color")).append(": ").append(((Number) w.get("qty")).longValue()).append(" u.");
-                String sizes = sizes((String) w.get("sizes"));
+                sb.append("\n- ").append(w.get("color"));
+                String sizes = sizes((String) w.get("sizes"), false);
                 if (!sizes.isEmpty()) {
-                    sb.append(" (tallas: ").append(sizes).append(")");
+                    sb.append(" (tallas ").append(sizes).append(")");
                 }
             }
         }
@@ -324,7 +327,7 @@ public class WaBotTools {
             Map<String, List<String>> byKiosk = new TreeMap<>();
             for (Map<String, Object> k : kiosks) {
                 byKiosk.computeIfAbsent(kioskName(k.get("kiosk")), x -> new ArrayList<>())
-                        .add(k.get("color") + " " + ((Number) k.get("qty")).longValue());
+                        .add(k.get("color") + " " + Math.round(((Number) k.get("qty")).doubleValue()) + " u.");
             }
             sb.append("\nKioscos que lo tienen (").append(byKiosk.size()).append("):");
             int shown = 0;
@@ -477,28 +480,52 @@ public class WaBotTools {
             }
             where.append(" AND (").append(String.join(" OR ", ors)).append(")");
         }
-        String stockJoin = "";
+        Long[] productIds = null;
+        String productName = null;
         if (code != null) {
             List<Map<String, Object>> products = findProducts(code);
             if (products.isEmpty()) {
                 return "No encontré el producto «" + code + "».";
             }
-            stockJoin = " AND EXISTS (SELECT 1 FROM kiosco_stock ks WHERE ks.location_id = l.id AND ks.current_stock > 0 "
-                    + "AND ks.product_id = ANY(?))";
-            where.append(stockJoin);
-            args.add(products.stream().map(p -> ((Number) p.get("id")).longValue()).toArray(Long[]::new));
+            String many = ambiguity(code, products);
+            if (many != null) {
+                return many;
+            }
+            productName = String.valueOf(products.get(0).get("name"));
+            productIds = products.stream().map(p -> ((Number) p.get("id")).longValue()).toArray(Long[]::new);
+            where.append(" AND EXISTS (SELECT 1 FROM kiosco_stock ks WHERE ks.location_id = l.id AND ks.current_stock > 0 "
+                    + "AND ks.product_id = ANY(?))");
+            args.add(productIds);
         }
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT l.name, l.departamento, l.municipio, l.fel_address_line "
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT l.id, l.name, l.departamento, l.municipio, l.fel_address_line "
                 + "FROM locations l WHERE " + where + " ORDER BY l.departamento, l.name", args.toArray());
         if (rows.isEmpty()) {
             return code != null ? "Ningún kiosco tiene ese producto" + (place != null ? " en " + place : "") + "."
                     : "No hay kioscos que coincidan con «" + place + "».";
         }
-        StringBuilder sb = new StringBuilder(rows.size() + (rows.size() == 1 ? " kiosco:" : " kioscos:"));
+        // Con producto: unidades en cada kiosco por color y talla (las de kiosco sí se le dicen al cliente).
+        Map<Long, List<String>> stockByKiosk = new LinkedHashMap<>();
+        if (productIds != null) {
+            for (Map<String, Object> k : jdbc.queryForList("SELECT ks.location_id, COALESCE(co.name, 'sin color') AS color, "
+                    + "SUM(ks.current_stock) AS qty, STRING_AGG(ks.sizes_data, '|') AS sizes FROM kiosco_stock ks "
+                    + "LEFT JOIN colors co ON co.id = ks.color_id WHERE ks.product_id = ANY(?) AND ks.current_stock > 0 "
+                    + "GROUP BY ks.location_id, COALESCE(co.name, 'sin color') ORDER BY 2", (Object) productIds)) {
+                String sizes = sizes((String) k.get("sizes"), true);
+                stockByKiosk.computeIfAbsent(((Number) k.get("location_id")).longValue(), x -> new ArrayList<>())
+                        .add(k.get("color") + " " + Math.round(((Number) k.get("qty")).doubleValue()) + " u."
+                                + (sizes.isEmpty() ? "" : " (tallas " + sizes + ")"));
+            }
+        }
+        StringBuilder sb = new StringBuilder(productName != null ? productName + " en " : "")
+                .append(rows.size()).append(rows.size() == 1 ? " kiosco:" : " kioscos:");
         boolean withAddress = rows.size() <= 12;
         for (Map<String, Object> r : rows) {
             sb.append("\n- ").append(kioskName(r.get("name"))).append(" (").append(r.get("municipio")).append(", ")
                     .append(r.get("departamento")).append(")");
+            List<String> stock = stockByKiosk.get(((Number) r.get("id")).longValue());
+            if (stock != null) {
+                sb.append(" — ").append(String.join("; ", stock));
+            }
             if (withAddress && r.get("fel_address_line") != null) {
                 sb.append(": ").append(String.valueOf(r.get("fel_address_line")).replaceAll("\\s+", " ").trim());
             }
@@ -685,8 +712,11 @@ public class WaBotTools {
         }
     }
 
-    /** sizes_data trae {"talla": cantidad} por registro; junta y deja las tallas con existencia. */
-    private String sizes(String joined) {
+    /**
+     * sizes_data trae {"talla": cantidad} por registro; junta y deja las tallas con existencia.
+     * withCounts=false da solo las tallas (bodega: las cantidades no se comparten con el cliente).
+     */
+    private String sizes(String joined, boolean withCounts) {
         if (joined == null || joined.isBlank()) {
             return "";
         }
@@ -708,7 +738,7 @@ public class WaBotTools {
         List<String> out = new ArrayList<>();
         total.forEach((size, qty) -> {
             if (qty > 0) {
-                out.add(size + " (" + Math.round(qty) + ")");
+                out.add(withCounts ? size + " (" + Math.round(qty) + ")" : size);
             }
         });
         return String.join(", ", out);
