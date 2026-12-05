@@ -48,7 +48,8 @@ public class WaBotTools {
     private static final List<String> KNOWN_BRANDS = List.of("TOMMY HILFIGER", "HILFIGER", "TOMMY", "LACOSTE", "LEVIS",
             "NAUTICA", "TIMBERLAND", "ABERCROMBIE", "CALVIN KLEIN", "RALPH LAUREN", "GUESS");
     /**
-     * Lo que el bot puede ofrecer: activo, con precio, sin marca de terceros en el nombre y que no sea solo de
+     * Lo que el bot puede ofrecer: activo, con precio, sin marca de terceros en el nombre, sin los cinchos Z (no van en
+     * venta en línea) y que no sea solo de
      * Entrecueros. Un producto habilitado en Entrecueros se ofrece únicamente si también vive fuera de ahí (stock en
      * bodega PT o en un kiosco real, o ventas en línea o en kioscos del último año): es un producto Fossiles cuyas
      * variantes de marca o sintéticas son de Entrecueros. Esas variantes nunca se ven porque el bot no lee el stock
@@ -57,6 +58,7 @@ public class WaBotTools {
     private static final String ACTIVE = "COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('INACTIVE','INACTIVO','INACTIVA',"
             + "'DISCONTINUED','DESCONTINUADO') AND COALESCE(p.sale_price, 0) > 0 AND p.name !~* '\\y("
             + String.join("|", KNOWN_BRANDS.stream().map(b -> b.replace(" ", "\\s+")).toList()) + ")\\y' "
+            + "AND p.code NOT ILIKE 'Z-%' "
             + "AND (NOT COALESCE(p.entrecueros_enabled, false) "
             + "OR EXISTS (SELECT 1 FROM product_inventory_location xa JOIN locations la ON la.id = xa.location_id "
             + "WHERE xa.product_id = p.id AND la.code = 'BODEGA_PT' AND xa.quantity > 0) "
@@ -464,7 +466,7 @@ public class WaBotTools {
                     missing.add(p.get("name") + " (límite de " + MAX_PHOTOS_PER_ANSWER + " fotos por mensaje)");
                     break;
                 }
-                session.photos.add(new Photo(code, url, p.get("name") + " (" + code + ") · " + money((BigDecimal) p.get("sale_price"))));
+                session.photos.add(new Photo(code, url, titleCase(p.get("name")) + " · " + money((BigDecimal) p.get("sale_price"))));
                 queued.add(p.get("name") + " (" + code + ")");
             }
             if (session.photos.size() == before && urls.isEmpty()) {
@@ -1236,6 +1238,15 @@ public class WaBotTools {
         double d = ((Number) value).doubleValue();
         long r = Math.round(Math.ceil(d));
         return r <= 1 ? "1 día" : r + " días";
+    }
+
+    /** «CINCHO DE NIÑO REVERSIBLE» → «Cincho de niño reversible» para lo que ve el cliente. */
+    static String titleCase(Object name) {
+        if (name == null) {
+            return "";
+        }
+        String lower = name.toString().trim().toLowerCase(Locale.ROOT);
+        return lower.isEmpty() ? lower : Character.toUpperCase(lower.charAt(0)) + lower.substring(1);
     }
 
     private static String pct(long part, long total) {
