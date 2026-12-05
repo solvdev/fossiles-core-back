@@ -4,6 +4,7 @@ import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaAdminService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaCampaignService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaAccessGuard;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaInfoTopicService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -29,6 +30,7 @@ public class WhatsAppAdminController {
     private final WaAdminService admin;
     private final WaCampaignService campaigns;
     private final WaAccessGuard guard;
+    private final WaInfoTopicService infoTopics;
 
     @GetMapping("/overview")
     public ResponseEntity<Map<String, Object>> overview() throws BusinessException {
@@ -49,6 +51,23 @@ public class WhatsAppAdminController {
     @DeleteMapping("/settings/secret/{key}")
     public ResponseEntity<Map<String, Object>> clearSecret(@PathVariable String key) throws BusinessException {
         return ResponseEntity.ok(admin.clearSecret(key));
+    }
+
+    // --- temas de información de la tienda (texto y fotos que usa el bot)
+    @GetMapping("/info-topics")
+    public ResponseEntity<List<Map<String, Object>>> infoTopics() throws BusinessException {
+        return ResponseEntity.ok(infoTopics.list());
+    }
+
+    @PutMapping("/info-topics")
+    public ResponseEntity<Map<String, Object>> saveInfoTopic(@RequestBody Map<String, Object> body) throws BusinessException {
+        return ResponseEntity.ok(infoTopics.save(body));
+    }
+
+    @DeleteMapping("/info-topics/{id}")
+    public ResponseEntity<Void> deleteInfoTopic(@PathVariable long id) throws BusinessException {
+        infoTopics.delete(id);
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/test-send")

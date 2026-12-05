@@ -142,4 +142,19 @@ WHERE upper(r.name) LIKE '%ADMIN%'
   AND p.code IN ('MARKETING.WHATSAPP.VER', 'MARKETING.WHATSAPP.EDITAR')
   AND NOT EXISTS (SELECT 1 FROM role_permission rp WHERE rp.role_id = r.id AND rp.permission_id = p.id);
 
+-- Temas de información de la tienda (guía de tallas, términos, cuentas para depósito…): texto y fotos que el bot
+-- manda según lo que pregunten; los marcados send_on_order se mandan solos al registrar un pedido.
+CREATE TABLE IF NOT EXISTS wa_info_topic (
+    id            BIGSERIAL PRIMARY KEY,
+    title         VARCHAR(120) NOT NULL,
+    when_to_use   VARCHAR(500),
+    body          TEXT,
+    image_urls    TEXT,                                       -- una URL pública por línea
+    send_on_order BOOLEAN NOT NULL DEFAULT FALSE,
+    active        BOOLEAN NOT NULL DEFAULT TRUE,
+    sort_order    INTEGER NOT NULL DEFAULT 0,
+    updated_at    TIMESTAMP NOT NULL DEFAULT NOW(),
+    updated_by    BIGINT
+);
+
 COMMIT;

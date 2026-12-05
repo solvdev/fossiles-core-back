@@ -90,6 +90,7 @@ public class WaBotTools {
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final WaSettingsService settings;
+    private final WaInfoTopicService infoTopics;
 
     private volatile List<String> brands;
     private volatile String brandRegex;
@@ -219,6 +220,11 @@ public class WaBotTools {
                                 Map.entry("empaque_regalo", prop("string", "Sí o No.")),
                                 Map.entry("notas", prop("string", "Cualquier otro detalle."))),
                                 List.of("nombre", "productos", "direccion", "forma_pago"))),
+                new AiChatClient.ToolDef("info_tienda",
+                        "Texto y fotos de un tema de la tienda (los temas están en TEMAS DE LA TIENDA: guía de tallas, "
+                                + "términos y condiciones, cuentas para depósito…). Las fotos del tema se mandan solas después "
+                                + "de tu respuesta: no las describas ni repitas su contenido, solo di que ahí van.",
+                        schema(Map.of("tema", prop("string", "Título del tema, p. ej. «Guía de tallas».")), List.of("tema"))),
                 new AiChatClient.ToolDef("pasar_a_asesor",
                         "Pasa la conversación a un asesor humano y pausa el bot para este cliente. Úsala si pide una persona, "
                                 + "tiene un reclamo, quiere cerrar una compra con datos de pago, o no puedes resolver con el sistema.",
@@ -243,6 +249,7 @@ public class WaBotTools {
                 case "recomendar" -> recommend(firstText(args, "producto", "codigo", "nombre"));
                 case "mas_vendidos" -> bestSellers(text(args, "categoria"), text(args, "para"));
                 case "registrar_pedido" -> registerOrder(session, args);
+                case "info_tienda" -> storeTopic(session, firstText(args, "tema", "titulo", "nombre"));
                 case "pasar_a_asesor" -> {
                     session.handoff = true;
                     session.handoffReason = text(args, "motivo");
@@ -1062,8 +1069,79 @@ public class WaBotTools {
         session.order = summary.toString();
         session.handoff = true;
         session.handoffReason = "Pedido listo para confirmar";
-        return "Pedido registrado. Un asesor lo revisa, confirma el total con envío y le da los datos de pago por este chat. "
-                + "Díselo al cliente con un resumen corto de lo que pidió y agradécele.";
+        StringBuilder out = new StringBuilder("Pedido registrado. Un asesor lo revisa, confirma el total con envío y le da los "
+                + "datos de pago por este chat. Díselo al cliente con un resumen corto de lo que pidió y agradécele.");
+        for (Map<String, Object> topic : infoTopics.activeTopics()) {
+            if (Boolean.TRUE.equals(topic.get("send_on_order"))) {
+                int queued = queueTopicImages(session, topic);
+                out.append("\nSe le manda también «").append(topic.get("title")).append("»");
+                if (queued > 0) {
+                    out.append(" (").append(queued).append(queued == 1 ? " foto" : " fotos").append(", van solas)");
+                }
+                if (topic.get("body") != null) {
+                    out.append(": ").append(topic.get("body"));
+                }
+            }
+        }
+        return out.toString();
+    }
+
+    /** info_tienda: el texto del tema para la IA y sus fotos en cola. */
+    String storeTopic(Session session, String query) {
+        List<Map<String, Object>> topics = infoTopics.activeTopics();
+        if (topics.isEmpty()) {
+            return "No hay temas de la tienda cargados.";
+        }
+        Map<String, Object> best = null;
+        int bestScore = 0;
+        String q = WaChatbotService.plain(query == null ? "" : query);
+        for (Map<String, Object> t : topics) {
+            String title = WaChatbotService.plain(String.valueOf(t.get("title")));
+            String hay = title + " " + WaChatbotService.plain(String.valueOf(t.get("when_to_use")));
+            int score = title.equals(q) ? 100 : 0;
+            for (String w : nameWords(q)) {
+                if (hay.contains(w)) {
+                    score++;
+                }
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                best = t;
+            }
+        }
+        if (best == null) {
+            StringBuilder sb = new StringBuilder("No encontré ese tema. Los temas son:");
+            topics.forEach(t -> sb.append("\n- ").append(t.get("title")));
+            return sb.toString();
+        }
+        StringBuilder sb = new StringBuilder("Tema: ").append(best.get("title"));
+        if (best.get("body") != null) {
+            sb.append("\n").append(best.get("body"));
+        }
+        int queued = queueTopicImages(session, best);
+        if (queued > 0) {
+            sb.append("\n(Se le mandan ").append(queued).append(queued == 1 ? " foto" : " fotos")
+                    .append(" de este tema después de tu respuesta; no las describas.)");
+        }
+        return sb.toString();
+    }
+
+    private int queueTopicImages(Session session, Map<String, Object> topic) {
+        int queued = 0;
+        List<String> images = WaInfoTopicService.images(topic.get("images"));
+        for (int i = 0; i < images.size(); i++) {
+            if (session.photos.size() >= MAX_PHOTOS_PER_ANSWER) {
+                break;
+            }
+            String url = images.get(i);
+            if (session.photos.stream().anyMatch(p -> p.url().equals(url))) {
+                continue;
+            }
+            String caption = String.valueOf(topic.get("title")) + (images.size() > 1 ? " (" + (i + 1) + "/" + images.size() + ")" : "");
+            session.photos.add(new Photo("INFO-" + topic.get("id"), url, caption));
+            queued++;
+        }
+        return queued;
     }
 
     private static BigDecimal effectivePrice(Map<String, Object> p) {
