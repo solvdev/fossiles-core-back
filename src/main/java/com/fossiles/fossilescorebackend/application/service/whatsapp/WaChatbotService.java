@@ -71,7 +71,10 @@ public class WaChatbotService {
         }
         Map<String, Object> contact = store.contact(contactId);
         boolean paused = contact != null && Boolean.TRUE.equals(contact.get("bot_paused"));
-        String botState = settings.getBool(WaSettingsService.AI_ENABLED) && !paused ? "PENDIENTE" : null;
+        // En modo TEST/OFF el bot solo atiende a quien sí puede recibir respuesta: con el número real conectado, los
+        // clientes de verdad no gastan IA ni reciben nada; sus mensajes quedan para el asesor.
+        boolean canReply = dispatch.blockReason(phone) == null;
+        String botState = settings.getBool(WaSettingsService.AI_ENABLED) && !paused && canReply ? "PENDIENTE" : null;
         store.insertInbound(contactId, phone, channel, text, metaId, botState);
     }
 
