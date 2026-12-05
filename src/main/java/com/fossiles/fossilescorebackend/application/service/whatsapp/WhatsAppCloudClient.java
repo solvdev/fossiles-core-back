@@ -118,6 +118,10 @@ public class WhatsAppCloudClient {
     }
 
     private String metaError(String body, int status) {
+        if (status == 401 && (body == null || !body.contains("\"message\""))) {
+            // Meta a veces responde 401 sin cuerpo: casi siempre es el token temporal (24 h) que venció.
+            return "Meta 401: el token de acceso venció o no es válido. Pega un token permanente de usuario del sistema.";
+        }
         try {
             JsonNode err = objectMapper.readTree(body).path("error");
             String msg = err.path("message").asText("");
