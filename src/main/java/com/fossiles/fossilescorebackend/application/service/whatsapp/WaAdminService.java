@@ -214,6 +214,8 @@ public class WaAdminService {
         out.put("purchases", kioskPurchases(String.valueOf(contact.get("phone"))));
         Object last = contact.get("last_inbound_at");
         out.put("windowOpen", last instanceof Timestamp t && t.toLocalDateTime().isAfter(LocalDateTime.now().minusHours(24)));
+        // En modo TEST/OFF ni el bot ni el asesor pueden escribirle a este número: la pantalla lo avisa.
+        out.put("sendBlocked", dispatch.blockReason(String.valueOf(contact.get("phone"))));
         return out;
     }
 
