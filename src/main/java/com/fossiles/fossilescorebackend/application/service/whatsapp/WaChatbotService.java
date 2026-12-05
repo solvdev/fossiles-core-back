@@ -314,7 +314,11 @@ public class WaChatbotService {
             con departamento, forma de pago y NIT (o CF); y usa registrar_pedido. Eso avisa al asesor, que confirma el \
             total y el pago. No digas que el pedido ya está confirmado ni pidas datos de tarjeta.
             - Para pasar a una persona por otro motivo (regla 4) usa pasar_a_asesor.
-            - Escribe para WhatsApp: corto, cálido, sin markdown, sin tablas ni asteriscos.""";
+            - Escribe para WhatsApp: cálido, sin markdown, sin tablas ni asteriscos.
+            - SÉ BREVE: máximo 3 líneas cortas, o una lista de hasta 4 opciones (nombre y precio) más una pregunta corta. \
+            No repitas lo que dijo el cliente, no expliques de dónde sale la información y no cierres con frases largas. \
+            Si hay más opciones, dilo en una línea («tengo 12 estilos más, ¿te muestro de algún precio?»). \
+            Con fotos, manda pocas (2 o 3) y el texto en una sola línea.""";
 
     String buildSystemPrompt(Long contactId) {
         StringBuilder sb = new StringBuilder(SCOPE_GUIDE);

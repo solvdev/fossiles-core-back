@@ -31,11 +31,8 @@ import java.util.TreeMap;
 @RequiredArgsConstructor
 public class WaBotTools {
 
-    static final int MAX_PHOTOS_PER_ANSWER = 6;
+    static final int MAX_PHOTOS_PER_ANSWER = 3;
     private static final int MAX_GROUPS = 60;
-    /** Lo que el bot puede ofrecer: activo y con precio. */
-    private static final String ACTIVE = "COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('INACTIVE','INACTIVO','INACTIVA',"
-            + "'DISCONTINUED','DESCONTINUADO') AND COALESCE(p.sale_price, 0) > 0";
     private static final String NORM = "LOWER(TRANSLATE(%s, 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))";
     /** Días (con decimales) entre la compra y el despacho; sirve igual si las columnas son date o timestamp. */
     private static final String DAYS_TO_DISPATCH = "EXTRACT(EPOCH FROM (CAST(dispatched_at AS timestamp) "
@@ -44,11 +41,16 @@ public class WaBotTools {
     private static final String REAL_KIOSK = "l.categoria = 'KIOSKO' AND l.code NOT IN ('TST', 'ETRC')";
 
     /**
-     * Marcas de terceros: solo Entrecueros vende con marca y es el mismo producto (mismo código), así que en venta en
-     * línea el bot lo ofrece pero sin la marca. Se suman las que haya en la dimensión de stock (hardware_condition).
+     * Marcas de terceros. Los productos de marca (la marca va en el nombre y en la foto, p. ej. «CINCHO CASUAL NAUTICA»)
+     * no se ofrecen en venta en línea. Los de Fossiles que Entrecueros vende con marca (mismo código, la marca va en la
+     * dimensión de stock hardware_condition) sí se ofrecen, pero sin la marca.
      */
     private static final List<String> KNOWN_BRANDS = List.of("TOMMY HILFIGER", "HILFIGER", "TOMMY", "LACOSTE", "LEVIS",
             "NAUTICA", "TIMBERLAND", "ABERCROMBIE", "CALVIN KLEIN", "RALPH LAUREN", "GUESS");
+    /** Lo que el bot puede ofrecer: activo, con precio y sin marca de terceros en el nombre. */
+    private static final String ACTIVE = "COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('INACTIVE','INACTIVO','INACTIVA',"
+            + "'DISCONTINUED','DESCONTINUADO') AND COALESCE(p.sale_price, 0) > 0 AND p.name !~* '\\y("
+            + String.join("|", KNOWN_BRANDS.stream().map(b -> b.replace(" ", "\\s+")).toList()) + ")\\y'";
     private static final Set<String> NOT_BRANDS = Set.of("NUEVO", "VIEJO", "NINO", "NIÑO", "DAMA", "SINTETICO");
     private static final long BRANDS_TTL_MS = 10 * 60 * 1000L;
 
