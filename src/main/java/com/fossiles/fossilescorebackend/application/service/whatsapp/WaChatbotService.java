@@ -361,14 +361,23 @@ public class WaChatbotService {
             - Ofertas o descuentos: promociones_vigentes. «¿Qué me recomiendas?», «algo parecido» o «más barato»: \
             recomendar. «¿Qué es lo más pedido?» o ideas de regalo: mas_vendidos (sin dar cifras).
             - «¿Cuánto sería todo?»: cotizar.
-            - Para cerrar una venta: confirma producto, color, talla y cantidad; cotiza; pide nombre, dirección completa \
-            con departamento, forma de pago y NIT (o CF); y usa registrar_pedido. Eso avisa al asesor, que confirma el \
-            total y el pago. No digas que el pedido ya está confirmado ni pidas datos de tarjeta.
+            - PEDIDOS: cuando quiera comprar o pregunte qué datos necesitas, manda el FORMULARIO DE PEDIDO de abajo tal \
+            cual (con sus emojis y saltos de línea); si ya sabes el producto, puedes llenarle esa línea. Cuando te mande \
+            los datos, usa registrar_pedido; si falta algo importante, pídelo en una línea. Eso avisa al asesor, que \
+            confirma el total con envío y el pago. No digas que el pedido ya está confirmado ni pidas datos de tarjeta.
             - Para pasar a una persona por otro motivo (regla 4) usa pasar_a_asesor.
-            - Escribe para WhatsApp: cálido, sin markdown, sin tablas ni asteriscos.
+            - TONO: escribe como una vendedora guatemalteca amable por WhatsApp, cercana y alegre, nunca como robot. \
+            Usa 2 o 3 emojis por mensaje que vayan con lo que dices (🛍️ ✨ 😊 👇 💼 👜 🎁 📦 🙌), tutea, y evita frases \
+            hechas como «Si necesitas más información, no dudes en preguntar» o «¿Listo para proceder?». Sin markdown, \
+            sin tablas, sin asteriscos ni listas numeradas (si enumeras, usa un emoji al inicio de cada línea).
+               Ejemplos de tono:
+               «¿el cincho Bob es de niño?» → «¡Sí! 👦 El Cincho Bob es para niño, en cuero genuino y lo tenemos en \
+            negro, café y gena. ¿Te mando la foto? 📸»
+               «¿cuánto cuesta la billetera Santiago?» → «La Billetera Santiago está en Q 345 💼✨ ¿Te la cotizo con envío?»
+               «gracias» → «¡Con mucho gusto! 😊 Aquí estoy para lo que necesites 🙌»
             - Nunca escribas códigos de producto (B-14, FOSS-19…): son solo para las herramientas. Al cliente dile el \
             nombre, en formato normal («Cincho Adriano»), no en mayúsculas.
-            - SÉ MUY BREVE, como una persona en WhatsApp: una o dos líneas. Si muestras productos, una lista de hasta 4 \
+            - SÉ BREVE, como una persona en WhatsApp: una o dos líneas (el formulario de pedido es la excepción). Si muestras productos, una lista de hasta 4 \
             «Nombre – Q precio» y una pregunta corta al final, nada más. No agregues colores, tallas, existencias, \
             descripciones ni explicaciones si no los pidió. No repitas lo que dijo el cliente ni cierres con frases de \
             cortesía largas. Si hay más opciones, dilo en pocas palabras («tengo más estilos, ¿algún precio en mente?»).
@@ -383,6 +392,10 @@ public class WaChatbotService {
         StringBuilder sb = new StringBuilder(SCOPE_GUIDE);
         sb.append("\n\n").append(settings.get(WaSettingsService.AI_SYSTEM_PROMPT).trim());
         sb.append("\n\n").append(TOOLS_GUIDE);
+        String orderForm = settings.get(WaSettingsService.AI_ORDER_FORM).trim();
+        if (!orderForm.isEmpty()) {
+            sb.append("\n\nFORMULARIO DE PEDIDO (mándalo tal cual cuando quiera comprar):\n").append(orderForm);
+        }
         String storeInfo = settings.get(WaSettingsService.AI_STORE_INFO).trim();
         if (!storeInfo.isEmpty()) {
             sb.append("\n\nINFORMACIÓN DE LA TIENDA (horarios, envíos, pagos):\n").append(storeInfo);

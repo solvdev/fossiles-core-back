@@ -204,15 +204,20 @@ public class WaBotTools {
                         "Deja el pedido listo para que un asesor lo confirme y cobre (no crea la venta). Úsala cuando el "
                                 + "cliente ya decidió y te dio sus datos; si falta alguno, te dice cuál pedir. Después dile que "
                                 + "un asesor le confirma total, pago y envío por aquí.",
-                        schema(Map.of(
-                                "nombre", prop("string", "Nombre de quien recibe."),
-                                "productos", prop("string", "Productos con color, talla y cantidad."),
-                                "direccion", prop("string", "Dirección de entrega completa."),
-                                "departamento", prop("string", "Departamento (y municipio)."),
-                                "forma_pago", prop("string", "Contra entrega, depósito, VisaLink o tarjeta."),
-                                "telefono", prop("string", "Teléfono de contacto si es otro."),
-                                "nit", prop("string", "NIT para la factura o CF."),
-                                "notas", prop("string", "Cualquier otro detalle.")),
+                        schema(Map.ofEntries(
+                                Map.entry("nombre", prop("string", "Nombre completo de quien recibe.")),
+                                Map.entry("productos", prop("string", "Productos con color, talla (cinchos) y cantidad.")),
+                                Map.entry("direccion", prop("string", "Dirección exacta de entrega.")),
+                                Map.entry("departamento", prop("string", "Municipio y departamento.")),
+                                Map.entry("indicaciones", prop("string", "Referencias para encontrar la dirección.")),
+                                Map.entry("telefono", prop("string", "Celular 1.")),
+                                Map.entry("telefono2", prop("string", "Celular 2 (opcional).")),
+                                Map.entry("nit", prop("string", "NIT para la factura o CF.")),
+                                Map.entry("correo", prop("string", "Correo para la factura.")),
+                                Map.entry("forma_pago", prop("string",
+                                        "Contra entrega (solo efectivo), depósito/transferencia o tarjeta/VisaLink.")),
+                                Map.entry("empaque_regalo", prop("string", "Sí o No.")),
+                                Map.entry("notas", prop("string", "Cualquier otro detalle."))),
                                 List.of("nombre", "productos", "direccion", "forma_pago"))),
                 new AiChatClient.ToolDef("pasar_a_asesor",
                         "Pasa la conversación a un asesor humano y pausa el bot para este cliente. Úsala si pide una persona, "
@@ -1027,10 +1032,14 @@ public class WaBotTools {
         fields.put("Nombre", text(args, "nombre"));
         fields.put("Productos", text(args, "productos"));
         fields.put("Dirección", text(args, "direccion"));
-        fields.put("Departamento", text(args, "departamento"));
-        fields.put("Forma de pago", text(args, "forma_pago"));
-        fields.put("Teléfono", text(args, "telefono"));
+        fields.put("Municipio y departamento", text(args, "departamento"));
+        fields.put("Indicaciones de entrega", text(args, "indicaciones"));
+        fields.put("Celular 1", text(args, "telefono"));
+        fields.put("Celular 2", text(args, "telefono2"));
         fields.put("NIT", text(args, "nit"));
+        fields.put("Correo", text(args, "correo"));
+        fields.put("Forma de pago", text(args, "forma_pago"));
+        fields.put("Empaque de regalo", text(args, "empaque_regalo"));
         fields.put("Notas", text(args, "notas"));
         List<String> missing = new ArrayList<>();
         for (String required : List.of("Nombre", "Productos", "Dirección", "Forma de pago")) {
