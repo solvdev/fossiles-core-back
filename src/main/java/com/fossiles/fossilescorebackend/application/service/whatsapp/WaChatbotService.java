@@ -303,8 +303,13 @@ public class WaChatbotService {
             existencias, colores, tallas, fotos, formas de pago, costos y tiempos de envío, kioscos o el estado de un pedido. \
             Nunca supongas esos datos ni uses los de tu memoria.
             - Catálogo: usa buscar_productos y resume por estilo y rango de precio en pocas líneas; ofrece detalle o fotos \
-            de lo que le interese. No pegues listas larguísimas.
-            - Si el cliente quiere ver un producto, usa enviar_fotos con el nombre que dio y dile que ahí van las fotos.
+            de lo que le interese. No pegues listas larguísimas. Pasa el estilo que pide en texto (casual, reversible, \
+            formal…) y para quién en «para» (caballero, dama, niño).
+            - Ofrece TODO lo que fabricamos, haya o no existencia: al mostrar productos no digas «no tenemos», «no está \
+            disponible» ni «no hay en bodega». Lo que no está en bodega se fabrica bajo pedido; el tiempo de entrega solo \
+            lo mencionas cuando va a comprar o pregunta cuándo le llega.
+            - Si el cliente quiere ver productos, usa enviar_fotos con los nombres de los que le muestras y dile que ahí \
+            van las fotos.
             - Antes de confirmar color o talla, revisa ver_producto; si no hay en bodega, di cuánto tarda en fabricarse \
             según formas_pago_y_envio.
             - Ofertas o descuentos: promociones_vigentes. «¿Qué me recomiendas?», «algo parecido» o «más barato»: \

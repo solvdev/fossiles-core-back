@@ -255,10 +255,12 @@ public class WaBotTools {
         StringBuilder score = new StringBuilder("0");
         for (String w : words) {
             score.append(" + CASE WHEN ").append(String.format(NORM, pname())).append(" LIKE ? OR ")
-                    .append(String.format(NORM, "COALESCE(c.name, '')")).append(" LIKE ? OR LOWER(p.code) LIKE ? THEN 1 ELSE 0 END");
-            args.add("%" + w + "%");
-            args.add("%" + w + "%");
-            args.add("%" + w + "%");
+                    .append(String.format(NORM, "COALESCE(c.name, '')")).append(" LIKE ? OR LOWER(p.code) LIKE ? OR ")
+                    .append(String.format(NORM, "COALESCE(p.cincho_type, '')")).append(" LIKE ? OR ")
+                    .append(String.format(NORM, "COALESCE(p.audience_category, '')")).append(" LIKE ? THEN 1 ELSE 0 END");
+            for (int i = 0; i < 5; i++) {
+                args.add("%" + w + "%");
+            }
         }
         if (exactCode != null) {
             score.append(" + CASE WHEN UPPER(p.code) = ? THEN 5 ELSE 0 END");
@@ -286,8 +288,6 @@ public class WaBotTools {
                 + "MIN(m.sale_price) AS min_price, MAX(m.sale_price) AS max_price, "
                 + "MIN(CASE WHEN m.discounted_price > 0 AND m.discounted_price < m.sale_price THEN m.discounted_price END) AS min_discount, "
                 + "COUNT(*) FILTER (WHERE m.image_url LIKE 'http%') AS photos, MAX(m.audience_category) AS audience, "
-                + "COALESCE(SUM((SELECT SUM(x.quantity) FROM product_inventory_location x JOIN locations l ON l.id = x.location_id "
-                + "WHERE x.product_id = m.id AND l.code = 'BODEGA_PT')), 0) AS warehouse, "
                 + "(SELECT COUNT(DISTINCT ks.location_id) FROM kiosco_stock ks JOIN locations l ON l.id = ks.location_id "
                 + "WHERE ks.product_id = ANY(ARRAY_AGG(m.id)) AND ks.current_stock > 0 AND " + REAL_KIOSK + ") AS kiosks, "
                 + "MAX(m.score) AS score, COUNT(*) OVER () AS total_groups FROM m "
@@ -296,7 +296,7 @@ public class WaBotTools {
         if (rows.isEmpty()) {
             return "No hay productos activos que coincidan. Resumen del catálogo para ofrecer alternativas:\n" + categorySummary();
         }
-        StringBuilder sb = new StringBuilder("Productos (nombre; categoría; para; códigos; precio; existencias; foto):");
+        StringBuilder sb = new StringBuilder("Productos que fabricamos, todos se pueden pedir (nombre; categoría; para; códigos; precio; kioscos; foto):");
         for (Map<String, Object> r : rows) {
             long n = ((Number) r.get("n")).longValue();
             BigDecimal min = (BigDecimal) r.get("min_price");
@@ -313,11 +313,9 @@ public class WaBotTools {
             if (r.get("min_discount") instanceof BigDecimal d) {
                 sb.append(" (con descuento desde ").append(money(d)).append(")");
             }
-            long warehouse = ((Number) r.get("warehouse")).longValue();
             long kiosks = ((Number) r.get("kiosks")).longValue();
-            sb.append("; ").append(warehouse > 0 ? "disponible en bodega" : "sin existencia en bodega (se fabrica)");
             if (kiosks > 0) {
-                sb.append(", en ").append(kiosks).append(kiosks == 1 ? " kiosco" : " kioscos");
+                sb.append("; en ").append(kiosks).append(kiosks == 1 ? " kiosco" : " kioscos");
             }
             long photos = ((Number) r.get("photos")).longValue();
             sb.append("; ").append(photos == 0 ? "sin foto" : photos == n ? "con foto" : photos + " con foto");
@@ -1117,12 +1115,28 @@ public class WaBotTools {
             if (raw.length() < 3 || NAME_STOP.contains(raw)) {
                 continue;
             }
-            out.add(raw.length() > 4 && raw.endsWith("s") ? raw.substring(0, raw.length() - 1) : raw);
+            out.add(stem(raw));
             if (out.size() >= 6) {
                 break;
             }
         }
         return out;
+    }
+
+    /** Quita el plural: «casuales» → «casual», «colores» → «color», «reversibles» → «reversible», «bolsas» → «bolsa». */
+    static String stem(String word) {
+        if (word.length() <= 4 || !word.endsWith("s")) {
+            return word;
+        }
+        int n = word.length();
+        if (word.endsWith("es") && n >= 6 && !isVowel(word.charAt(n - 3)) && isVowel(word.charAt(n - 4))) {
+            return word.substring(0, n - 2);
+        }
+        return word.substring(0, n - 1);
+    }
+
+    private static boolean isVowel(char c) {
+        return "aeiou".indexOf(c) >= 0;
     }
 
     private long warehouseUnits(long productId) {
