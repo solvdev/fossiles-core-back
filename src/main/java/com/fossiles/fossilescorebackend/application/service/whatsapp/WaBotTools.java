@@ -2,6 +2,7 @@ package com.fossiles.fossilescorebackend.application.service.whatsapp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fossiles.fossilescorebackend.application.util.KioscoInventoryInitRules;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -68,6 +69,17 @@ public class WaBotTools {
             + "OR EXISTS (SELECT 1 FROM kiosk_sale_item ia JOIN kiosk_sale sa ON sa.id = ia.kiosk_sale_id "
             + "JOIN locations la ON la.id = sa.kiosk_location_id WHERE ia.product_id = p.id "
             + "AND la.code NOT IN ('TST', 'ETRC') AND sa.sale_date >= CURRENT_DATE - 365))";
+    /** Cinchos: casuales y de niño en un color; reversibles en dos (regla de KioscoInventoryInitRules). */
+    private static final List<String> CINCHO_COLORS = List.of("Negro", "Café", "Gena");
+    private static final List<String> REVERSIBLE_COLORS = List.of("Negro/Café", "Negro/Gena", "Café/Gena");
+    /**
+     * Colores en que se fabrica, como texto normalizado para buscar («negro cafe gena»): los cinchos por su regla y el
+     * resto por su receta de cuero por color (product_variant_leather).
+     */
+    private static final String COLOR_TEXT = "(CASE WHEN UPPER(COALESCE(c.name, '')) LIKE 'CINCHO%' THEN "
+            + "(CASE WHEN UPPER(COALESCE(p.cincho_type, '')) = 'REVERSIBLE' THEN 'negro/cafe negro/gena cafe/gena' "
+            + "ELSE 'negro cafe gena' END) ELSE COALESCE((SELECT STRING_AGG(" + String.format(NORM, "co.name") + ", ' ') "
+            + "FROM product_variant_leather v JOIN colors co ON co.id = v.color_id WHERE v.product_id = p.id), '') END)";
     private static final Set<String> NOT_BRANDS = Set.of("NUEVO", "VIEJO", "NINO", "NIÑO", "DAMA", "SINTETICO");
     private static final long BRANDS_TTL_MS = 10 * 60 * 1000L;
 
@@ -259,8 +271,9 @@ public class WaBotTools {
             score.append(" + CASE WHEN ").append(String.format(NORM, pname())).append(" LIKE ? OR ")
                     .append(String.format(NORM, "COALESCE(c.name, '')")).append(" LIKE ? OR LOWER(p.code) LIKE ? OR ")
                     .append(String.format(NORM, "COALESCE(p.cincho_type, '')")).append(" LIKE ? OR ")
-                    .append(String.format(NORM, "COALESCE(p.audience_category, '')")).append(" LIKE ? THEN 1 ELSE 0 END");
-            for (int i = 0; i < 5; i++) {
+                    .append(String.format(NORM, "COALESCE(p.audience_category, '')")).append(" LIKE ? OR ")
+                    .append(COLOR_TEXT).append(" LIKE ? THEN 1 ELSE 0 END");
+            for (int i = 0; i < 6; i++) {
                 args.add("%" + w + "%");
             }
         }
@@ -388,6 +401,14 @@ public class WaBotTools {
             sb.append(" (con descuento: ").append(money(d)).append(")");
         }
         sb.append("\nFoto: ").append(isUrl(p.get("image_url")) ? "sí (puedes enviarla con enviar_fotos)" : "no hay");
+        List<String> colors = productionColors(p);
+        if (!colors.isEmpty()) {
+            sb.append("\nSe fabrica en estos colores: ").append(String.join(", ", colors)).append('.');
+        }
+        List<String> madeSizes = productionSizes(p);
+        if (!madeSizes.isEmpty()) {
+            sb.append("\nTallas que se fabrican: ").append(String.join(", ", madeSizes)).append('.');
+        }
 
         List<Map<String, Object>> warehouse = jdbc.queryForList("SELECT COALESCE(co.name, 'sin color') AS color, SUM(x.quantity) AS qty, "
                 + "STRING_AGG(x.sizes_data, '|') AS sizes FROM product_inventory_location x JOIN locations l ON l.id = x.location_id "
@@ -1243,6 +1264,31 @@ public class WaBotTools {
         double d = ((Number) value).doubleValue();
         long r = Math.round(Math.ceil(d));
         return r <= 1 ? "1 día" : r + " días";
+    }
+
+    private static boolean isCincho(Map<String, Object> p) {
+        return String.valueOf(p.get("category")).toUpperCase(Locale.ROOT).startsWith("CINCHO")
+                || p.get("cincho_type") != null || Boolean.TRUE.equals(p.get("cincho_for_kids"));
+    }
+
+    /** Colores en que se fabrica: cinchos por su regla; lo demás por su receta de cuero por color. */
+    private List<String> productionColors(Map<String, Object> p) {
+        if (isCincho(p)) {
+            return "REVERSIBLE".equalsIgnoreCase(String.valueOf(p.get("cincho_type"))) ? REVERSIBLE_COLORS : CINCHO_COLORS;
+        }
+        return jdbc.queryForList("SELECT DISTINCT co.name FROM product_variant_leather v JOIN colors co ON co.id = v.color_id "
+                        + "WHERE v.product_id = ? ORDER BY co.name", String.class, ((Number) p.get("id")).longValue())
+                .stream().map(WaBotTools::titleCase).toList();
+    }
+
+    /** Tallas que se fabrican: solo cinchos (niño 16–30, adulto 30–46). */
+    private static List<String> productionSizes(Map<String, Object> p) {
+        if (!isCincho(p)) {
+            return List.of();
+        }
+        return Boolean.TRUE.equals(p.get("cincho_for_kids"))
+                ? KioscoInventoryInitRules.KIDS_CINCHO_SIZES
+                : KioscoInventoryInitRules.ADULT_CINCHO_SIZES;
     }
 
     /** «CINCHO DE NIÑO REVERSIBLE» → «Cincho de niño reversible» para lo que ve el cliente. */
