@@ -47,10 +47,25 @@ public class WaBotTools {
      */
     private static final List<String> KNOWN_BRANDS = List.of("TOMMY HILFIGER", "HILFIGER", "TOMMY", "LACOSTE", "LEVIS",
             "NAUTICA", "TIMBERLAND", "ABERCROMBIE", "CALVIN KLEIN", "RALPH LAUREN", "GUESS");
-    /** Lo que el bot puede ofrecer: activo, con precio y sin marca de terceros en el nombre. */
+    /**
+     * Lo que el bot puede ofrecer: activo, con precio, sin marca de terceros en el nombre y que no sea solo de
+     * Entrecueros. Un producto habilitado en Entrecueros se ofrece únicamente si también vive fuera de ahí (stock en
+     * bodega PT o en un kiosco real, o ventas en línea o en kioscos del último año): es un producto Fossiles cuyas
+     * variantes de marca o sintéticas son de Entrecueros. Esas variantes nunca se ven porque el bot no lee el stock
+     * de Entrecueros (ver {@link #REAL_KIOSK}).
+     */
     private static final String ACTIVE = "COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('INACTIVE','INACTIVO','INACTIVA',"
             + "'DISCONTINUED','DESCONTINUADO') AND COALESCE(p.sale_price, 0) > 0 AND p.name !~* '\\y("
-            + String.join("|", KNOWN_BRANDS.stream().map(b -> b.replace(" ", "\\s+")).toList()) + ")\\y'";
+            + String.join("|", KNOWN_BRANDS.stream().map(b -> b.replace(" ", "\\s+")).toList()) + ")\\y' "
+            + "AND (NOT COALESCE(p.entrecueros_enabled, false) "
+            + "OR EXISTS (SELECT 1 FROM product_inventory_location xa JOIN locations la ON la.id = xa.location_id "
+            + "WHERE xa.product_id = p.id AND la.code = 'BODEGA_PT' AND xa.quantity > 0) "
+            + "OR EXISTS (SELECT 1 FROM kiosco_stock ka JOIN locations la ON la.id = ka.location_id WHERE ka.product_id = p.id "
+            + "AND ka.current_stock > 0 AND la.categoria = 'KIOSKO' AND la.code NOT IN ('TST', 'ETRC')) "
+            + "OR EXISTS (SELECT 1 FROM online_sale oa WHERE oa.product_id = p.id AND oa.sale_date >= CURRENT_DATE - 365) "
+            + "OR EXISTS (SELECT 1 FROM kiosk_sale_item ia JOIN kiosk_sale sa ON sa.id = ia.kiosk_sale_id "
+            + "JOIN locations la ON la.id = sa.kiosk_location_id WHERE ia.product_id = p.id "
+            + "AND la.code NOT IN ('TST', 'ETRC') AND sa.sale_date >= CURRENT_DATE - 365))";
     private static final Set<String> NOT_BRANDS = Set.of("NUEVO", "VIEJO", "NINO", "NIÑO", "DAMA", "SINTETICO");
     private static final long BRANDS_TTL_MS = 10 * 60 * 1000L;
 
