@@ -80,6 +80,10 @@ public class WaBotTools {
             + "(CASE WHEN UPPER(COALESCE(p.cincho_type, '')) = 'REVERSIBLE' THEN 'negro/cafe negro/gena cafe/gena' "
             + "ELSE 'negro cafe gena' END) ELSE COALESCE((SELECT STRING_AGG(" + String.format(NORM, "co.name") + ", ' ') "
             + "FROM product_variant_leather v JOIN colors co ON co.id = v.color_id WHERE v.product_id = p.id), '') END)";
+    /** Para quién, como lo dice el cliente: cinchos de niño con «caballero» = niño, con «dama» = niña. */
+    private static final String AUDIENCE_LABEL = "(CASE WHEN COALESCE(p.cincho_for_kids, false) THEN "
+            + "(CASE UPPER(COALESCE(p.audience_category, '')) WHEN 'DAMA' THEN 'niña' WHEN 'CABALLERO' THEN 'niño' "
+            + "ELSE 'niño o niña' END) ELSE LOWER(p.audience_category) END)";
     private static final Set<String> NOT_BRANDS = Set.of("NUEVO", "VIEJO", "NINO", "NIÑO", "DAMA", "SINTETICO");
     private static final long BRANDS_TTL_MS = 10 * 60 * 1000L;
 
@@ -139,7 +143,7 @@ public class WaBotTools {
                         schema(Map.of(
                                 "texto", prop("string", "Lo que busca el cliente: estilo, nombre o código (p. ej. «cincho casual», «Adriano», «L-38»)."),
                                 "categoria", prop("string", "Categoría, p. ej. CINCHOS, BILLETERAS, BOLSOS, LLAVEROS."),
-                                "para", prop("string", "CABALLERO, DAMA, UNISEX o NIÑO."),
+                                "para", prop("string", "CABALLERO, DAMA, UNISEX, NIÑO o NIÑA."),
                                 "precio_min", prop("number", "Precio mínimo en quetzales."),
                                 "precio_max", prop("number", "Precio máximo en quetzales.")), List.of())),
                 new AiChatClient.ToolDef("ver_producto",
@@ -195,7 +199,7 @@ public class WaBotTools {
                                 + "Filtra por categoría o para quién. Úsala para «qué es lo más pedido» o para recomendar regalos.",
                         schema(Map.of(
                                 "categoria", prop("string", "Categoría, p. ej. CINCHOS o BILLETERAS."),
-                                "para", prop("string", "CABALLERO, DAMA, UNISEX o NIÑO.")), List.of())),
+                                "para", prop("string", "CABALLERO, DAMA, UNISEX, NIÑO o NIÑA.")), List.of())),
                 new AiChatClient.ToolDef("registrar_pedido",
                         "Deja el pedido listo para que un asesor lo confirme y cobre (no crea la venta). Úsala cuando el "
                                 + "cliente ya decidió y te dio sus datos; si falta alguno, te dice cuál pedir. Después dile que "
@@ -271,7 +275,7 @@ public class WaBotTools {
             score.append(" + CASE WHEN ").append(String.format(NORM, pname())).append(" LIKE ? OR ")
                     .append(String.format(NORM, "COALESCE(c.name, '')")).append(" LIKE ? OR LOWER(p.code) LIKE ? OR ")
                     .append(String.format(NORM, "COALESCE(p.cincho_type, '')")).append(" LIKE ? OR ")
-                    .append(String.format(NORM, "COALESCE(p.audience_category, '')")).append(" LIKE ? OR ")
+                    .append(String.format(NORM, "COALESCE(" + AUDIENCE_LABEL + ", '')")).append(" LIKE ? OR ")
                     .append(COLOR_TEXT).append(" LIKE ? THEN 1 ELSE 0 END");
             for (int i = 0; i < 6; i++) {
                 args.add("%" + w + "%");
@@ -297,12 +301,12 @@ public class WaBotTools {
         }
         boolean hasText = !words.isEmpty() || exactCode != null;
         List<Map<String, Object>> rows = jdbc.queryForList("WITH m AS (SELECT p.id, p.code, " + pname() + " AS name, p.sale_price, p.discounted_price, "
-                + "p.image_url, p.audience_category, p.cincho_for_kids, p.cincho_type, COALESCE(c.name, 'sin categoría') AS category, (" + score + ") AS score "
+                + "p.image_url, " + AUDIENCE_LABEL + " AS audience_label, p.cincho_type, COALESCE(c.name, 'sin categoría') AS category, (" + score + ") AS score "
                 + "FROM product p LEFT JOIN product_category c ON c.id = p.category_id WHERE " + where + ") "
                 + "SELECT m.category, m.name, COUNT(*) AS n, STRING_AGG(m.code, ', ' ORDER BY m.code) AS codes, "
                 + "MIN(m.sale_price) AS min_price, MAX(m.sale_price) AS max_price, "
                 + "MIN(CASE WHEN m.discounted_price > 0 AND m.discounted_price < m.sale_price THEN m.discounted_price END) AS min_discount, "
-                + "COUNT(*) FILTER (WHERE m.image_url LIKE 'http%') AS photos, MAX(m.audience_category) AS audience, BOOL_OR(COALESCE(m.cincho_for_kids, false)) AS kids, MAX(m.cincho_type) AS style, "
+                + "COUNT(*) FILTER (WHERE m.image_url LIKE 'http%') AS photos, MAX(m.audience_label) AS audience, MAX(m.cincho_type) AS style, "
                 + "(SELECT COUNT(DISTINCT ks.location_id) FROM kiosco_stock ks JOIN locations l ON l.id = ks.location_id "
                 + "WHERE ks.product_id = ANY(ARRAY_AGG(m.id)) AND ks.current_stock > 0 AND " + REAL_KIOSK + ") AS kiosks, "
                 + "MAX(m.score) AS score, COUNT(*) OVER () AS total_groups FROM m "
@@ -317,10 +321,8 @@ public class WaBotTools {
             BigDecimal min = (BigDecimal) r.get("min_price");
             BigDecimal max = (BigDecimal) r.get("max_price");
             sb.append("\n- ").append(r.get("name")).append("; ").append(r.get("category"));
-            if (Boolean.TRUE.equals(r.get("kids"))) {
-                sb.append("; para niño");
-            } else if (r.get("audience") != null) {
-                sb.append("; ").append(r.get("audience"));
+            if (r.get("audience") != null) {
+                sb.append("; para ").append(r.get("audience"));
             }
             if (r.get("style") != null) {
                 sb.append("; estilo ").append(String.valueOf(r.get("style")).toLowerCase(Locale.ROOT));
@@ -387,14 +389,12 @@ public class WaBotTools {
         long id = ((Number) p.get("id")).longValue();
         StringBuilder sb = new StringBuilder();
         sb.append(p.get("name")).append(" (código ").append(p.get("code")).append(", ").append(p.get("category"));
-        if (p.get("audience_category") != null) {
-            sb.append(", ").append(p.get("audience_category"));
+        String forWhom = audienceLabel(p);
+        if (forWhom != null) {
+            sb.append(", para ").append(forWhom);
         }
         if (p.get("cincho_type") != null) {
             sb.append(", cincho ").append(String.valueOf(p.get("cincho_type")).toLowerCase(Locale.ROOT));
-        }
-        if (Boolean.TRUE.equals(p.get("cincho_for_kids"))) {
-            sb.append(", de niño");
         }
         sb.append(")\nPrecio: ").append(money((BigDecimal) p.get("sale_price")));
         if (p.get("discounted_price") instanceof BigDecimal d && d.signum() > 0 && d.compareTo((BigDecimal) p.get("sale_price")) < 0) {
@@ -917,7 +917,8 @@ public class WaBotTools {
                 + "WHERE x.product_id = p.id AND l.code = 'BODEGA_PT' AND x.quantity > 0) OR EXISTS (SELECT 1 FROM kiosco_stock ks "
                 + "JOIN locations l ON l.id = ks.location_id WHERE ks.product_id = p.id AND ks.current_stock > 0 AND " + REAL_KIOSK + "))";
         String eff = "COALESCE(NULLIF(p.discounted_price, 0), p.sale_price)";
-        String audienceFilter = audience == null ? "" : " AND UPPER(COALESCE(p.audience_category, 'UNISEX')) IN (UPPER(?), 'UNISEX')";
+        String audienceFilter = (audience == null ? "" : " AND UPPER(COALESCE(p.audience_category, 'UNISEX')) IN (UPPER(?), 'UNISEX')")
+                + " AND COALESCE(p.cincho_for_kids, false) = " + Boolean.TRUE.equals(base.get("cincho_for_kids"));
         StringBuilder sb = new StringBuilder("Referencia: ").append(base.get("name")).append(" (").append(money(price)).append(")");
 
         List<Object> args = new ArrayList<>(List.of(categoryId == null ? -1L : categoryId, base.get("name")));
@@ -1178,12 +1179,16 @@ public class WaBotTools {
             return;
         }
         String a = WaChatbotService.plain(audience);
-        if (a.startsWith("nin") || a.contains("kid") || a.contains("infantil")) {
+        if (a.startsWith("nina")) {
+            where.append(" AND COALESCE(p.cincho_for_kids, false) AND UPPER(COALESCE(p.audience_category, '')) <> 'CABALLERO'");
+        } else if (a.equals("nino") || a.startsWith("nino ")) {
+            where.append(" AND COALESCE(p.cincho_for_kids, false) AND UPPER(COALESCE(p.audience_category, '')) <> 'DAMA'");
+        } else if (a.startsWith("nin") || a.contains("kid") || a.contains("infantil")) {
             where.append(" AND COALESCE(p.cincho_for_kids, false)");
         } else if (a.startsWith("caballero") || a.startsWith("hombre")) {
-            where.append(" AND UPPER(COALESCE(p.audience_category, '')) IN ('CABALLERO', 'UNISEX')");
+            where.append(" AND UPPER(COALESCE(p.audience_category, '')) IN ('CABALLERO', 'UNISEX') AND NOT COALESCE(p.cincho_for_kids, false)");
         } else if (a.startsWith("dama") || a.startsWith("mujer")) {
-            where.append(" AND UPPER(COALESCE(p.audience_category, '')) IN ('DAMA', 'UNISEX')");
+            where.append(" AND UPPER(COALESCE(p.audience_category, '')) IN ('DAMA', 'UNISEX') AND NOT COALESCE(p.cincho_for_kids, false)");
         } else if (a.startsWith("unisex")) {
             where.append(" AND UPPER(COALESCE(p.audience_category, '')) = 'UNISEX'");
         }
@@ -1264,6 +1269,15 @@ public class WaBotTools {
         double d = ((Number) value).doubleValue();
         long r = Math.round(Math.ceil(d));
         return r <= 1 ? "1 día" : r + " días";
+    }
+
+    /** Igual que AUDIENCE_LABEL, en Java. */
+    static String audienceLabel(Map<String, Object> p) {
+        String a = p.get("audience_category") == null ? "" : String.valueOf(p.get("audience_category")).toUpperCase(Locale.ROOT);
+        if (Boolean.TRUE.equals(p.get("cincho_for_kids"))) {
+            return "DAMA".equals(a) ? "niña" : "CABALLERO".equals(a) ? "niño" : "niño o niña";
+        }
+        return a.isEmpty() ? null : a.toLowerCase(Locale.ROOT);
     }
 
     private static boolean isCincho(Map<String, Object> p) {
