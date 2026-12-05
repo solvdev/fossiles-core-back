@@ -17,7 +17,7 @@ import java.util.Set;
 
 /**
  * Configuración de WhatsApp (Meta Cloud API), remarketing de kioscos y chatbot de IA.
- * Tabla clave/valor {@code wa_setting} (scripts/migration-whatsapp-remarketing-chatbot.sql). Si la tabla no existe,
+ * Tabla clave/valor {@code wa_setting} (scripts/produccion-whatsapp-chatbot/01-antes-del-back-tablas-y-permisos.sql). Si la tabla no existe,
  * todo el módulo queda apagado sin romper el resto del sistema.
  * Los secretos (tokens, llaves) nunca salen completos hacia el front: se devuelven enmascarados.
  */
@@ -216,7 +216,7 @@ public class WaSettingsService {
      */
     public void update(Map<String, String> changes, Long userId) throws BusinessException {
         if (!tablesReady()) {
-            throw new BusinessException("Falta ejecutar scripts/migration-whatsapp-remarketing-chatbot.sql.");
+            throw new BusinessException("Falta ejecutar scripts/produccion-whatsapp-chatbot/01-antes-del-back-tablas-y-permisos.sql.");
         }
         if (changes == null) {
             return;
