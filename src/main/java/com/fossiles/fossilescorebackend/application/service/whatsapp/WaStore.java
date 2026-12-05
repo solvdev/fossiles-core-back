@@ -37,6 +37,8 @@ public class WaStore {
     public static final String P_CHATBOT = "CHATBOT";
     /** Foto enviada por el bot: el enlace público va en template_params (no hay columna aparte) y el pie en body. */
     public static final String T_IMAGE = "IMAGE";
+    /** Nota interna (no se envía). */
+    public static final String S_NOTE = "NOTA";
     public static final String P_MANUAL = "MANUAL";
     public static final String P_INBOUND = "ENTRANTE";
 
@@ -282,6 +284,15 @@ public class WaStore {
             markFailed(id, error);
         }
         return id;
+    }
+
+    /**
+     * Nota interna en la conversación (p. ej. el pedido que tomó el bot). Estado NOTA: el despachador solo envía EN_COLA
+     * y reintentar solo toma FALLIDO/OMITIDO, así que nunca sale por WhatsApp; la ven el asesor y la IA en el historial.
+     */
+    public void insertNote(long contactId, String phone, String channel, String purpose, String body) {
+        jdbc.update("INSERT INTO wa_message (contact_id, phone, direction, channel, purpose, msg_type, body, status, created_at) "
+                + "VALUES (?, ?, 'OUT', ?, ?, 'NOTE', ?, '" + S_NOTE + "', ?)", contactId, phone, channel, purpose, body, now());
     }
 
     /** Registra una foto ya enviada (o que falló) en la conversación. */
