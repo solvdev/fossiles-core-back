@@ -376,7 +376,7 @@ public class TaxInvoiceService {
         }
 
         String trimmedReason = reason.trim();
-        if (!properties.isEnabled()) {
+        if (!properties.isEnabled() || isDemoUuid(invoice.getFelUuid())) {
             markInvoiceVoidLocal(invoice, trimmedReason, null);
             taxInvoiceRepository.save(invoice);
             syncSourceFelFields(invoice);
@@ -1614,6 +1614,10 @@ public class TaxInvoiceService {
             recordCertificationAttempt(invoice, document, action);
             return;
         }
+        if (isDemoInvoice(invoice)) {
+            certifyDemo(invoice, document, action);
+            return;
+        }
 
         try {
             FelCredentials credentials = properties.resolveCredentials(resolveSandboxMode(invoice));
@@ -1671,6 +1675,51 @@ public class TaxInvoiceService {
         }
 
         recordCertificationAttempt(invoice, document, action);
+    }
+
+    /** Prefijo del UUID de las facturas de ejemplo del kiosco de prueba (nunca pasan por INFILE). */
+    public static final String DEMO_UUID_PREFIX = "DEMO-";
+
+    public static boolean isDemoUuid(String uuid) {
+        return uuid != null && uuid.startsWith(DEMO_UUID_PREFIX);
+    }
+
+    /**
+     * Venta de un kiosco en modo prueba (locations.pos_test_mode): no se manda a INFILE. Se arma una factura de ejemplo
+     * para poder demostrar el POS y el WhatsApp de factura + garantía sin emitir nada ante la SAT.
+     * Notas de crédito/débito de una factura de ejemplo también son de ejemplo.
+     */
+    private boolean isDemoInvoice(TaxInvoiceEntity invoice) {
+        if (invoice.getOriginInvoiceId() != null) {
+            return taxInvoiceRepository.findById(invoice.getOriginInvoiceId())
+                    .map(origin -> isDemoUuid(origin.getFelUuid())
+                            || ("VOID".equals(origin.getStatus()) && isDemoInvoice(origin)))
+                    .orElse(false);
+        }
+        if ("KIOSK_SALE".equals(invoice.getSourceType()) && invoice.getSourceId() != null) {
+            return kioskSaleRepository.findById(invoice.getSourceId())
+                    .map(sale -> Boolean.TRUE.equals(sale.getTestSale()))
+                    .orElse(false);
+        }
+        return false;
+    }
+
+    private void certifyDemo(TaxInvoiceEntity invoice, TaxInvoiceDocument document, String action) {
+        try {
+            assignInternalNumber(invoice, document, resolveLocationIdForInvoice(invoice));
+        } catch (Exception ex) {
+            log.debug("Factura de ejemplo {} sin número interno: {}", invoice.getId(), ex.getMessage());
+        }
+        String uuid = DEMO_UUID_PREFIX + java.util.UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+        String numero = String.valueOf(100_000_000L + java.util.concurrent.ThreadLocalRandom.current().nextLong(899_999_999L));
+        if (invoice.getFelTransactionId() == null) {
+            invoice.setFelTransactionId("DEMO-" + invoice.getId());
+        }
+        applyResult(invoice, FelCertificationResult.builder()
+                .status("CERTIFIED").uuid(uuid).serie("PRUEBA").numero(numero).build());
+        taxInvoiceRepository.save(invoice);
+        recordCertificationAttempt(invoice, document, action);
+        log.info("Factura de ejemplo (kiosco de prueba) {} {}: no se envió a INFILE", invoice.getId(), uuid);
     }
 
     private void recordCertificationAttempt(
