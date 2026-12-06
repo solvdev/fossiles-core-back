@@ -220,7 +220,8 @@ public class WaDemoInvoiceService {
             .felmark{font-weight:800;font-size:26px;color:#2b2b8a;line-height:1}.felmark small{display:block;font-size:9px;font-weight:600}
             .legal{margin-top:5mm;border:1px dashed #d11;color:#d11;text-align:center;font-size:11px;font-weight:700;padding:5px;
               border-radius:6px}
-            @media print{body{background:#fff}.bar{display:none}.sheet{margin:0;box-shadow:none;width:auto;min-height:0;padding:0}}
+            @media print{body{background:#fff}.bar{display:none}.sheet{margin:0;box-shadow:none;width:auto;min-height:0;padding:0}
+            .fill td{height:100mm}}
             </style></head><body>
             <div class="bar"><span>Factura de ejemplo del kiosco de prueba · no se envió a la SAT</span>
             <button onclick="window.print()">Imprimir / guardar PDF</button></div>
