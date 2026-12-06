@@ -87,6 +87,20 @@ public class WaDispatchService {
                 continue;
             }
             WhatsAppCloudClient.SendResult result = send(msg);
+            if (!result.ok() && canFallBackToText(msg)) {
+                // Plantilla aún sin aprobar (o rechazada): si el cliente escribió en las últimas 24 h, Meta deja mandar
+                // el mismo contenido como mensaje normal. Sirve para probar antes de que aprueben la plantilla.
+                WhatsAppCloudClient.SendResult text = client.sendText(
+                        phoneNumberIdFor((String) msg.get("channel")), phone, (String) msg.get("body"));
+                if (text.ok()) {
+                    store.markSent(id, text.messageId());
+                    jdbc.update("UPDATE wa_message SET msg_type = 'TEXT', error = ? WHERE id = ?",
+                            trimNote("Enviado como texto (ventana de 24 h); la plantilla falló: " + result.error()), id);
+                    continue;
+                }
+                result = new WhatsAppCloudClient.SendResult(false, null,
+                        result.error() + " · Como texto también falló: " + text.error());
+            }
             if (result.ok()) {
                 store.markSent(id, result.messageId());
             } else {
@@ -153,6 +167,27 @@ public class WaDispatchService {
             }
         }
         return set;
+    }
+
+    /**
+     * Respaldo de plantillas: el cliente le escribió al negocio hace menos de 24 h (ventana de atención de Meta),
+     * así que se puede mandar texto libre. Solo si el mensaje tiene texto de vista previa.
+     */
+    private boolean canFallBackToText(Map<String, Object> msg) {
+        if (!"TEMPLATE".equals(msg.get("msg_type")) || !(msg.get("contact_id") instanceof Number contactId)) {
+            return false;
+        }
+        Object body = msg.get("body");
+        if (body == null || body.toString().isBlank()) {
+            return false;
+        }
+        Integer open = jdbc.queryForObject("SELECT COUNT(*) FROM wa_contact WHERE id = ? AND last_inbound_at > ?",
+                Integer.class, contactId.longValue(), Timestamp.valueOf(LocalDateTime.now().minusHours(23).minusMinutes(50)));
+        return open != null && open > 0;
+    }
+
+    private static String trimNote(String note) {
+        return note.length() > 900 ? note.substring(0, 900) : note;
     }
 
     private boolean hasOptIn(Object contactId) {
