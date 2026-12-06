@@ -113,11 +113,16 @@ public class WaKioskRemarketingService {
     void registerSale(Long saleId, String rawPhone, String name) {
         String phone = WaPhone.normalize(rawPhone);
         Map<String, Object> sale = saleHeader(saleId);
-        if (sale == null || phone == null || Boolean.TRUE.equals(sale.get("test_sale"))) {
+        if (sale == null || phone == null) {
             return;
         }
+        // Las ventas del kiosco de prueba también mandan factura (de ejemplo) + garantía, para demostrarlo; el modo de
+        // envío PRUEBA limita a qué números sale. El contacto queda con la etiqueta PRUEBA para distinguirlo.
         List<String> tags = new ArrayList<>();
         tags.add(WaStore.CH_KIOSCO);
+        if (Boolean.TRUE.equals(sale.get("test_sale"))) {
+            tags.add("PRUEBA");
+        }
         Object kioskCode = sale.get("kiosk_code");
         if (kioskCode != null) {
             tags.add("KIOSCO_" + kioskCode);
