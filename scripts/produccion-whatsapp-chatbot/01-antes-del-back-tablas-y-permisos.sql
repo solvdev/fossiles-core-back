@@ -222,4 +222,46 @@ CREATE TABLE IF NOT EXISTS wa_ai_usage (
 CREATE INDEX IF NOT EXISTS idx_wa_ai_usage_created ON wa_ai_usage (created_at);
 CREATE INDEX IF NOT EXISTS idx_wa_ai_usage_contact ON wa_ai_usage (contact_id);
 
+-- Código de cliente: cada garantía tiene un código corto y fácil de dictar (FOS-7K3P, sin O/0 ni I/1). Sirve para
+-- reclamar la garantía y como descuento en la siguiente compra, solo con el mismo celular de la venta original.
+ALTER TABLE wa_warranty ADD COLUMN IF NOT EXISTS code VARCHAR(16);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_wa_warranty_code ON wa_warranty (code) WHERE code IS NOT NULL;
+-- Garantías que ya existían: se les genera su código (reintenta si choca con uno existente).
+DO $$
+DECLARE
+    r RECORD;
+    alphabet CONSTANT TEXT := 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    candidate TEXT;
+BEGIN
+    FOR r IN SELECT id FROM wa_warranty WHERE code IS NULL LOOP
+        LOOP
+            candidate := 'FOS-';
+            FOR i IN 1..4 LOOP
+                candidate := candidate || SUBSTR(alphabet, 1 + FLOOR(RANDOM() * 32)::INT, 1);
+            END LOOP;
+            EXIT WHEN NOT EXISTS (SELECT 1 FROM wa_warranty WHERE code = candidate);
+        END LOOP;
+        UPDATE wa_warranty SET code = candidate WHERE id = r.id;
+    END LOOP;
+END $$;
+
+-- Usos del código como descuento. Anular la venta revierte el uso (reverted_at) y el código vuelve a servir.
+CREATE TABLE IF NOT EXISTS wa_code_redemption (
+    id              BIGSERIAL PRIMARY KEY,
+    warranty_id     BIGINT        NOT NULL REFERENCES wa_warranty (id),
+    code            VARCHAR(16)   NOT NULL,
+    contact_id      BIGINT,
+    channel         VARCHAR(20)   NOT NULL,                 -- KIOSCO (en línea: pendiente)
+    sale_id         BIGINT        NOT NULL,
+    sale_number     VARCHAR(40),
+    sale_total      NUMERIC(12,2),
+    discount_amount NUMERIC(12,2) NOT NULL,
+    created_by      BIGINT,
+    created_at      TIMESTAMP     NOT NULL DEFAULT NOW(),
+    reverted_at     TIMESTAMP,
+    revert_reason   VARCHAR(200)
+);
+CREATE INDEX IF NOT EXISTS idx_wa_code_redemption_warranty ON wa_code_redemption (warranty_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_wa_code_redemption_sale ON wa_code_redemption (channel, sale_id) WHERE reverted_at IS NULL;
+
 COMMIT;

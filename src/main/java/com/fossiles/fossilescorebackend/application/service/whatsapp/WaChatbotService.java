@@ -54,6 +54,7 @@ public class WaChatbotService {
     private final WaPriceGuard priceGuard;
     private final PlatformTransactionManager transactionManager;
     private final WaAiUsageService usage;
+    private final WaCustomerCodeService customerCodes;
 
     // ------------------------------------------------------------------ entrada (webhook)
 
@@ -685,6 +686,10 @@ public class WaChatbotService {
             if (crossSell != null) {
                 sb.append("\n\nOFERTA «COMBINA CON» QUE RECIBIÓ ESTE CLIENTE:\n").append(crossSell);
             }
+            String codes = customerCodeContext(contactId);
+            if (codes != null) {
+                sb.append("\n\nCÓDIGO DE CLIENTE:\n").append(codes);
+            }
         }
         return sb.toString();
     }
@@ -743,6 +748,34 @@ public class WaChatbotService {
                 + "(no inventes otro), confirma color y talla con las herramientas y pregúntale si prefiere recogerlo en un kiosco "
                 + "Fossiles o que se lo enviemos. Solo si quiere envío, pídele los datos del pedido.");
         return sb.toString();
+    }
+
+    /**
+     * Códigos de cliente (los de sus garantías). Si el cliente escribe su código, el bot lo reconoce: le dice para qué
+     * sirve y que el descuento se aplica en kioscos con su mismo celular. Nunca inventa códigos ni los da a otro número.
+     */
+    private String customerCodeContext(long contactId) {
+        try {
+            List<Map<String, Object>> rows = customerCodes.activeCodesOf(contactId);
+            if (rows.isEmpty()) {
+                return null;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (Map<String, Object> r : rows) {
+                sb.append("- ").append(r.get("code")).append(" (compra ").append(r.get("sale_number"))
+                        .append(", garantía hasta ").append(r.get("ends_on")).append(", usado ").append(r.get("uses"))
+                        .append(" veces)\n");
+            }
+            sb.append(customerCodes.enabled()
+                    ? "Sirve para reclamar la garantía y da " + customerCodes.benefitText()
+                    + " en su siguiente compra en cualquier kiosco, solo con este mismo celular (no se comparte). "
+                    + "En ventas por WhatsApp todavía no se aplica: si lo pide, dile que el descuento es en kioscos."
+                    : "Sirve para reclamar la garantía en cualquier kiosco. No menciones descuentos con el código.");
+            sb.append(" Si escribe un código que no está en esta lista, dile que no lo encuentras a su nombre y que una asesora lo revisa.");
+            return sb.toString();
+        } catch (Exception ex) {
+            return null; // tablas viejas sin código
+        }
     }
 
     private String campaignContext(long contactId) {
