@@ -251,12 +251,12 @@ public class WaKioskRemarketingService {
                             : settings.get(WaSettingsService.CROSS_SELL_TEMPLATE))
                     .templateLang(settings.get(WaSettingsService.CROSS_SELL_TEMPLATE_LANG))
                     .templateParams(json(params))
-                    .body("¡Hola " + params.get(0) + "! ✨\n"
-                            + "¿Qué tal te ha ido con tu " + params.get(1) + "?\n\n"
-                            + "Te tenemos una recomendación que combina perfecto:\n"
+                    .body("¡Hola " + params.get(0) + "! 👋\n"
+                            + "Esperamos que estés disfrutando tu " + params.get(1) + " 😊\n\n"
+                            + "Encontramos algo que combina perfecto con lo que te llevaste 👇\n"
                             + "🛍️ *" + params.get(2) + "*\n"
-                            + "🎁 *Tu oferta:* " + params.get(3) + "\n\n"
-                            + "Si te gusta, respóndenos y te lo apartamos 😉")
+                            + "🎁 *Solo para ti:* " + params.get(3) + "\n\n"
+                            + "¿Te lo apartamos? Responde *SÍ* y te ayudamos, o pasa por cualquier kiosco Fossiles 💛")
                     .sourceType(SOURCE).sourceId(saleId)
                     .scheduledAt(when)
                     .build());
