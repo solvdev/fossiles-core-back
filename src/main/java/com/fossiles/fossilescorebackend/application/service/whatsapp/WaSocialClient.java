@@ -206,21 +206,36 @@ public class WaSocialClient {
             out.put("error", "Falta el token de la página.");
             return out;
         }
-        try {
-            String response = http.get().uri(GRAPH + version() + "/me?fields=id,name,instagram_business_account")
-                    .header("Authorization", "Bearer " + token).retrieve().body(String.class);
-            JsonNode json = objectMapper.readTree(response == null ? "{}" : response);
-            out.put("ok", true);
-            out.put("pageId", json.path("id").asText(null));
-            out.put("pageName", json.path("name").asText(null));
-            out.put("instagramId", json.path("instagram_business_account").path("id").asText(null));
-        } catch (RestClientResponseException ex) {
-            out.put("ok", false);
-            out.put("error", metaError(ex.getResponseBodyAsString(), ex.getStatusCode().value()));
-        } catch (Exception ex) {
-            out.put("ok", false);
-            out.put("error", "Error de conexión con Meta: " + ex.getMessage());
+        // Leer el nombre de la página y su Instagram pide pages_read_engagement; mandar mensajes no. Si ese permiso falta,
+        // se prueba con menos campos para distinguir «token malo» de «token bueno sin ese permiso».
+        String firstError = null;
+        for (String fields : List.of("id,name,instagram_business_account", "id,name", "id")) {
+            try {
+                String response = http.get().uri(GRAPH + version() + "/me?fields=" + fields)
+                        .header("Authorization", "Bearer " + token).retrieve().body(String.class);
+                JsonNode json = objectMapper.readTree(response == null ? "{}" : response);
+                out.put("ok", true);
+                out.put("pageId", json.path("id").asText(null));
+                out.put("pageName", json.path("name").asText(null));
+                out.put("instagramId", json.path("instagram_business_account").path("id").asText(null));
+                if (firstError != null) {
+                    out.put("warning", "El token sirve, pero le falta un permiso para leer la página o su Instagram: " + firstError
+                            + " Agrega pages_read_engagement (y instagram_basic) y vuelve a generar el token.");
+                }
+                return out;
+            } catch (RestClientResponseException ex) {
+                String error = metaError(ex.getResponseBodyAsString(), ex.getStatusCode().value());
+                if (firstError == null) {
+                    firstError = error;
+                }
+            } catch (Exception ex) {
+                out.put("ok", false);
+                out.put("error", "Error de conexión con Meta: " + ex.getMessage());
+                return out;
+            }
         }
+        out.put("ok", false);
+        out.put("error", firstError);
         return out;
     }
 
