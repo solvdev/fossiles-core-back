@@ -479,7 +479,67 @@ public class WaChatbotService {
             if (campaign != null) {
                 sb.append("\n\nCAMPAÑA QUE RECIBIÓ ESTE CLIENTE:\n").append(campaign);
             }
+            String crossSell = crossSellContext(contactId);
+            if (crossSell != null) {
+                sb.append("\n\nOFERTA «COMBINA CON» QUE RECIBIÓ ESTE CLIENTE:\n").append(crossSell);
+            }
         }
+        return sb.toString();
+    }
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+    private static final java.util.regex.Pattern PERCENT = java.util.regex.Pattern.compile("(\\d{1,2}(?:[.,]\\d+)?)\\s*%");
+
+    /**
+     * Última oferta de remarketing de kioscos que le llegó al cliente (30 días). Sin esto, al responder «SÍ» el bot no sabe
+     * qué producto ni a qué precio se le ofreció, y lo adivina.
+     */
+    private String crossSellContext(long contactId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT template_params, created_at FROM wa_message "
+                        + "WHERE contact_id = ? AND direction = 'OUT' AND purpose = ? AND status IN ('ENVIADO', 'ENTREGADO', 'LEIDO') "
+                        + "AND created_at >= ? ORDER BY created_at DESC LIMIT 1",
+                contactId, WaStore.P_CROSS_SELL, Timestamp.valueOf(LocalDateTime.now().minusDays(30)));
+        if (rows.isEmpty() || rows.get(0).get("template_params") == null) {
+            return null;
+        }
+        List<String> params;
+        try {
+            params = JSON.readValue(rows.get(0).get("template_params").toString(),
+                    new com.fasterxml.jackson.core.type.TypeReference<List<String>>() {
+                    });
+        } catch (Exception ex) {
+            return null;
+        }
+        if (params.size() < 4) {
+            return null;
+        }
+        String bought = params.get(1);
+        String offered = params.get(2);
+        String offer = params.get(3);
+        // El producto ofrecido sale de la regla (el mensaje guarda el nombre «bonito», no el id).
+        java.math.BigDecimal price = null;
+        for (Map<String, Object> r : jdbc.queryForList("SELECT p.name, p.sale_price FROM wa_cross_sell_rule r "
+                + "JOIN product p ON p.id = r.target_product_id")) {
+            if (offered.equalsIgnoreCase(WaKioskRemarketingService.niceProduct((String) r.get("name")))) {
+                price = (java.math.BigDecimal) r.get("sale_price");
+                break;
+            }
+        }
+        StringBuilder sb = new StringBuilder("Le escribimos porque compró ").append(bought).append(" en un kiosco, y le ofrecimos *")
+                .append(offered).append("* con esta oferta: «").append(offer).append("».");
+        if (price != null) {
+            sb.append("\nPrecio normal: ").append(WaKioskRemarketingService.money(price)).append('.');
+            java.util.regex.Matcher m = PERCENT.matcher(offer);
+            if (m.find()) {
+                java.math.BigDecimal pct = new java.math.BigDecimal(m.group(1).replace(',', '.'));
+                java.math.BigDecimal finalPrice = price.multiply(java.math.BigDecimal.ONE.subtract(
+                        pct.divide(java.math.BigDecimal.valueOf(100)))).setScale(2, java.math.RoundingMode.HALF_UP);
+                sb.append(" Con la oferta queda en ").append(WaKioskRemarketingService.money(finalPrice)).append('.');
+            }
+        }
+        sb.append("\nSi responde «sí», «lo quiero» o pregunta por la oferta, se refiere a ESTE producto: usa este precio y la oferta "
+                + "(no inventes otro), confirma color y talla con las herramientas y pregúntale si prefiere recogerlo en un kiosco "
+                + "Fossiles o que se lo enviemos. Solo si quiere envío, pídele los datos del pedido.");
         return sb.toString();
     }
 
