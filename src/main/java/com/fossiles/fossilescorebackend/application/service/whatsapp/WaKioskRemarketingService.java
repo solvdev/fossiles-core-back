@@ -177,7 +177,7 @@ public class WaKioskRemarketingService {
 
         long contactId = ((Number) warranty.get("contact_id")).longValue();
         String phone = (String) warranty.get("phone");
-        String name = firstName((String) warranty.get("customer_name"));
+        String name = greetingName((String) warranty.get("customer_name"));
 
         if (settings.getBool(WaSettingsService.INVOICE_ENABLED) && !store.existsForSource(SOURCE, saleId, WaStore.P_INVOICE)) {
             List<String> params = List.of(
@@ -251,8 +251,10 @@ public class WaKioskRemarketingService {
                             : settings.get(WaSettingsService.CROSS_SELL_TEMPLATE))
                     .templateLang(settings.get(WaSettingsService.CROSS_SELL_TEMPLATE_LANG))
                     .templateParams(json(params))
-                    .body("Hola " + params.get(0) + ", vimos que te llevaste " + params.get(1) + ". Combina perfecto con "
-                            + params.get(2) + ": " + params.get(3) + ". ¿Te lo apartamos?")
+                    .body("¡Hola " + params.get(0) + "! ¿Qué tal te ha ido con tu " + params.get(1) + "? ✨\n"
+                            + "Te cuento que combina perfecto con " + params.get(2) + ".\n"
+                            + "Tu oferta: " + params.get(3) + " 🎁\n"
+                            + "Si te gusta, respóndenos y te lo apartamos 😉")
                     .sourceType(SOURCE).sourceId(saleId)
                     .scheduledAt(when)
                     .build());
@@ -312,10 +314,21 @@ public class WaKioskRemarketingService {
         return (base.isEmpty() ? "" : base) + "/api/public/whatsapp/garantia/" + token;
     }
 
+    /** Mismo texto que la plantilla factura_garantia (se usa de vista previa y como respaldo de texto en 24 h). */
     private static String previewInvoice(List<String> p, int months) {
-        return "Hola " + p.get(0) + ", gracias por tu compra en Fossiles. Tu factura " + p.get(1) + " por " + p.get(2)
-                + " ya está lista. Tu producto tiene garantía de " + months + " meses (hasta el " + p.get(3)
-                + "). Factura y garantía: " + p.get(4);
+        return "¡Hola " + p.get(0) + "! 😊 Gracias por comprar en Fossiles.\n"
+                + "Tu factura " + p.get(1) + " por " + p.get(2) + " ya está lista 🧾\n"
+                + "Tu producto tiene garantía hasta el " + p.get(3) + " 🛡️\n"
+                + "Aquí puedes ver tu factura y tu garantía: " + p.get(4) + "\n"
+                + "Guarda este mensaje por si lo necesitas. ¡Que lo disfrutes mucho! 💛";
+    }
+
+    /**
+     * Nombre para el saludo de los mensajes de kioscos: el primer nombre, o un 👋 si la venta fue a CF sin nombre
+     * («¡Hola 👋!» suena mejor que «Hola cliente»).
+     */
+    static String greetingName(String name) {
+        return name == null || name.isBlank() ? "👋" : firstName(name);
     }
 
     static String cleanName(String preferred, String fallback) {

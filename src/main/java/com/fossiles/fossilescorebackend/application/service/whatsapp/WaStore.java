@@ -196,6 +196,12 @@ public class WaStore {
                 + "AND status IN ('FALLIDO', 'OMITIDO')", now(), id);
     }
 
+    /** Adelanta un mensaje programado (p. ej. la oferta «combina con» de dentro de 7 días) para que salga ya. */
+    public boolean bringForward(long id) {
+        return jdbc.update("UPDATE wa_message SET scheduled_at = ? WHERE id = ? AND direction = 'OUT' AND status = 'EN_COLA'",
+                now(), id) > 0;
+    }
+
     public void cancel(long id) {
         jdbc.update("UPDATE wa_message SET status = 'CANCELADO', error = 'Cancelado desde el sistema' WHERE id = ? "
                 + "AND status = 'EN_COLA'", id);

@@ -72,7 +72,7 @@ public class WaPublicPageService {
                 + enc(uuid) + "&amp;emisor=" + enc(nitEmisor) + "&amp;receptor=" + enc(String.valueOf(w.get("customer_tax_id")))
                 + "&amp;monto=" + enc(String.valueOf(w.get("sale_total"))) + "\">Verificar factura en la SAT</a>";
         String saleDate = w.get("sale_date") instanceof java.sql.Date d ? d.toLocalDate().format(DATE) : "";
-        String name = w.get("customer_name") == null ? "Cliente" : w.get("customer_name").toString();
+        String name = w.get("customer_name") == null ? null : w.get("customer_name").toString();
 
         return """
                 <!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
@@ -93,7 +93,7 @@ public class WaPublicPageService {
                 .btn{display:block;text-align:center;background:#7a5a3a;color:#fff;text-decoration:none;padding:12px;border-radius:10px;font-weight:600}
                 .n{font-size:13px;color:#6b5d53;line-height:1.5}
                 </style></head><body><div class="w">
-                <div class="h">Fossiles</div><h1>Hola %s, gracias por tu compra</h1>
+                <div class="h">Fossiles</div><h1>¡Hola %s! Gracias por tu compra</h1>
                 <div class="c"><div class="k">Garantía</div><div class="v">%s</div>
                 <div class="k">Vigente hasta</div><div class="v">%s</div>
                 <p class="n">Cubre defectos de fabricación por %s meses desde la compra. Para hacerla válida lleva el producto y
@@ -103,7 +103,7 @@ public class WaPublicPageService {
                 <table>%s<tr class="t"><td>Total</td><td></td><td class="r">%s</td></tr></table></div>
                 %s
                 </div></body></html>"""
-                .formatted(esc(WaKioskRemarketingService.firstName(name)), badge,
+                .formatted(esc(WaKioskRemarketingService.greetingName(name)), badge,
                         ends == null ? "Se activa al certificar la factura" : ends.format(DATE),
                         settings.getInt(WaSettingsService.WARRANTY_MONTHS, 3),
                         esc(String.valueOf(w.get("invoice_label") == null ? w.get("sale_number") : w.get("invoice_label"))),
