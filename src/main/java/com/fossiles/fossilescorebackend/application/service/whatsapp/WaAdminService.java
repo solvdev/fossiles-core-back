@@ -219,6 +219,24 @@ public class WaAdminService {
         return jdbc.queryForList(sql.toString(), args.toArray());
     }
 
+    /**
+     * Cola liviana para el aviso con sonido: quién espera asesor y cuándo escribió por última vez.
+     * La consulta cada pocos segundos el navegador de quien tiene activado el aviso en Marketing > WhatsApp.
+     */
+    public Map<String, Object> advisorQueue() throws BusinessException {
+        guard.assertCanView();
+        List<Map<String, Object>> items = jdbc.queryForList("SELECT c.id AS contact_id, c.name, c.phone, c.last_inbound_at, "
+                + "(SELECT m.body FROM wa_message m WHERE m.contact_id = c.id AND m.direction = 'IN' "
+                + "ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_text "
+                + "FROM wa_contact c WHERE c.tags LIKE '%,REQUIERE_ASESOR,%' "
+                + "ORDER BY c.last_inbound_at DESC NULLS LAST LIMIT 20");
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM wa_contact WHERE tags LIKE '%,REQUIERE_ASESOR,%'", Integer.class);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("count", count == null ? 0 : count);
+        out.put("items", items);
+        return out;
+    }
+
     public Map<String, Object> thread(long contactId) throws BusinessException {
         guard.assertCanView();
         Map<String, Object> contact = store.contact(contactId);

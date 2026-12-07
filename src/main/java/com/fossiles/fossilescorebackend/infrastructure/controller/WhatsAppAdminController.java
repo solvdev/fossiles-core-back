@@ -157,6 +157,11 @@ public class WhatsAppAdminController {
     }
 
     // --- conversaciones
+    @GetMapping("/advisor-queue")
+    public ResponseEntity<Map<String, Object>> advisorQueue() throws BusinessException {
+        return ResponseEntity.ok(admin.advisorQueue());
+    }
+
     @GetMapping("/conversations")
     public ResponseEntity<List<Map<String, Object>>> conversations(
             @RequestParam(required = false) String search,
