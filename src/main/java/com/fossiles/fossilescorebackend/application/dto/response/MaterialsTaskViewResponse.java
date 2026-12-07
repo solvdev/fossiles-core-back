@@ -77,6 +77,10 @@ public class MaterialsTaskViewResponse {
         private BigDecimal availableStock;
         private Boolean sufficientStock;
         private String measurementUnit;
+        /** El material es el del color del producto (variante de la receta), no el de la línea base. */
+        private Boolean colorVariant;
+        /** Material de la línea base cuando {@code colorVariant}: lo que se entregaría en otros colores. */
+        private String baseMaterialName;
         /** Línea marcada como despachada/preparada en almacén */
         private Boolean picked;
         private LocalDateTime pickedAt;

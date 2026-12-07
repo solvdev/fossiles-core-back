@@ -24,6 +24,9 @@ public interface LeatherMovementRepository extends JpaRepository<LeatherMovement
     /** Salida activa de un producto de tarea (a lo sumo una, por índice único). */
     Optional<LeatherMovementEntity> findFirstByTaskItemIdAndMovementType(Long taskItemId, String movementType);
 
+    /** Todas las salidas de un producto de tarea: un color combinado X/Y sin receta propia tiene una por cuero. */
+    List<LeatherMovementEntity> findByTaskItemIdAndMovementType(Long taskItemId, String movementType);
+
     List<LeatherMovementEntity> findByTaskItemIdInAndMovementType(Collection<Long> taskItemIds, String movementType);
 
     /** Entregas por OP desde el kardex (sin producto) de varias órdenes. */

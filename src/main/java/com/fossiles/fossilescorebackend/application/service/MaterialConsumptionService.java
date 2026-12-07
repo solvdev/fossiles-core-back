@@ -30,6 +30,7 @@ public class MaterialConsumptionService {
     private final TaskRepository taskRepository;
     private final TaskItemRepository taskItemRepository;
     private final SecurityUtil securityUtil;
+    private final BomColorVariantService bomColorVariantService;
 
     /**
      * Consume materiales según BOM para todos los items de una OP.
@@ -63,7 +64,7 @@ public class MaterialConsumptionService {
             if (bom == null || bom.getItems() == null || bom.getItems().isEmpty()) continue;
 
             int effQty = ProductionOrderItemQuantityHelper.effectiveQuantityForBom(item);
-            for (BomItemEntity bi : bom.getItems()) {
+            for (BomItemEntity bi : bomColorVariantService.itemsForColor(bom, item.getColorId())) {
                 BigDecimal needed = bi.getQuantity().multiply(BigDecimal.valueOf(effQty));
                 totalRequirements.merge(bi.getMaterialId(), needed, BigDecimal::add);
 
@@ -222,7 +223,7 @@ public class MaterialConsumptionService {
             int effQty = ProductionOrderItemQuantityHelper.effectiveQuantityForBom(item);
             Map<Long, BigDecimal> perItem = neededByItemAndMaterial.computeIfAbsent(
                     item.getId(), k -> new LinkedHashMap<>());
-            for (BomItemEntity bi : bom.getItems()) {
+            for (BomItemEntity bi : bomColorVariantService.itemsForColor(bom, item.getColorId())) {
                 BigDecimal needed = bi.getQuantity().multiply(BigDecimal.valueOf(effQty));
                 requirements.merge(bi.getMaterialId(), needed, BigDecimal::add);
                 perItem.merge(bi.getMaterialId(), needed, BigDecimal::add);
@@ -282,7 +283,7 @@ public class MaterialConsumptionService {
             boolean itemAllAvailable = true;
             List<Map<String, Object>> itemMats = new ArrayList<>();
             Map<Long, BigDecimal> perItem = neededByItemAndMaterial.getOrDefault(item.getId(), Map.of());
-            for (BomItemEntity bi : bom.getItems()) {
+            for (BomItemEntity bi : bomColorVariantService.itemsForColor(bom, item.getColorId())) {
                 Long mid = bi.getMaterialId();
                 BigDecimal req = perItem.getOrDefault(mid, BigDecimal.ZERO);
                 Map<String, Object> glob = materialDetailById.get(mid);
@@ -754,7 +755,7 @@ public class MaterialConsumptionService {
                         .orElse(boms.stream().findFirst().orElse(null)));
         if (bom == null || bom.getItems() == null) return;
 
-        for (BomItemEntity bi : bom.getItems()) {
+        for (BomItemEntity bi : bomColorVariantService.itemsForColor(bom, colorId)) {
             BigDecimal needed = bi.getQuantity().multiply(BigDecimal.valueOf(quantity));
             requirements.merge(bi.getMaterialId(), needed, BigDecimal::add);
         }

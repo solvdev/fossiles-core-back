@@ -137,16 +137,20 @@ public class ProductionOrderLeatherEstimateService {
                 usedFt2Total = usedFt2Total.add(lineUsedFt2);
             }
 
-            MaterialEntity material = null;
-            BigDecimal available = null;
-            if (need.materialId() != null) {
-                material = materialsById.computeIfAbsent(need.materialId(),
+            // Un combinado X/Y sin receta propia lleva dos cueros (mitad y mitad): la línea los nombra a ambos.
+            List<MaterialEntity> lineMaterials = new ArrayList<>();
+            for (LeatherRequirementService.Part part : need.parts()) {
+                MaterialEntity m = materialsById.computeIfAbsent(part.materialId(),
                         id -> materialRepository.findById(id).orElse(null));
-                available = availableByMaterial.computeIfAbsent(need.materialId(), id ->
+                availableByMaterial.computeIfAbsent(part.materialId(), id ->
                         leatherInventoryRepository.findByMaterialId(id)
                                 .map(LeatherInventoryEntity::getQuantityAvailable)
                                 .orElse(BigDecimal.ZERO));
+                if (m != null) {
+                    lineMaterials.add(m);
+                }
             }
+            BigDecimal available = need.materialId() != null ? availableByMaterial.get(need.materialId()) : null;
 
             String colorName = color != null ? color.getName() : (item.getColorId() != null ? "#" + item.getColorId() : "Sin color");
             String note = missing
@@ -168,8 +172,12 @@ public class ProductionOrderLeatherEstimateService {
                     .totalFt2(lineTotalFt2)
                     .usedFt2(lineUsedFt2)
                     .leatherMaterialId(need.materialId())
-                    .leatherMaterialSku(material != null ? material.getSku() : null)
-                    .leatherMaterialName(material != null ? material.getName() : null)
+                    .leatherMaterialSku(lineMaterials.isEmpty() ? null : lineMaterials.stream()
+                            .map(MaterialEntity::getSku).filter(Objects::nonNull)
+                            .collect(Collectors.joining(" + ")))
+                    .leatherMaterialName(lineMaterials.isEmpty() ? null : lineMaterials.stream()
+                            .map(MaterialEntity::getName)
+                            .collect(Collectors.joining(" + ")))
                     .availableFt2(available)
                     .missingRecipe(missing)
                     .note(note)
@@ -196,21 +204,29 @@ public class ProductionOrderLeatherEstimateService {
                 colorSum.setUsedFt2(colorSum.getUsedFt2().add(lineUsedFt2));
             }
 
-            if (need.materialId() != null && !missing && !need.noneRequired()) {
-                MaterialEntity mat = material;
-                BigDecimal avail = available;
-                ProductionOrderLeatherEstimateResponse.MaterialSummary matSum = byMaterial.computeIfAbsent(
-                        need.materialId(),
-                        id -> ProductionOrderLeatherEstimateResponse.MaterialSummary.builder()
-                                .leatherMaterialId(id)
-                                .leatherMaterialSku(mat != null ? mat.getSku() : null)
-                                .leatherMaterialName(mat != null ? mat.getName() : ("#" + id))
-                                .totalFt2(ZERO_FT2)
-                                .usedFt2(ZERO_FT2)
-                                .availableFt2(avail)
-                                .build());
-                matSum.setTotalFt2(matSum.getTotalFt2().add(lineRemainingFt2));
-                matSum.setUsedFt2(matSum.getUsedFt2().add(lineUsedFt2));
+            if (!missing && !need.noneRequired()) {
+                BigDecimal needTotal = need.qtyFt2();
+                for (LeatherRequirementService.Part part : need.parts()) {
+                    MaterialEntity mat = materialsById.get(part.materialId());
+                    BigDecimal avail = availableByMaterial.get(part.materialId());
+                    // Parte de la línea que toca a este cuero (todo si es uno solo).
+                    BigDecimal share = needTotal.signum() == 0 ? BigDecimal.ONE
+                            : part.qtyFt2().divide(needTotal, 6, RoundingMode.HALF_UP);
+                    ProductionOrderLeatherEstimateResponse.MaterialSummary matSum = byMaterial.computeIfAbsent(
+                            part.materialId(),
+                            id -> ProductionOrderLeatherEstimateResponse.MaterialSummary.builder()
+                                    .leatherMaterialId(id)
+                                    .leatherMaterialSku(mat != null ? mat.getSku() : null)
+                                    .leatherMaterialName(mat != null ? mat.getName() : ("#" + id))
+                                    .totalFt2(ZERO_FT2)
+                                    .usedFt2(ZERO_FT2)
+                                    .availableFt2(avail)
+                                    .build());
+                    matSum.setTotalFt2(matSum.getTotalFt2()
+                            .add(lineRemainingFt2.multiply(share).setScale(3, RoundingMode.HALF_UP)));
+                    matSum.setUsedFt2(matSum.getUsedFt2()
+                            .add(lineUsedFt2.multiply(share).setScale(3, RoundingMode.HALF_UP)));
+                }
             }
         }
 

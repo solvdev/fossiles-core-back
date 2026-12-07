@@ -686,7 +686,7 @@ public class DayPlanService {
             if (need.blocked() || !leatherRequirementService.canCover(need, reservedLeather)) {
                 p.warn(product.getCode() + ": " + leatherRequirementService.shortageMessage(need, reservedLeather));
             } else if (!need.noneRequired()) {
-                reservedLeather.merge(need.materialId(), need.qtyFt2(), BigDecimal::add);
+                need.reserveInto(reservedLeather);
             }
         }
     }

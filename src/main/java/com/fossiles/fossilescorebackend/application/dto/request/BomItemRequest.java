@@ -8,6 +8,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 @Data
 @Builder
@@ -23,4 +24,18 @@ public class BomItemRequest {
 
     private BigDecimal measurement;
     private String measurementUnit;
+
+    /** Herraje que cambia según el color del producto: para ese color se usa otro material. */
+    private List<ColorVariant> colorVariants;
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class ColorVariant {
+        private Long colorId;
+        private Long materialId;
+        /** null = la misma cantidad de la línea. */
+        private BigDecimal quantity;
+    }
 }
