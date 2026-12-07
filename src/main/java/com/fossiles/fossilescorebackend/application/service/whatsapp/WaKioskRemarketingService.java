@@ -251,9 +251,11 @@ public class WaKioskRemarketingService {
                             : settings.get(WaSettingsService.CROSS_SELL_TEMPLATE))
                     .templateLang(settings.get(WaSettingsService.CROSS_SELL_TEMPLATE_LANG))
                     .templateParams(json(params))
-                    .body("¡Hola " + params.get(0) + "! ¿Qué tal te ha ido con tu " + params.get(1) + "? ✨\n"
-                            + "Te cuento que combina perfecto con " + params.get(2) + ".\n"
-                            + "Tu oferta: " + params.get(3) + " 🎁\n"
+                    .body("¡Hola " + params.get(0) + "! ✨\n"
+                            + "¿Qué tal te ha ido con tu " + params.get(1) + "?\n\n"
+                            + "Te tenemos una recomendación que combina perfecto:\n"
+                            + "🛍️ *" + params.get(2) + "*\n"
+                            + "🎁 *Tu oferta:* " + params.get(3) + "\n\n"
                             + "Si te gusta, respóndenos y te lo apartamos 😉")
                     .sourceType(SOURCE).sourceId(saleId)
                     .scheduledAt(when)
@@ -316,11 +318,14 @@ public class WaKioskRemarketingService {
 
     /** Mismo texto que la plantilla factura_garantia (se usa de vista previa y como respaldo de texto en 24 h). */
     private static String previewInvoice(List<String> p, int months) {
-        return "¡Hola " + p.get(0) + "! 😊 Gracias por comprar en Fossiles.\n"
-                + "Tu factura " + p.get(1) + " por " + p.get(2) + " ya está lista 🧾\n"
-                + "Tu producto tiene garantía hasta el " + p.get(3) + " 🛡️\n"
-                + "Aquí puedes ver tu factura y tu garantía: " + p.get(4) + "\n"
-                + "Guarda este mensaje por si lo necesitas. ¡Que lo disfrutes mucho! 💛";
+        return "¡Hola " + p.get(0) + "! 😊\n"
+                + "Gracias por comprar en *Fossiles*.\n\n"
+                + "🧾 *Factura:* " + p.get(1) + "\n"
+                + "💰 *Total:* " + p.get(2) + "\n"
+                + "🛡️ *Garantía hasta:* " + p.get(3) + "\n\n"
+                + "👉 Mira tu factura y tu garantía aquí:\n"
+                + p.get(4) + "\n\n"
+                + "Guarda este mensaje por si lo necesitas. ¡Que lo disfrutes! 💛";
     }
 
     /**
