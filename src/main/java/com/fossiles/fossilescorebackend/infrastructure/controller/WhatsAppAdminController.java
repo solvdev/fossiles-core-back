@@ -4,7 +4,9 @@ import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaAdminService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaCampaignService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaAccessGuard;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotTools;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaInfoTopicService;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaProductPhotoService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -31,6 +33,8 @@ public class WhatsAppAdminController {
     private final WaCampaignService campaigns;
     private final WaAccessGuard guard;
     private final WaInfoTopicService infoTopics;
+    private final WaProductPhotoService productPhotos;
+    private final WaBotTools botTools;
 
     @GetMapping("/overview")
     public ResponseEntity<Map<String, Object>> overview() throws BusinessException {
@@ -192,6 +196,29 @@ public class WhatsAppAdminController {
     public ResponseEntity<List<Map<String, Object>>> warranties(@RequestParam(required = false) String search)
             throws BusinessException {
         return ResponseEntity.ok(admin.warranties(search));
+    }
+
+    // --- fotos por color
+    @GetMapping("/product-photos")
+    public ResponseEntity<List<Map<String, Object>>> productPhotoSummary() throws BusinessException {
+        return ResponseEntity.ok(productPhotos.summary());
+    }
+
+    @GetMapping("/product-photos/{productId}")
+    public ResponseEntity<Map<String, Object>> productPhotos(@PathVariable long productId) throws BusinessException {
+        guard.assertCanView();
+        return ResponseEntity.ok(productPhotos.detail(productId, botTools.colorsOf(productId)));
+    }
+
+    @PostMapping("/product-photos")
+    public ResponseEntity<Map<String, Object>> addProductPhoto(@RequestBody Map<String, Object> body) throws BusinessException {
+        return ResponseEntity.ok(productPhotos.add(body));
+    }
+
+    @DeleteMapping("/product-photos/photo/{id}")
+    public ResponseEntity<Void> deleteProductPhoto(@PathVariable long id) throws BusinessException {
+        productPhotos.delete(id);
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/lookup/products")

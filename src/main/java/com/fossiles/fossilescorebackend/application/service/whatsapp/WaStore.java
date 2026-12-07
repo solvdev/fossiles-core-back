@@ -37,6 +37,8 @@ public class WaStore {
     public static final String P_CHATBOT = "CHATBOT";
     /** Foto enviada por el bot: el enlace público va en template_params (no hay columna aparte) y el pie en body. */
     public static final String T_IMAGE = "IMAGE";
+    /** Lista desplegable de catálogo (interactiva); en body va el resumen legible de las opciones. */
+    public static final String T_LIST = "LIST";
     /** Nota interna (no se envía). */
     public static final String S_NOTE = "NOTA";
     public static final String P_MANUAL = "MANUAL";
@@ -302,6 +304,18 @@ public class WaStore {
     }
 
     /** Registra una foto ya enviada (o que falló) en la conversación. */
+    public long insertSentList(long contactId, String phone, String channel, String purpose, String summary,
+                               String metaId, String error) {
+        long id = enqueue(Draft.builder().contactId(contactId).phone(phone).channel(channel).purpose(purpose)
+                .msgType(T_LIST).body(summary).build());
+        if (metaId != null) {
+            markSent(id, metaId);
+        } else {
+            markFailed(id, error);
+        }
+        return id;
+    }
+
     public long insertSentImage(long contactId, String phone, String channel, String purpose, String link, String caption,
                                 String metaId, String error) {
         long id = enqueue(Draft.builder().contactId(contactId).phone(phone).channel(channel).purpose(purpose)

@@ -89,8 +89,7 @@ public class WhatsAppWebhookController {
             String text = switch (type) {
                 case "text" -> msg.path("text").path("body").asText("");
                 case "button" -> msg.path("button").path("text").asText("");
-                case "interactive" -> msg.path("interactive").path("button_reply").path("title").asText(
-                        msg.path("interactive").path("list_reply").path("title").asText(""));
+                case "interactive" -> interactiveText(msg.path("interactive"));
                 case "image", "video", "document", "audio", "sticker" ->
                         "[El cliente envió " + type + "]" + (msg.path(type).path("caption").isMissingNode() ? ""
                                 : " " + msg.path(type).path("caption").asText(""));
@@ -126,5 +125,25 @@ public class WhatsAppWebhookController {
                     .body("<html><body style=\"font-family:sans-serif;padding:40px\">Factura no encontrada.</body></html>");
         }
         return ResponseEntity.ok().contentType(new MediaType("text", "html", java.nio.charset.StandardCharsets.UTF_8)).body(html);
+    }
+
+    /**
+     * Respuesta a un botón o a la lista de catálogo. Las opciones del catálogo traen en su id qué eligió el cliente
+     * (PROD:nombre o CAT:categoría): se convierte en una frase clara para el bot.
+     */
+    static String interactiveText(JsonNode interactive) {
+        JsonNode list = interactive.path("list_reply");
+        if (!list.isMissingNode()) {
+            String id = list.path("id").asText("");
+            String title = list.path("title").asText("");
+            if (id.startsWith("PROD:")) {
+                return "Quiero ver «" + id.substring(5) + "» (lo elegí del catálogo)";
+            }
+            if (id.startsWith("CAT:")) {
+                return "Quiero ver el catálogo de " + id.substring(4).toLowerCase(java.util.Locale.ROOT);
+            }
+            return title;
+        }
+        return interactive.path("button_reply").path("title").asText("");
     }
 }
