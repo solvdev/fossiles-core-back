@@ -52,6 +52,17 @@ public class LeatherInventoryEntity {
     @Column(name = "updated_at")
     private LocalDateTime updatedAt;
 
+    /**
+     * Promedio móvil ponderado por pie² (costo puesto, sin IVA). Null = nunca se recibió con costo:
+     * el costeo usa el promedio de la lista. Lo crea {@code docs/sql/leather_moving_avg.sql}.
+     */
+    @Column(name = "avg_cost", precision = 14, scale = 6)
+    private BigDecimal avgCost;
+
+    /** Hora de Guatemala en que cambió {@link #avgCost}. */
+    @Column(name = "avg_cost_updated_at")
+    private LocalDateTime avgCostUpdatedAt;
+
     @PrePersist
     protected void onCreate() {
         createdAt = LocalDateTime.now();

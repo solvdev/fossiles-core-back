@@ -59,6 +59,7 @@ public class TaskLeatherDeliveryService {
     private final TaskItemRepository taskItemRepository;
     private final LeatherRequirementService leatherRequirementService;
     private final SecurityUtil securityUtil;
+    private final LeatherAverageCostService averageCostService;
 
     public boolean perProductEnabled() {
         return flag(CONFIG_PER_PRODUCT);
@@ -210,6 +211,7 @@ public class TaskLeatherDeliveryService {
             throw new BusinessException("Cuero insuficiente para " + describe(item) + " (tarea " + task.getCode()
                     + "): se necesitan " + qty + " ft² y hay " + inventory.getQuantityAvailable() + " ft² en el kardex.");
         }
+        BigDecimal stamped = LeatherAverageCostService.stamp(inventory.getAvgCost());
         inventory.setQuantityAvailable(inventory.getQuantityAvailable().subtract(qty));
         inventory.setTotalDelivered(inventory.getTotalDelivered().add(qty));
         inventoryRepository.save(inventory);
@@ -219,6 +221,8 @@ public class TaskLeatherDeliveryService {
                 .movementType(SALIDA)
                 .materialId(materialId)
                 .quantity(qty)
+                .unitCost(stamped)
+                .totalCost(stamped == null ? null : stamped.multiply(qty).setScale(2, RoundingMode.HALF_UP))
                 .expectedQuantity(expected)
                 .movementDate(GuatemalaDateTime.today())
                 .productionOrderId(lineOrderId(task, item))
@@ -273,6 +277,7 @@ public class TaskLeatherDeliveryService {
                 throw new BusinessException("Cuero insuficiente para " + describe(item) + ": se necesitan "
                         + part.qtyFt2() + " ft² y hay " + inventory.getQuantityAvailable() + " ft² en el kardex.");
             }
+            BigDecimal stamped = LeatherAverageCostService.stamp(inventory.getAvgCost());
             inventory.setQuantityAvailable(inventory.getQuantityAvailable().subtract(part.qtyFt2()));
             inventory.setTotalDelivered(inventory.getTotalDelivered().add(part.qtyFt2()));
             inventoryRepository.save(inventory);
@@ -280,6 +285,9 @@ public class TaskLeatherDeliveryService {
                     .movementType(SALIDA)
                     .materialId(part.materialId())
                     .quantity(part.qtyFt2())
+                    .unitCost(stamped)
+                    .totalCost(stamped == null ? null
+                            : stamped.multiply(part.qtyFt2()).setScale(2, RoundingMode.HALF_UP))
                     .movementDate(GuatemalaDateTime.today())
                     .productionOrderId(orderId)
                     .taskItemId(item.getId())
@@ -298,16 +306,19 @@ public class TaskLeatherDeliveryService {
         }
         LeatherInventoryEntity inventory = inventoryRepository.findByMaterialIdForUpdate(original.getMaterialId())
                 .orElseThrow(() -> new BusinessException("No hay inventario para devolver el cuero."));
-        inventory.setQuantityAvailable(inventory.getQuantityAvailable().add(original.getQuantity()));
+        BigDecimal qtyBefore = inventory.getQuantityAvailable();
+        BigDecimal stamped = original.getUnitCost();
+        inventory.setQuantityAvailable(qtyBefore.add(original.getQuantity()));
         inventory.setTotalDelivered(inventory.getTotalDelivered().subtract(original.getQuantity()));
         inventoryRepository.save(inventory);
         original.setMovementType(ANULADO);
         original.setObservations(append(original.getObservations(), "ANULADO: " + reason));
         movementRepository.saveAndFlush(original);
-        movementRepository.save(LeatherMovementEntity.builder()
+        LeatherMovementEntity reversal = movementRepository.save(LeatherMovementEntity.builder()
                 .movementType(ANULADO)
                 .materialId(original.getMaterialId())
                 .quantity(original.getQuantity())
+                .unitCost(stamped)
                 .movementDate(GuatemalaDateTime.today())
                 .productionOrderId(original.getProductionOrderId())
                 .taskItemId(original.getTaskItemId())
@@ -315,6 +326,7 @@ public class TaskLeatherDeliveryService {
                 .balanceAfter(inventory.getQuantityAvailable())
                 .createdBy(securityUtil.getCurrentUserId())
                 .build());
+        averageCostService.recordDeliveryCancel(inventory, qtyBefore, original.getQuantity(), stamped, reversal.getId());
     }
 
     // ─── Entrega por orden desde el kardex (solo con el interruptor) ──────────
