@@ -5,6 +5,7 @@ import com.fossiles.fossilescorebackend.application.service.whatsapp.WaAdminServ
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaCampaignService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaCatalogSyncService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaAccessGuard;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotTestService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotTools;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaChatbotService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaMenuImageService;
@@ -42,6 +43,7 @@ public class WhatsAppAdminController {
     private final WaChatbotService chatbot;
     private final WaMenuImageService menus;
     private final WaCatalogSyncService catalogSync;
+    private final WaBotTestService botTests;
 
     @GetMapping("/overview")
     public ResponseEntity<Map<String, Object>> overview() throws BusinessException {
@@ -89,6 +91,32 @@ public class WhatsAppAdminController {
     @PostMapping("/bot/test")
     public ResponseEntity<Map<String, Object>> testBot(@RequestBody Map<String, Object> body) throws BusinessException {
         return ResponseEntity.ok(admin.testBot(body));
+    }
+
+    // --- pruebas del bot (preguntas guardadas que se vuelven a correr)
+    @GetMapping("/bot/tests")
+    public ResponseEntity<Map<String, Object>> botTests() throws BusinessException {
+        return ResponseEntity.ok(botTests.list());
+    }
+
+    @PostMapping("/bot/tests")
+    public ResponseEntity<Map<String, Object>> saveBotTest(@RequestBody Map<String, Object> body) throws BusinessException {
+        return ResponseEntity.ok(botTests.save(body));
+    }
+
+    @DeleteMapping("/bot/tests/{id}")
+    public ResponseEntity<Map<String, Object>> deleteBotTest(@PathVariable String id) throws BusinessException {
+        return ResponseEntity.ok(botTests.delete(id));
+    }
+
+    @PostMapping("/bot/tests/{id}/run")
+    public ResponseEntity<Map<String, Object>> runBotTest(@PathVariable String id) throws BusinessException {
+        return ResponseEntity.ok(botTests.run(id));
+    }
+
+    @PostMapping("/bot/tests/reset")
+    public ResponseEntity<Map<String, Object>> resetBotTests() throws BusinessException {
+        return ResponseEntity.ok(botTests.reset());
     }
 
     // --- bitácora / cola
