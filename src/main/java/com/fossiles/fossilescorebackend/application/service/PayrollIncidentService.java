@@ -80,6 +80,9 @@ public class PayrollIncidentService {
         if (PayrollRules.GROUP_PLANTA.equals(employee.getPayGroup())) {
             return "PLANTA";
         }
+        if (PayrollRules.GROUP_KIOSCOS.equals(employee.getPayGroup())) {
+            return "KIOSCOS";
+        }
         return department != null && PayrollRules.isKiosk(department.getName(), department.getCode()) ? "KIOSCOS" : "ADMINISTRACION";
     }
 
@@ -267,14 +270,23 @@ public class PayrollIncidentService {
 
     /** No se registra ni se anula nada que caiga en una planilla ya aprobada o pagada: no cambiaría el pago. */
     private void assertPeriodsOpen(EmployeeEntity employee, LocalDate from, LocalDate to) throws BusinessException {
+        String group = employee.getPayGroup();
+        // Antes de la separación, la corrida de Administración también cerraba el período de Kioscos.
+        List<String> coveringGroups = PayrollRules.GROUP_KIOSCOS.equals(group)
+                ? List.of(PayrollRules.GROUP_KIOSCOS, PayrollRules.GROUP_ADMINISTRACION)
+                : List.of(group);
         Set<LocalDate> checked = new HashSet<>();
         for (LocalDate day = from; !day.isAfter(to); day = day.plusDays(1)) {
-            PayrollCalendar.PayDay payDay = PayrollCalendar.payDayCovering(employee.getPayGroup(), day);
+            PayrollCalendar.PayDay payDay = PayrollCalendar.payDayCovering(group, day);
             if (payDay == null || !checked.add(payDay.scheduledDate())) {
                 continue;
             }
-            PayrollRunEntity run = runRepository.findActive(employee.getPayGroup(), payDay.scheduledDate()).orElse(null);
-            if (run != null && (PayrollRunService.STATUS_APPROVED.equals(run.getStatus()) || PayrollRunService.STATUS_PAID.equals(run.getStatus()))) {
+            PayrollRunEntity run = runRepository.findActiveIn(coveringGroups, List.of(payDay.scheduledDate())).stream()
+                    .filter(candidate -> group.equals(candidate.getPayGroup()) || candidate.isIncludesKiosks())
+                    .filter(candidate -> PayrollRunService.STATUS_APPROVED.equals(candidate.getStatus())
+                            || PayrollRunService.STATUS_PAID.equals(candidate.getStatus()))
+                    .findFirst().orElse(null);
+            if (run != null) {
                 throw new BusinessException("La planilla #" + run.getId() + " (" + payDay.periodStart() + " al " + payDay.periodEnd()
                         + ") ya está " + run.getStatus().toLowerCase() + ": un aviso de esas fechas no cambiaría el pago de "
                         + EmployeeChargeService.fullName(employee) + ".");
