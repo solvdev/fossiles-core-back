@@ -120,6 +120,10 @@ public class AiChatClient {
         for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
             ObjectNode body = objectMapper.createObjectNode();
             body.put("model", model);
+            if (acceptsTemperature(model)) {
+                // Más bajo = respuestas parejas y menos inventadas; un bot de ventas no necesita creatividad.
+                body.put("temperature", 0.3);
+            }
             body.set("messages", payloadMessages);
             // En la última vuelta ya no se ofrecen herramientas: la IA tiene que contestar con lo que juntó.
             if (!toolsJson.isEmpty() && round < MAX_TOOL_ROUNDS) {
@@ -246,6 +250,12 @@ public class AiChatClient {
     }
 
     /** effort y fallbacks existen en la generación 5 de Claude; en modelos viejos darían 400. */
+    /** Los modelos de razonamiento de OpenAI (o1, o3, o4, gpt-5…) rechazan temperature distinto de 1. */
+    private static boolean acceptsTemperature(String model) {
+        String m = model == null ? "" : model.toLowerCase(Locale.ROOT);
+        return !(m.startsWith("o1") || m.startsWith("o3") || m.startsWith("o4") || m.startsWith("gpt-5"));
+    }
+
     private static boolean supportsEffortAndFallbacks(String model) {
         String m = model.toLowerCase(Locale.ROOT);
         return m.startsWith("claude-opus-5") || m.startsWith("claude-sonnet-5") || m.startsWith("claude-fable-5");

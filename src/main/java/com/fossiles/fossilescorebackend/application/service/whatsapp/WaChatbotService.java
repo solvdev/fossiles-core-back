@@ -488,6 +488,16 @@ public class WaChatbotService {
         StringBuilder sb = new StringBuilder(SCOPE_GUIDE);
         sb.append("\n\n").append(settings.get(WaSettingsService.AI_SYSTEM_PROMPT).trim());
         sb.append("\n\n").append(TOOLS_GUIDE);
+        String specialCases = settings.get(WaSettingsService.AI_SPECIAL_CASES).trim();
+        if (!specialCases.isEmpty()) {
+            sb.append("\n\nCASOS ESPECIALES (síguelos antes que CÓMO TRABAJAS cuando el mensaje encaje; nunca van contra las ")
+                    .append("REGLAS FIJAS):\n").append(specialCases);
+        }
+        String examples = settings.get(WaSettingsService.AI_EXAMPLES).trim();
+        if (!examples.isEmpty()) {
+            sb.append("\n\nEJEMPLOS DE RESPUESTAS BUENAS (imita el largo y el tono; los productos y precios de los ejemplos ")
+                    .append("no valen, esos salen siempre de las herramientas):\n").append(examples);
+        }
         String orderForm = settings.get(WaSettingsService.AI_ORDER_FORM).trim();
         if (!orderForm.isEmpty()) {
             sb.append("\n\nFORMULARIO DE PEDIDO (mándalo tal cual cuando quiera comprar):\n").append(orderForm);
