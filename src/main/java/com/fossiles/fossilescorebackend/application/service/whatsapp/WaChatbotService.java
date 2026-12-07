@@ -156,12 +156,41 @@ public class WaChatbotService {
         if (!reply.isBlank()) {
             replyNow(contactId, phone, channel, reply);
         }
+        sendCatalog(contactId, phone, channel, session.catalog());
         sendPhotos(contactId, phone, channel, session.photos());
         if (session.order() != null) {
             store.insertNote(contactId, phone, channel, "PEDIDO", session.order());
             store.addTags(contactId, List.of("PEDIDO_LISTO"));
         }
         store.setBotState(contactId, "PROCESANDO", "RESPONDIDO");
+    }
+
+    /** Botón de catálogo (mostrar_catalogo), después del texto y antes de las fotos. Respeta el modo de envío. */
+    private void sendCatalog(long contactId, String phone, String channel, WaBotTools.Catalog catalog) {
+        if (catalog == null) {
+            return;
+        }
+        String summary = catalogSummary(catalog);
+        String blocked = dispatch.blockReason(phone);
+        if (blocked != null) {
+            long id = store.enqueue(WaStore.Draft.builder().contactId(contactId).phone(phone).channel(channel)
+                    .purpose(WaStore.P_CHATBOT).msgType(WaStore.T_LIST).body(summary).build());
+            store.markSkipped(id, blocked);
+            return;
+        }
+        WhatsAppCloudClient.SendResult r = client.sendList(dispatch.phoneNumberIdFor(channel), phone, catalog);
+        store.insertSentList(contactId, phone, channel, WaStore.P_CHATBOT, summary, r.messageId(), r.error());
+    }
+
+    /** «📋 Catálogo (Ver opciones): Billetera Giorgio · Billetera Bob…» para la bitácora y el historial de la IA. */
+    static String catalogSummary(WaBotTools.Catalog catalog) {
+        List<String> titles = new ArrayList<>();
+        for (WaBotTools.Section section : catalog.sections()) {
+            for (WaBotTools.Row row : section.rows()) {
+                titles.add(row.title());
+            }
+        }
+        return "📋 Catálogo con botón «" + catalog.button() + "»: " + String.join(" · ", titles);
     }
 
     /** Fotos que pidió la IA con enviar_fotos, después de su texto. Respeta el modo de envío (TEST/OFF) como el texto. */
@@ -250,6 +279,19 @@ public class WaChatbotService {
             photos.add(Map.of("code", p.code(), "url", p.url(), "caption", p.caption()));
         }
         out.put("photos", photos);
+        if (session.catalog() != null) {
+            List<Map<String, Object>> sections = new ArrayList<>();
+            for (WaBotTools.Section section : session.catalog().sections()) {
+                List<Map<String, Object>> rows = new ArrayList<>();
+                for (WaBotTools.Row row : section.rows()) {
+                    rows.add(Map.of("id", row.id(), "title", row.title(),
+                            "description", row.description() == null ? "" : row.description()));
+                }
+                sections.add(Map.of("title", section.title(), "rows", rows));
+            }
+            out.put("catalog", Map.of("header", session.catalog().header(), "body", session.catalog().body(),
+                    "button", session.catalog().button(), "sections", sections));
+        }
         out.put("order", session.order());
         return out;
     }
@@ -384,11 +426,17 @@ public class WaChatbotService {
             «Nombre – Q precio» y una pregunta corta al final, nada más. No agregues colores, tallas, existencias, \
             descripciones ni explicaciones si no los pidió. No repitas lo que dijo el cliente ni cierres con frases de \
             cortesía largas. Si hay más opciones, dilo en pocas palabras («tengo más estilos, ¿algún precio en mente?»).
-            - CATÁLOGO: si pide el catálogo, «qué tienen», «qué modelos hay» o fotos de un tipo de producto, SIEMPRE manda \
-            fotos: usa buscar_productos con lo que pidió y luego enviar_fotos con hasta 8 estilos distintos de esa lista \
-            (los que tengan foto). Si no dijo de qué, usa mas_vendidos y manda fotos de esos. El texto va en una sola \
-            línea («Te mando algunos de nuestros cinchos 👇 ¿Te gusta alguno?»), sin lista de nombres ni precios: \
-            el nombre y el precio ya van en cada foto.
+            - CATÁLOGO: si pide el catálogo, «qué tienen», «qué modelos hay» o fotos de un tipo de producto, manda \
+            SIEMPRE el botón con mostrar_catalogo (con lo que pidió; sin filtros si no dijo de qué, así elige categoría) \
+            y además fotos: usa enviar_fotos con hasta 6 estilos de esa misma lista (los que tengan foto). El texto va \
+            en una sola línea («Te dejo el catálogo de cinchos y unas fotos 👇 ¿Te gusta alguno?»), sin lista de \
+            nombres ni precios: ya van en el botón y en cada foto.
+            - Cuando el cliente elige algo del botón te llega «Quiero ver «…» (lo elegí del catálogo)»: usa ver_colores \
+            con ese producto (manda la foto de cada color que tenga). Si eligió una categoría, usa mostrar_catalogo \
+            con esa categoría.
+            - COLORES: si pregunta en qué colores viene o quiere ver los colores de un producto, usa ver_colores. Si \
+            pide un color concreto («la Giorgio en café»), usa enviar_fotos con ese color. Si la herramienta dice que \
+            la foto es de referencia, acláralo en pocas palabras.
             - Si pregunta por un producto en particular y quiere verlo, manda solo esa foto (o 2 o 3 si son parecidos).""";
 
     String buildSystemPrompt(Long contactId) {

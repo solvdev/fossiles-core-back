@@ -6,8 +6,8 @@ Rama `feature/remarketing-chatbot-demo`. Estos son todos los SQL que necesita el
 
 | # | Script | Cuándo | Qué hace |
 |---|--------|--------|----------|
-| 1 | `01-antes-del-back-tablas-y-permisos.sql` | **Antes** de desplegar el back | Crea las 7 tablas `wa_*` con sus índices, deja el modo de envío en `OFF` y da los permisos `MARKETING.WHATSAPP.VER` / `EDITAR` a los roles de administración. |
-| 2 | `02-despues-verificar.sql` | Después del 1 (o del deploy) | Solo lectura. Debe dar 7 tablas, 2 permisos, al menos 1 rol y modo `OFF`. |
+| 1 | `01-antes-del-back-tablas-y-permisos.sql` | **Antes** de desplegar el back | Crea las 8 tablas `wa_*` con sus índices, deja el modo de envío en `OFF` y da los permisos `MARKETING.WHATSAPP.VER` / `EDITAR` a los roles de administración. |
+| 2 | `02-despues-verificar.sql` | Después del 1 (o del deploy) | Solo lectura. Debe dar 8 tablas, 2 permisos, al menos 1 rol y modo `OFF`. |
 
 Los dos se pueden correr más de una vez sin problema: el 1 usa `IF NOT EXISTS` y `NOT EXISTS`, todo dentro de `BEGIN … COMMIT`.
 Si el back sube sin el script 1, el módulo queda apagado y el resto del sistema funciona igual.

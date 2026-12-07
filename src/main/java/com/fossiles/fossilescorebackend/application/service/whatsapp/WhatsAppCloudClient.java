@@ -74,6 +74,39 @@ public class WhatsAppCloudClient {
         return post(phoneNumberId, body);
     }
 
+    /**
+     * Lista desplegable (mensaje interactivo «list»): un botón que abre secciones con opciones. Como el texto libre, solo
+     * dentro de la ventana de 24 h. Límites de Meta: 10 opciones, título 24, descripción 72, botón 20 caracteres.
+     */
+    public SendResult sendList(String phoneNumberId, String to, WaBotTools.Catalog catalog) {
+        List<Map<String, Object>> sections = new ArrayList<>();
+        for (WaBotTools.Section section : catalog.sections()) {
+            List<Map<String, Object>> rows = new ArrayList<>();
+            for (WaBotTools.Row row : section.rows()) {
+                Map<String, Object> r = new LinkedHashMap<>();
+                r.put("id", row.id());
+                r.put("title", row.title());
+                if (row.description() != null && !row.description().isBlank()) {
+                    r.put("description", row.description());
+                }
+                rows.add(r);
+            }
+            sections.add(Map.of("title", section.title(), "rows", rows));
+        }
+        Map<String, Object> interactive = new LinkedHashMap<>();
+        interactive.put("type", "list");
+        interactive.put("header", Map.of("type", "text", "text", catalog.header()));
+        interactive.put("body", Map.of("text", catalog.body()));
+        interactive.put("footer", Map.of("text", "Fossiles"));
+        interactive.put("action", Map.of("button", catalog.button(), "sections", sections));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("messaging_product", "whatsapp");
+        body.put("to", to);
+        body.put("type", "interactive");
+        body.put("interactive", interactive);
+        return post(phoneNumberId, body);
+    }
+
     /** Imagen por enlace público (Meta la descarga); como el texto libre, solo dentro de la ventana de 24 h. */
     public SendResult sendImage(String phoneNumberId, String to, String link, String caption) {
         Map<String, Object> image = new LinkedHashMap<>();

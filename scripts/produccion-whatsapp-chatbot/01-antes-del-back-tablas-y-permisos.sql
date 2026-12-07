@@ -157,4 +157,17 @@ CREATE TABLE IF NOT EXISTS wa_info_topic (
     updated_by    BIGINT
 );
 
+-- Fotos por color de cada producto (las va subiendo Marketing poco a poco). El bot las manda cuando el cliente pide
+-- ver los colores; si un color no tiene foto, manda la foto de referencia del producto (product.image_url).
+CREATE TABLE IF NOT EXISTS wa_product_photo (
+    id          BIGSERIAL PRIMARY KEY,
+    product_id  BIGINT NOT NULL REFERENCES product(id) ON DELETE CASCADE,
+    color_name  VARCHAR(80),                                  -- NULL = foto general (sin color)
+    image_url   VARCHAR(1000) NOT NULL,
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    created_at  TIMESTAMP NOT NULL DEFAULT NOW(),
+    created_by  BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_wa_product_photo_product ON wa_product_photo (product_id);
+
 COMMIT;

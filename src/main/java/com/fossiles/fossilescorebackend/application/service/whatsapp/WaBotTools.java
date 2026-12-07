@@ -91,6 +91,7 @@ public class WaBotTools {
     private final ObjectMapper objectMapper;
     private final WaSettingsService settings;
     private final WaInfoTopicService infoTopics;
+    private final WaProductPhotoService productPhotos;
 
     private volatile List<String> brands;
     private volatile String brandRegex;
@@ -106,6 +107,12 @@ public class WaBotTools {
         String handoffReason;
         /** Resumen del pedido que dejó listo el bot (registrar_pedido), para que el asesor lo confirme. */
         String order;
+        /** Lista desplegable de catálogo (mostrar_catalogo) que se manda después del texto. */
+        Catalog catalog;
+
+        public Catalog catalog() {
+            return catalog;
+        }
 
         public String order() {
             return order;
@@ -130,6 +137,16 @@ public class WaBotTools {
     }
 
     public record Photo(String code, String url, String caption) {
+    }
+
+    /** Lista desplegable de WhatsApp: un botón que abre secciones con opciones (máximo 10 opciones). */
+    public record Catalog(String header, String body, String button, List<Section> sections) {
+    }
+
+    public record Section(String title, List<Row> rows) {
+    }
+
+    public record Row(String id, String title, String description) {
     }
 
     // ------------------------------------------------------------------ definiciones
@@ -157,10 +174,30 @@ public class WaBotTools {
                         "Envía al cliente por WhatsApp la foto de cada producto, con nombre y precio. Acepta el nombre tal como "
                                 + "lo dice el cliente (no hace falta el código). Se mandan justo después de tu respuesta, así que en "
                                 + "tu texto di que ahí van las fotos. Si un nombre coincide con varios productos, te dice cuáles para "
-                                + "que preguntes. Máximo " + MAX_PHOTOS_PER_ANSWER + " fotos por respuesta.",
+                                + "que preguntes. Con «color» manda la foto de ese color si ya está cargada. Máximo "
+                                + MAX_PHOTOS_PER_ANSWER + " fotos por respuesta.",
                         schema(Map.of("productos", Map.of("type", "array", "items", Map.of("type", "string"),
-                                "description", "Nombres o códigos, p. ej. [\"billetera Giorgio\", \"cincho Bob\"].")),
+                                "description", "Nombres o códigos, p. ej. [\"billetera Giorgio\", \"cincho Bob\"]."),
+                                "color", prop("string", "Color que pidió el cliente (opcional), p. ej. «café».")),
                                 List.of("productos"))),
+                new AiChatClient.ToolDef("mostrar_catalogo",
+                        "Manda un botón de WhatsApp que abre una lista desplegable con el catálogo (máximo 10 opciones). Sin "
+                                + "filtros muestra las categorías; con texto, categoría, para quién o precio muestra esos productos. "
+                                + "Úsala SIEMPRE que pidan el catálogo, «qué tienen», «qué modelos hay» o «muéstrame billeteras». "
+                                + "Lo que el cliente elija te llega como su siguiente mensaje («Quiero ver …»): entonces usa "
+                                + "ver_colores con ese producto, o mostrar_catalogo con esa categoría.",
+                        schema(Map.of(
+                                "texto", prop("string", "Estilo, nombre o color que busca (p. ej. «billetera de dama», «café»)."),
+                                "categoria", prop("string", "Categoría, p. ej. CINCHOS, BILLETERAS, BOLSOS, LLAVEROS."),
+                                "para", prop("string", "CABALLERO, DAMA, UNISEX, NIÑO o NIÑA."),
+                                "precio_min", prop("number", "Precio mínimo en quetzales."),
+                                "precio_max", prop("number", "Precio máximo en quetzales.")), List.of())),
+                new AiChatClient.ToolDef("ver_colores",
+                        "Colores en que se fabrica un producto y manda la foto de cada color que ya esté cargada (si ninguno "
+                                + "tiene, manda la foto de referencia). Úsala cuando pregunten «¿en qué colores viene?», «quiero ver "
+                                + "la billetera Giorgio y sus colores» o cuando elijan un producto del catálogo.",
+                        schema(Map.of("producto", prop("string", "Nombre como lo dice el cliente o código.")),
+                                List.of("producto"))),
                 new AiChatClient.ToolDef("formas_pago_y_envio",
                         "Formas de pago, paqueterías y costo de envío que se usan en las ventas en línea, y cuántos días tarda "
                                 + "en despacharse un pedido (si hay en bodega y si se fabrica), según los pedidos reales recientes.",
@@ -240,7 +277,11 @@ public class WaBotTools {
                 case "buscar_productos" -> searchProducts(text(args, "texto"), text(args, "categoria"), text(args, "para"),
                         number(args, "precio_min"), number(args, "precio_max"));
                 case "ver_producto" -> productDetail(firstText(args, "producto", "codigo", "nombre"));
-                case "enviar_fotos" -> queuePhotos(session, firstNode(args, "productos", "codigos", "producto", "codigo", "nombre"));
+                case "enviar_fotos" -> queuePhotos(session, firstNode(args, "productos", "codigos", "producto", "codigo", "nombre"),
+                        text(args, "color"));
+                case "mostrar_catalogo" -> showCatalog(session, text(args, "texto"), text(args, "categoria"), text(args, "para"),
+                        number(args, "precio_min"), number(args, "precio_max"));
+                case "ver_colores" -> showColors(session, firstText(args, "producto", "codigo", "nombre"));
                 case "formas_pago_y_envio" -> paymentAndShipping();
                 case "buscar_kioscos" -> kiosks(text(args, "lugar"), firstText(args, "producto", "codigo"));
                 case "pedidos_del_cliente" -> customerOrders(session);
@@ -272,14 +313,176 @@ public class WaBotTools {
 
     // ------------------------------------------------------------------ catálogo
 
-    String searchProducts(String text, String category, String audience, BigDecimal minPrice, BigDecimal maxPrice) {
+    // ------------------------------------------------------------------ catálogo con botón y fotos por color
+
+    /** Límites de las listas de WhatsApp: 10 opciones en total, título de opción 24 y descripción 72 caracteres. */
+    static final int LIST_MAX_ROWS = 10;
+
+    /**
+     * mostrar_catalogo: arma una lista desplegable de WhatsApp (botón «Ver catálogo»). Sin filtros lista las categorías;
+     * con filtros, los productos (agrupados por nombre). Lo que el cliente elija llega como su siguiente mensaje.
+     */
+    String showCatalog(Session session, String text, String category, String audience, BigDecimal minPrice, BigDecimal maxPrice) {
+        boolean noFilters = isBlank(text) && category == null && audience == null && minPrice == null && maxPrice == null;
+        if (noFilters) {
+            List<Map<String, Object>> cats = jdbc.queryForList("SELECT COALESCE(c.name, 'Otros') AS category, COUNT(DISTINCT "
+                    + pname() + ") AS n, MIN(p.sale_price) AS min_price FROM product p "
+                    + "LEFT JOIN product_category c ON c.id = p.category_id WHERE " + ACTIVE
+                    + " GROUP BY COALESCE(c.name, 'Otros') ORDER BY COUNT(*) DESC LIMIT " + LIST_MAX_ROWS);
+            if (cats.isEmpty()) {
+                return "No hay productos activos para armar el catálogo.";
+            }
+            List<Row> rows = new ArrayList<>();
+            for (Map<String, Object> c : cats) {
+                String name = String.valueOf(c.get("category"));
+                rows.add(new Row("CAT:" + name, cut(titleCase(name), 24),
+                        cut(c.get("n") + " estilos · desde " + money((BigDecimal) c.get("min_price")), 72)));
+            }
+            session.catalog = new Catalog("Catálogo Fossiles", "Elige una categoría y te mostramos los estilos 👇",
+                    "Ver catálogo", List.of(new Section("Categorías", rows)));
+            return "Se enviará después de tu respuesta un botón «Ver catálogo» con las categorías: "
+                    + String.join(", ", rows.stream().map(Row::title).toList())
+                    + ". No repitas la lista en tu texto: di en una frase que ahí abajo puede elegir.";
+        }
+        List<Map<String, Object>> found = searchRows(text, category, audience, minPrice, maxPrice, 60);
+        if (found.isEmpty()) {
+            return "No hay productos que coincidan; no se envió catálogo. Ofrece alternativas con buscar_productos.";
+        }
+        Map<String, List<Row>> byCategory = new LinkedHashMap<>();
+        int shown = 0;
+        for (Map<String, Object> r : found) {
+            if (shown >= LIST_MAX_ROWS) {
+                break;
+            }
+            String name = String.valueOf(r.get("name"));
+            BigDecimal min = (BigDecimal) r.get("min_price");
+            BigDecimal max = (BigDecimal) r.get("max_price");
+            String price = money(min) + (max != null && max.compareTo(min) != 0 ? " a " + money(max) : "");
+            if (r.get("min_discount") instanceof BigDecimal d) {
+                price += " · oferta " + money(d);
+            }
+            byCategory.computeIfAbsent(titleCase(r.get("category")), k -> new ArrayList<>())
+                    .add(new Row("PROD:" + cut(name, 180), cut(titleCase(name), 24), cut(price, 72)));
+            shown++;
+        }
+        List<Section> sections = new ArrayList<>();
+        byCategory.forEach((cat, rows) -> sections.add(new Section(cut(cat, 24), rows)));
+        String what = !isBlank(text) ? text : category != null ? category : "lo que buscas";
+        session.catalog = new Catalog("Catálogo Fossiles", "Esto tenemos de " + what.toLowerCase(Locale.ROOT)
+                + ". Toca «Ver opciones» y elige uno para ver sus fotos y colores 👇", "Ver opciones", sections);
+        int total = found.size();
+        return "Se enviará después de tu respuesta un botón «Ver opciones» con " + shown + " productos: "
+                + String.join(", ", byCategory.values().stream().flatMap(List::stream).map(Row::title).toList()) + "."
+                + (total > shown ? " Hay " + (total - shown) + " más que no caben en la lista (máximo " + LIST_MAX_ROWS
+                + "); si no ve lo que busca, pregúntale estilo, color o precio para afinar." : "")
+                + " No repitas la lista en tu texto: di en una frase que ahí abajo puede elegir.";
+    }
+
+    /**
+     * ver_colores: colores en que se fabrica un producto y la foto de cada color que ya esté cargada (wa_product_photo).
+     * Si ningún color tiene foto, manda la foto de referencia del producto.
+     */
+    String showColors(Session session, String codeOrName) {
+        if (codeOrName == null) {
+            return "Indica el producto.";
+        }
+        List<Map<String, Object>> products = findProducts(codeOrName);
+        if (products.isEmpty()) {
+            return "No encontré un producto activo con «" + codeOrName + "». Usa buscar_productos.";
+        }
+        String ambiguous = ambiguity(codeOrName, products);
+        if (ambiguous != null) {
+            return ambiguous;
+        }
+        Map<String, Object> first = products.get(0);
+        String name = titleCase(first.get("name"));
+        String price = money((BigDecimal) first.get("sale_price"));
+        List<Long> ids = products.stream().map(p -> ((Number) p.get("id")).longValue()).toList();
+        List<Map<String, Object>> photos = productPhotos.photosOf(ids);
+
+        // Colores: los que se fabrican + los que ya tienen foto cargada (por si Marketing subió uno extra).
+        Map<String, String> colors = new LinkedHashMap<>();
+        for (String c : productionColors(first)) {
+            colors.put(WaChatbotService.plain(c), c);
+        }
+        for (Map<String, Object> ph : photos) {
+            if (ph.get("color_name") != null) {
+                colors.putIfAbsent(WaChatbotService.plain(ph.get("color_name").toString()), titleCase(ph.get("color_name")));
+            }
+        }
+        List<String> withPhoto = new ArrayList<>();
+        List<String> withoutPhoto = new ArrayList<>();
+        for (Map.Entry<String, String> color : colors.entrySet()) {
+            Map<String, Object> photo = photos.stream()
+                    .filter(ph -> ph.get("color_name") != null
+                            && WaChatbotService.plain(ph.get("color_name").toString()).equals(color.getKey()))
+                    .findFirst().orElse(null);
+            if (photo != null && session.photos.size() < MAX_PHOTOS_PER_ANSWER) {
+                session.photos.add(new Photo(String.valueOf(first.get("code")), String.valueOf(photo.get("image_url")),
+                        name + " · " + color.getValue() + " · " + price));
+                withPhoto.add(color.getValue());
+            } else {
+                withoutPhoto.add(color.getValue());
+            }
+        }
+        StringBuilder sb = new StringBuilder(name).append(" (").append(price).append(")");
+        sb.append(colors.isEmpty() ? ": no tiene colores registrados." : " se fabrica en: " + String.join(", ", colors.values()) + ".");
+        if (!withPhoto.isEmpty()) {
+            sb.append(" Se enviarán después de tu respuesta las fotos de: ").append(String.join(", ", withPhoto)).append(".");
+        }
+        if (withPhoto.isEmpty()) {
+            String general = photos.stream().filter(ph -> ph.get("color_name") == null)
+                    .map(ph -> String.valueOf(ph.get("image_url"))).findFirst()
+                    .orElse(isUrl(first.get("image_url")) ? String.valueOf(first.get("image_url")) : null);
+            if (general != null && session.photos.size() < MAX_PHOTOS_PER_ANSWER) {
+                session.photos.add(new Photo(String.valueOf(first.get("code")), general, name + " · " + price));
+                sb.append(" Todavía no hay fotos por color: se enviará la foto de referencia del producto;")
+                        .append(" di que es de referencia y que los colores son los de la lista.");
+            } else {
+                sb.append(" No hay fotos cargadas; no prometas fotos.");
+            }
+        } else if (!withoutPhoto.isEmpty()) {
+            sb.append(" Sin foto todavía: ").append(String.join(", ", withoutPhoto))
+                    .append(" (esos colores sí se fabrican; no prometas su foto).");
+        }
+        return sb.toString();
+    }
+
+    /** Foto de un color concreto para enviar_fotos con «color»; null si ese color no tiene foto cargada. */
+    private String colorPhoto(List<Long> productIds, String color) {
+        String wanted = WaChatbotService.plain(color);
+        return productPhotos.photosOf(productIds).stream()
+                .filter(ph -> ph.get("color_name") != null
+                        && WaChatbotService.plain(ph.get("color_name").toString()).contains(wanted))
+                .map(ph -> String.valueOf(ph.get("image_url"))).findFirst().orElse(null);
+    }
+
+    /** Colores de un producto (para la pantalla de fotos por color). */
+    public List<String> colorsOf(long productId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT p.id, p.cincho_type, p.cincho_for_kids, "
+                + "COALESCE(c.name, 'sin categoría') AS category FROM product p "
+                + "LEFT JOIN product_category c ON c.id = p.category_id WHERE p.id = ?", productId);
+        return rows.isEmpty() ? List.of() : productionColors(rows.get(0));
+    }
+
+    private static String cut(String value, int max) {
+        if (value == null) {
+            return "";
+        }
+        return value.length() <= max ? value : value.substring(0, max - 1).trim() + "…";
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    /** Productos agrupados por nombre que coinciden con la búsqueda (lo usan buscar_productos y mostrar_catalogo). */
+    private List<Map<String, Object>> searchRows(String text, String category, String audience, BigDecimal minPrice,
+                                                 BigDecimal maxPrice, int limit) {
         Set<String> words = nameWords(text);
         String exactCode = text == null ? null : text.trim().toUpperCase(Locale.ROOT);
         if (words.isEmpty() && exactCode != null && exactCode.length() < 4) {
             exactCode = exactCode.isEmpty() ? null : exactCode;
-        }
-        if (words.isEmpty() && exactCode == null && category == null && audience == null && minPrice == null && maxPrice == null) {
-            return categorySummary();
         }
         List<Object> args = new ArrayList<>();
         StringBuilder score = new StringBuilder("0");
@@ -312,7 +515,7 @@ public class WaBotTools {
             args.add(maxPrice);
         }
         boolean hasText = !words.isEmpty() || exactCode != null;
-        List<Map<String, Object>> rows = jdbc.queryForList("WITH m AS (SELECT p.id, p.code, " + pname() + " AS name, p.sale_price, p.discounted_price, "
+        return jdbc.queryForList("WITH m AS (SELECT p.id, p.code, " + pname() + " AS name, p.sale_price, p.discounted_price, "
                 + "p.image_url, " + AUDIENCE_LABEL + " AS audience_label, p.cincho_type, COALESCE(c.name, 'sin categoría') AS category, (" + score + ") AS score "
                 + "FROM product p LEFT JOIN product_category c ON c.id = p.category_id WHERE " + where + ") "
                 + "SELECT m.category, m.name, COUNT(*) AS n, STRING_AGG(m.code, ', ' ORDER BY m.code) AS codes, "
@@ -323,7 +526,14 @@ public class WaBotTools {
                 + "WHERE ks.product_id = ANY(ARRAY_AGG(m.id)) AND ks.current_stock > 0 AND " + REAL_KIOSK + ") AS kiosks, "
                 + "MAX(m.score) AS score, COUNT(*) OVER () AS total_groups FROM m "
                 + (hasText ? "WHERE m.score > 0 " : "")
-                + "GROUP BY m.category, m.name ORDER BY MAX(m.score) DESC, m.category, m.name LIMIT " + MAX_GROUPS, args.toArray());
+                + "GROUP BY m.category, m.name ORDER BY MAX(m.score) DESC, m.category, m.name LIMIT " + limit, args.toArray());
+    }
+
+    String searchProducts(String text, String category, String audience, BigDecimal minPrice, BigDecimal maxPrice) {
+        if (isBlank(text) && category == null && audience == null && minPrice == null && maxPrice == null) {
+            return categorySummary();
+        }
+        List<Map<String, Object>> rows = searchRows(text, category, audience, minPrice, maxPrice, MAX_GROUPS);
         if (rows.isEmpty()) {
             return "No hay productos activos que coincidan. Resumen del catálogo para ofrecer alternativas:\n" + categorySummary();
         }
@@ -464,7 +674,7 @@ public class WaBotTools {
 
     // ------------------------------------------------------------------ fotos
 
-    String queuePhotos(Session session, JsonNode requested) {
+    String queuePhotos(Session session, JsonNode requested, String color) {
         List<String> wanted = new ArrayList<>();
         if (requested != null && requested.isArray()) {
             requested.forEach(c -> wanted.add(c.asText("").trim()));
@@ -488,6 +698,20 @@ public class WaBotTools {
                 ambiguous.add(many);
                 continue;
             }
+            if (color != null && !color.isBlank()) {
+                List<Long> ids = products.stream().map(p -> ((Number) p.get("id")).longValue()).toList();
+                String url = colorPhoto(ids, color);
+                Map<String, Object> p0 = products.get(0);
+                if (url != null && session.photos.size() < MAX_PHOTOS_PER_ANSWER
+                        && session.photos.stream().noneMatch(ph -> ph.url().equals(url))) {
+                    session.photos.add(new Photo(String.valueOf(p0.get("code")), url, titleCase(p0.get("name")) + " · "
+                            + titleCase(color) + " · " + money((BigDecimal) p0.get("sale_price"))));
+                    queued.add(p0.get("name") + " en " + color);
+                    continue;
+                }
+                missing.add(p0.get("name") + " en " + color + " (todavía no hay foto de ese color; va la de referencia, "
+                        + "dilo así)");
+            }
             // Un mismo nombre puede tener varios códigos (colores/variantes): hasta 3 fotos distintas.
             Set<String> urls = new LinkedHashSet<>();
             int before = session.photos.size();
@@ -508,7 +732,18 @@ public class WaBotTools {
                 queued.add(p.get("name") + " (" + code + ")");
             }
             if (session.photos.size() == before && urls.isEmpty()) {
-                missing.add(products.get(0).get("name") + " (no tiene foto cargada)");
+                // Sin foto de referencia: usa la primera foto cargada en «fotos por color», si hay.
+                List<Long> ids = products.stream().map(p -> ((Number) p.get("id")).longValue()).toList();
+                Map<String, Object> any = productPhotos.photosOf(ids).stream().findFirst().orElse(null);
+                Map<String, Object> p0 = products.get(0);
+                if (any != null && session.photos.size() < MAX_PHOTOS_PER_ANSWER) {
+                    String c = any.get("color_name") == null ? "" : " · " + titleCase(any.get("color_name"));
+                    session.photos.add(new Photo(String.valueOf(p0.get("code")), String.valueOf(any.get("image_url")),
+                            titleCase(p0.get("name")) + c + " · " + money((BigDecimal) p0.get("sale_price"))));
+                    queued.add(p0.get("name") + c);
+                } else {
+                    missing.add(p0.get("name") + " (no tiene foto cargada)");
+                }
             }
         }
         StringBuilder sb = new StringBuilder();
