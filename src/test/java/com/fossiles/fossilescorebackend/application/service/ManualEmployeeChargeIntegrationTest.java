@@ -1,5 +1,8 @@
 package com.fossiles.fossilescorebackend.application.service;
 
+import com.fossiles.fossilescorebackend.infrastructure.util.PayrollRules;
+import static org.mockito.Mockito.when;
+
 import com.fossiles.fossilescorebackend.application.dto.request.EmployeeChargeCreateRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.PayrollRunCreateRequest;
 import com.fossiles.fossilescorebackend.application.dto.response.EmployeeChargeResponse;
@@ -55,6 +58,7 @@ class ManualEmployeeChargeIntegrationTest {
 
     @BeforeEach
     void fixture() {
+        when(guard.requireRunSections()).thenReturn(PayrollRules.PAY_GROUPS);
         LocalDate from = LocalDate.of(2026, 1, 1);
         parameters.saveAll(List.of(
                 param(PayrollParameters.IGSS_LABORAL_PCT, "4.83", from), param(PayrollParameters.IGSS_PATRONAL_PCT, "10.67", from),
@@ -124,7 +128,17 @@ class ManualEmployeeChargeIntegrationTest {
         doThrow(new AccessDeniedException("No tiene permiso")).when(guard).assertCanCreateCharges();
         assertThatThrownBy(() -> chargeService.createManual(request(operator, "OTRO", "100")))
                 .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(chargeService::employeeOptions).isInstanceOf(AccessDeniedException.class);
         assertThat(charges.findAll()).isEmpty();
+    }
+
+    @Test
+    void chargeEmployeeOptionsDoNotDependOnPayrollSectionAndExcludeInactiveEmployees() {
+        clerk.setStatus("inactive");
+        employees.save(clerk);
+        when(guard.requireRunSections()).thenReturn(java.util.Set.of());
+        assertThat(chargeService.employeeOptions()).containsExactly(
+                new EmployeeChargeService.EmployeeOption(operator.getId(), EmployeeChargeService.fullName(operator), "PLANTA"));
     }
 
     @Test
