@@ -9,7 +9,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -860,10 +859,13 @@ public class WaBotTools {
         List<Map<String, Object>> pays = jdbc.queryForList("SELECT REGEXP_REPLACE(UPPER(payment_method), '_(PAGADO|PENDIENTE|LISTO)$', '') "
                 + "AS method, COUNT(*) AS n FROM online_sale WHERE payment_method IS NOT NULL AND sale_date >= ? "
                 + "AND COALESCE(status, '') NOT IN ('ANULADA') GROUP BY 1 ORDER BY 2 DESC", sixMonths);
-        long payTotal = pays.stream().mapToLong(r -> ((Number) r.get("n")).longValue()).sum();
+        // Solo qué formas hay (de la más usada a la menos): sin conteos ni porcentajes, que son cifras del negocio.
+        Set<String> payLabels = new LinkedHashSet<>();
         for (Map<String, Object> r : pays) {
-            sb.append("\n- ").append(paymentLabel(String.valueOf(r.get("method")))).append(" (")
-                    .append(pct(((Number) r.get("n")).longValue(), payTotal)).append(" de los pedidos)");
+            payLabels.add(paymentLabel(String.valueOf(r.get("method"))));
+        }
+        for (String label : payLabels) {
+            sb.append("\n- ").append(label);
         }
 
         sb.append("\n\nPaqueterías y costo de envío cobrado (últimos 3 meses):");
@@ -881,11 +883,13 @@ public class WaBotTools {
             if (n * 20 < carrierTotals.get(c)) {
                 continue; // menos del 5 %: casos sueltos
             }
-            byCarrier.computeIfAbsent(c, x -> new ArrayList<>())
-                    .add(money((BigDecimal) r.get("cost")) + " en " + pct(n, carrierTotals.get(c)));
+            // Los costos van del más común al menos común (la consulta ya los ordena), sin porcentajes.
+            byCarrier.computeIfAbsent(c, x -> new ArrayList<>()).add(money((BigDecimal) r.get("cost")));
         }
         for (Map.Entry<String, List<String>> e : byCarrier.entrySet()) {
-            sb.append("\n- ").append(carrierLabel(e.getKey())).append(": ").append(String.join(", ", e.getValue()));
+            List<String> costs = e.getValue();
+            sb.append("\n- ").append(carrierLabel(e.getKey())).append(": ").append(costs.get(0))
+                    .append(costs.size() > 1 ? " (el más común; también " + String.join(", ", costs.subList(1, costs.size())) + ")" : "");
         }
         sb.append("\nSi hay más de un costo y la INFORMACIÓN DE LA TIENDA no dice cuándo aplica cada uno, menciona el más "
                 + "común y que el asesor lo confirma al cerrar.");
@@ -1743,12 +1747,6 @@ public class WaBotTools {
         return lower.isEmpty() ? lower : Character.toUpperCase(lower.charAt(0)) + lower.substring(1);
     }
 
-    private static String pct(long part, long total) {
-        if (total == 0) {
-            return "0 %";
-        }
-        return BigDecimal.valueOf(part * 100.0 / total).setScale(0, RoundingMode.HALF_UP) + " %";
-    }
 
     private static String money(BigDecimal value) {
         return WaKioskRemarketingService.money(value);
