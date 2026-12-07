@@ -90,6 +90,21 @@ public class WaSettingsService {
     public static final String AI_PRICE_OUTPUT_PER_M = "AI_PRICE_OUTPUT_PER_M";
     /** Días después de un mensaje en que una compra del mismo celular cuenta como venta generada. */
     public static final String RESULTS_ATTRIBUTION_DAYS = "RESULTS_ATTRIBUTION_DAYS";
+    /** Código de cliente (el de la garantía) como descuento en la siguiente compra. Siempre con el mismo celular. */
+    public static final String CODE_DISCOUNT_ENABLED = "CODE_DISCOUNT_ENABLED";
+    /** PERCENT o AMOUNT. */
+    public static final String CODE_DISCOUNT_TYPE = "CODE_DISCOUNT_TYPE";
+    public static final String CODE_DISCOUNT_VALUE = "CODE_DISCOUNT_VALUE";
+    /** Compra mínima en Q (0 = sin mínimo). */
+    public static final String CODE_MIN_PURCHASE = "CODE_MIN_PURCHASE";
+    /** Días que vale el código desde la compra original (0 = no vence). */
+    public static final String CODE_VALID_DAYS = "CODE_VALID_DAYS";
+    /** Veces que se puede usar (0 = sin límite). */
+    public static final String CODE_MAX_USES = "CODE_MAX_USES";
+    /** true = se suma a la promoción vigente; false = se aplica el que dé más descuento. */
+    public static final String CODE_COMBINES_PROMOS = "CODE_COMBINES_PROMOS";
+    /** Prefijo de los códigos nuevos (FOS → FOS-7K3P). */
+    public static final String CODE_PREFIX = "CODE_PREFIX";
 
     public static final Set<String> SECRET_KEYS = Set.of(ACCESS_TOKEN, APP_SECRET, AI_API_KEY);
 
@@ -182,6 +197,14 @@ public class WaSettingsService {
         DEFAULTS.put(AI_PRICE_INPUT_PER_M, "");
         DEFAULTS.put(AI_PRICE_OUTPUT_PER_M, "");
         DEFAULTS.put(RESULTS_ATTRIBUTION_DAYS, "14");
+        DEFAULTS.put(CODE_DISCOUNT_ENABLED, "false");
+        DEFAULTS.put(CODE_DISCOUNT_TYPE, "PERCENT");
+        DEFAULTS.put(CODE_DISCOUNT_VALUE, "10");
+        DEFAULTS.put(CODE_MIN_PURCHASE, "0");
+        DEFAULTS.put(CODE_VALID_DAYS, "90");
+        DEFAULTS.put(CODE_MAX_USES, "1");
+        DEFAULTS.put(CODE_COMBINES_PROMOS, "false");
+        DEFAULTS.put(CODE_PREFIX, "FOS");
     }
 
     private final JdbcTemplate jdbc;

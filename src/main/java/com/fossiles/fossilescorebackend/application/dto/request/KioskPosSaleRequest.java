@@ -64,6 +64,8 @@ public class KioskPosSaleRequest {
     private String shippingSheetNumber;
     /** Nombre para saludar por WhatsApp (si la factura va a CF). */
     private String whatsappName;
+    /** Código de cliente (FOS-7K3P) de una compra anterior: descuento si es del mismo celular ({@link #phone}). */
+    private String customerCode;
 
     @NotEmpty(message = "Debes agregar al menos un producto.")
     @Valid

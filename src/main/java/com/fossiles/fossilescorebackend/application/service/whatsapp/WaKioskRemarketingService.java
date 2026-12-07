@@ -51,6 +51,7 @@ public class WaKioskRemarketingService {
     private final WaStore store;
     private final ObjectMapper objectMapper;
     private final PlatformTransactionManager transactionManager;
+    private final WaCustomerCodeService codes;
 
     // ------------------------------------------------------------------ ganchos (llamados desde POS / FEL)
 
@@ -81,6 +82,8 @@ public class WaKioskRemarketingService {
         afterCommit("anulación venta " + saleId, () -> {
             store.cancelForSource(SOURCE, saleId, "Venta anulada");
             jdbc.update("UPDATE wa_warranty SET status = 'ANULADA' WHERE kiosk_sale_id = ?", saleId);
+            // Si en esta venta se usó un código de cliente, el uso se revierte y el código vuelve a servir.
+            codes.revertSale(WaCustomerCodeService.CH_KIOSCO, saleId, "Venta anulada");
         });
     }
 
@@ -140,9 +143,10 @@ public class WaKioskRemarketingService {
                 "POS: dio su celular en la venta " + sale.get("sale_number"));
         Integer exists = jdbc.queryForObject("SELECT COUNT(*) FROM wa_warranty WHERE kiosk_sale_id = ?", Integer.class, saleId);
         if (exists == null || exists == 0) {
-            jdbc.update("INSERT INTO wa_warranty (kiosk_sale_id, contact_id, token, customer_name, phone, sale_number, "
-                            + "status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'PENDIENTE_FACTURA', ?)",
-                    saleId, contactId, newToken(), contactName, phone, sale.get("sale_number"), LocalDateTime.now());
+            jdbc.update("INSERT INTO wa_warranty (kiosk_sale_id, contact_id, token, code, customer_name, phone, sale_number, "
+                            + "status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDIENTE_FACTURA', ?)",
+                    saleId, contactId, newToken(), codes.newCode(), contactName, phone, sale.get("sale_number"),
+                    LocalDateTime.now());
         }
         // Si la factura ya estaba certificada (p. ej. se reenvió el contacto después), activar de una vez.
         if ("CERTIFIED".equals(sale.get("fel_status"))) {
@@ -181,11 +185,14 @@ public class WaKioskRemarketingService {
         String name = greetingName((String) warranty.get("customer_name"));
 
         if (settings.getBool(WaSettingsService.INVOICE_ENABLED) && !store.existsForSource(SOURCE, saleId, WaStore.P_INVOICE)) {
+            String code = warranty.get("code") == null ? "" : warranty.get("code").toString();
             List<String> params = List.of(
                     name,
                     invoiceLabel,
                     money((BigDecimal) sale.get("total_amount")),
                     end.format(DATE),
+                    // {{5}}: código de cliente (reclama la garantía con él y, si está activo, es su descuento).
+                    code.isEmpty() ? "-" : code,
                     // El enlace va en el botón «Ver Factura» de la plantilla, no en el texto.
                     WhatsAppCloudClient.BUTTON_PREFIX + warrantyUrl((String) warranty.get("token")));
             store.enqueue(WaStore.Draft.builder()
@@ -240,6 +247,11 @@ public class WaKioskRemarketingService {
             String offer = rule.get("offer_text") != null && !rule.get("offer_text").toString().isBlank()
                     ? rule.get("offer_text").toString()
                     : money((BigDecimal) rule.get("target_price"));
+            // Recordatorio del código: «usa tu código FOS-7K3P y llévate 10 % de descuento» (solo si está activo).
+            String code = codes.codeOfKioskSale(saleId);
+            if (code != null && codes.enabled()) {
+                offer = offer + " · usa tu código " + code + " en el kiosco y llévate " + codes.benefitText();
+            }
             List<String> params = List.of(
                     name,
                     niceProduct((String) matched.get("product_name")),
@@ -327,8 +339,9 @@ public class WaKioskRemarketingService {
                 + "Gracias por comprar en *Fossiles*.\n\n"
                 + "🧾 *Factura:* " + p.get(1) + "\n"
                 + "💰 *Total:* " + p.get(2) + "\n"
-                + "🛡️ *Garantía hasta:* " + p.get(3) + "\n\n"
-                + "👉 Mira tu factura y tu garantía aquí.\n\n"
+                + "🛡️ *Garantía hasta:* " + p.get(3) + "\n"
+                + "🔑 *Tu código de cliente:* " + p.get(4) + "\n\n"
+                + "👉 Mira tu factura y tu garantía aquí. Con tu código reclamas la garantía sin la factura impresa.\n\n"
                 + "Guarda este mensaje por si lo necesitas. ¡Que lo disfrutes! 💛";
     }
 

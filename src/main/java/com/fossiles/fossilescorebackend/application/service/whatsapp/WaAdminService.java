@@ -468,18 +468,20 @@ public class WaAdminService {
 
     public List<Map<String, Object>> warranties(String search) throws BusinessException {
         guard.assertCanView();
-        StringBuilder sql = new StringBuilder("SELECT w.*, l.name AS kiosk_name FROM wa_warranty w "
+        StringBuilder sql = new StringBuilder("SELECT w.*, l.name AS kiosk_name, (SELECT COUNT(*) FROM wa_code_redemption r "
+                + "WHERE r.warranty_id = w.id AND r.reverted_at IS NULL) AS code_uses FROM wa_warranty w "
                 + "LEFT JOIN kiosk_sale s ON s.id = w.kiosk_sale_id LEFT JOIN locations l ON l.id = s.kiosk_location_id WHERE 1=1");
         List<Object> args = new ArrayList<>();
         if (notBlank(search)) {
             sql.append(" AND (w.phone LIKE ? OR UPPER(COALESCE(w.customer_name,'')) LIKE ? OR w.sale_number LIKE ? "
-                    + "OR COALESCE(w.invoice_label,'') LIKE ?)");
+                    + "OR COALESCE(w.invoice_label,'') LIKE ? OR REPLACE(UPPER(COALESCE(w.code,'')), '-', '') LIKE ?)");
             String s = "%" + search.trim().toUpperCase() + "%";
             String digits = search.replaceAll("\\D", "");
             args.add(digits.length() >= 3 ? "%" + digits + "%" : "-");
             args.add(s);
             args.add(s);
             args.add(s);
+            args.add("%" + search.toUpperCase().replaceAll("[^A-Z0-9]", "") + "%");
         }
         sql.append(" ORDER BY w.id DESC LIMIT 500");
         return jdbc.queryForList(sql.toString(), args.toArray());

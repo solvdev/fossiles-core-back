@@ -25,6 +25,7 @@ public class WaPublicPageService {
 
     private final JdbcTemplate jdbc;
     private final WaSettingsService settings;
+    private final WaCustomerCodeService codes;
 
     @Value("${fel.emission.nit-emisor:}")
     private String nitEmisor;
@@ -96,8 +97,9 @@ public class WaPublicPageService {
                 <div class="h">Fossiles</div><h1>¡Hola %s! Gracias por tu compra</h1>
                 <div class="c"><div class="k">Garantía</div><div class="v">%s</div>
                 <div class="k">Vigente hasta</div><div class="v">%s</div>
-                <p class="n">Cubre defectos de fabricación por %s meses desde la compra. Para hacerla válida lleva el producto y
-                esta factura a cualquier kiosco Fossiles. No cubre desgaste normal, golpes ni mal uso.</p></div>
+                %s
+                <p class="n">Cubre defectos de fabricación por %s meses desde la compra. Para hacerla válida lleva el producto a
+                cualquier kiosco Fossiles y da tu código de cliente o tu celular. No cubre desgaste normal, golpes ni mal uso.</p></div>
                 <div class="c"><div class="k">Factura</div><div class="v">%s</div>
                 <div class="k">Fecha · Kiosco</div><div class="v">%s · %s</div>
                 <table>%s<tr class="t"><td>Total</td><td></td><td class="r">%s</td></tr></table></div>
@@ -105,10 +107,24 @@ public class WaPublicPageService {
                 </div></body></html>"""
                 .formatted(esc(WaKioskRemarketingService.greetingName(name)), badge,
                         ends == null ? "Se activa al certificar la factura" : ends.format(DATE),
+                        codeHtml(w.get("code")),
                         settings.getInt(WaSettingsService.WARRANTY_MONTHS, 3),
                         esc(String.valueOf(w.get("invoice_label") == null ? w.get("sale_number") : w.get("invoice_label"))),
                         saleDate, esc(String.valueOf(w.get("kiosk_name"))), rowsHtml,
                         WaKioskRemarketingService.money((BigDecimal) w.get("sale_total")), satLink);
+    }
+
+    /** Código de cliente: con él reclama la garantía (y, si está activo, es su descuento en la siguiente compra). */
+    private String codeHtml(Object code) {
+        if (code == null || code.toString().isBlank()) {
+            return "";
+        }
+        String benefit = codes.enabled()
+                ? "<p class=\"n\">Úsalo en tu siguiente compra en cualquier kiosco y llévate " + esc(codes.benefitText())
+                + " (solo con este mismo celular).</p>"
+                : "";
+        return "<div class=\"k\">Tu código de cliente</div><div class=\"v\" style=\"font-size:22px;letter-spacing:.08em\">"
+                + esc(code.toString()) + "</div>" + benefit;
     }
 
     private static String qty(Object value) {

@@ -158,7 +158,68 @@ public class WaResultsService {
                 """, p));
 
         out.put("ai", aiUsage(named, p));
+        out.put("codes", codes(named, p));
         return out;
+    }
+
+    /**
+     * Código de cliente: emitidos contra usados, ventas y descuento que trajeron, por kiosco y por el mensaje que lo
+     * recordó antes del uso (oferta «combina con», campaña o solo la factura).
+     */
+    private Map<String, Object> codes(NamedParameterJdbcTemplate named, MapSqlParameterSource p) {
+        Map<String, Object> c = new LinkedHashMap<>();
+        try {
+            c.put("totals", named.queryForMap("""
+                    SELECT (SELECT COUNT(*) FROM wa_warranty w WHERE w.code IS NOT NULL
+                              AND w.created_at >= :from AND w.created_at < :to) AS issued,
+                           COUNT(*) AS used,
+                           COUNT(DISTINCT r.warranty_id) AS customers,
+                           COALESCE(SUM(r.sale_total), 0) AS sales_amount,
+                           COALESCE(SUM(r.discount_amount), 0) AS discount_amount,
+                           (SELECT COUNT(*) FROM wa_code_redemption x WHERE x.reverted_at IS NOT NULL
+                              AND x.created_at >= :from AND x.created_at < :to) AS reverted
+                      FROM wa_code_redemption r
+                     WHERE r.reverted_at IS NULL AND r.created_at >= :from AND r.created_at < :to
+                    """, p));
+            c.put("byKiosk", named.queryForList("""
+                    SELECT COALESCE(l.name, '—') AS kiosk, COUNT(*) AS used,
+                           COALESCE(SUM(r.sale_total), 0) AS sales_amount, COALESCE(SUM(r.discount_amount), 0) AS discount_amount
+                      FROM wa_code_redemption r
+                      LEFT JOIN kiosk_sale s ON s.id = r.sale_id AND r.channel = 'KIOSCO'
+                      LEFT JOIN locations l ON l.id = s.kiosk_location_id
+                     WHERE r.reverted_at IS NULL AND r.created_at >= :from AND r.created_at < :to
+                     GROUP BY COALESCE(l.name, '—') ORDER BY used DESC
+                    """, p));
+            c.put("bySource", named.queryForList("""
+                    SELECT src, COUNT(*) AS used, COALESCE(SUM(sale_total), 0) AS sales_amount,
+                           COALESCE(SUM(discount_amount), 0) AS discount_amount
+                      FROM (SELECT r.*, CASE
+                                WHEN EXISTS (SELECT 1 FROM wa_message m WHERE m.source_type = 'KIOSK_SALE'
+                                               AND m.source_id = w.kiosk_sale_id AND m.purpose = 'REMARKETING'
+                                               AND m.status IN ('ENVIADO', 'ENTREGADO', 'LEIDO')
+                                               AND COALESCE(m.sent_at, m.created_at) < r.created_at) THEN 'REMARKETING'
+                                WHEN EXISTS (SELECT 1 FROM wa_message m WHERE m.contact_id = r.contact_id
+                                               AND m.purpose = 'CAMPANA' AND m.status IN ('ENVIADO', 'ENTREGADO', 'LEIDO')
+                                               AND COALESCE(m.sent_at, m.created_at) < r.created_at
+                                               AND COALESCE(m.sent_at, m.created_at) >= r.created_at - MAKE_INTERVAL(days => :days))
+                                     THEN 'CAMPANA'
+                                ELSE 'FACTURA' END AS src
+                              FROM wa_code_redemption r JOIN wa_warranty w ON w.id = r.warranty_id
+                             WHERE r.reverted_at IS NULL AND r.created_at >= :from AND r.created_at < :to) x
+                     GROUP BY src ORDER BY used DESC
+                    """, p));
+            c.put("recent", named.queryForList("""
+                    SELECT r.code, r.sale_number, r.sale_total, r.discount_amount, r.created_at, r.reverted_at,
+                           w.customer_name, w.sale_number AS original_sale
+                      FROM wa_code_redemption r JOIN wa_warranty w ON w.id = r.warranty_id
+                     WHERE r.created_at >= :from AND r.created_at < :to
+                     ORDER BY r.created_at DESC LIMIT 40
+                    """, p));
+            c.put("ready", true);
+        } catch (Exception ex) {
+            c.put("ready", false); // script 01 viejo: sin wa_code_redemption
+        }
+        return c;
     }
 
     private Map<String, Object> aiUsage(NamedParameterJdbcTemplate named, MapSqlParameterSource p) {
