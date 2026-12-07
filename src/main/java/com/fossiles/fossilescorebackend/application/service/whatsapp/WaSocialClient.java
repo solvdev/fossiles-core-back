@@ -240,6 +240,15 @@ public class WaSocialClient {
             if (tokenPageId != null && !configured.isBlank() && !configured.equals(tokenPageId)) {
                 warnings.add("El token es de la página " + tokenPageId + ", pero en «Id de la página» dice " + configured + ".");
             }
+            // Con el id de app equivocado, lo que manda el sistema regresa como eco y parece que contestó una asesora.
+            String tokenApp = data.path("app_id").asText("");
+            out.put("appId", tokenApp);
+            out.put("appName", data.path("application").asText(null));
+            String configuredApp = settings.get(WaSettingsService.META_APP_ID).trim();
+            if (!tokenApp.isBlank() && !configuredApp.equals(tokenApp)) {
+                warnings.add("El token es de la app «" + data.path("application").asText("") + "» (id " + tokenApp + "), pero en «Id de la app de Meta» dice "
+                        + (configuredApp.isBlank() ? "nada" : configuredApp) + ": pon " + tokenApp + ".");
+            }
         } catch (RestClientResponseException ex) {
             // Si Meta no deja revisar el token, se sigue con la lectura de la página.
             log.warn("debug_token falló: {}", metaError(ex.getResponseBodyAsString(), ex.getStatusCode().value()));
