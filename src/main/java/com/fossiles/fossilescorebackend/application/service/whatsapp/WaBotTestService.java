@@ -38,6 +38,7 @@ public class WaBotTestService {
     private final WaSettingsService settings;
     private final WaChatbotService chatbot;
     private final AiChatClient ai;
+    private final WaAiUsageService usage;
 
     /** handoff / photos: "SI", "NO" o "" (da igual). */
     public record BotTest(String id, String title, List<String> messages, String expect, String handoff, String photos,
@@ -248,6 +249,7 @@ public class WaBotTestService {
                 Contesta SOLO con JSON en una línea: {"cumple": true o false, "motivo": "una frase en español"}.""";
         String user = "LO QUE SE ESPERA:\n" + test.expect().trim() + "\n\nCONVERSACIÓN:\n" + chat;
         AiChatClient.AiResult r = ai.chat(system, List.of(new AiChatClient.AiMessage("user", user)));
+        usage.record(WaAiUsageService.JUDGE, null, r);
         Map<String, Object> out = new LinkedHashMap<>();
         if (!r.ok() || r.text() == null) {
             out.put("ok", null);

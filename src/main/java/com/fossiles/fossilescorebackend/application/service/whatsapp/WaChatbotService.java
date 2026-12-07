@@ -53,6 +53,7 @@ public class WaChatbotService {
     private final WaOrderService orders;
     private final WaPriceGuard priceGuard;
     private final PlatformTransactionManager transactionManager;
+    private final WaAiUsageService usage;
 
     // ------------------------------------------------------------------ entrada (webhook)
 
@@ -68,18 +69,44 @@ public class WaChatbotService {
 
         String upper = text == null ? "" : text.trim().toUpperCase(Locale.ROOT);
         if (OPT_OUT_WORDS.contains(upper)) {
-            store.insertInbound(contactId, phone, channel, text, metaId, "OMITIDO");
+            if (store.insertInbound(contactId, phone, channel, text, metaId, "OMITIDO") == 0) {
+                return; // el mismo mensaje entró dos veces a la vez: el otro ya lo atendió
+            }
             store.optOut(contactId);
             replyNow(contactId, phone, channel, "Listo, ya no te enviaremos promociones. Si necesitas algo, aquí estamos.");
             return;
         }
-        Map<String, Object> contact = store.contact(contactId);
-        boolean paused = contact != null && Boolean.TRUE.equals(contact.get("bot_paused"));
+        // Pausa indefinida (pidió asesor) o una asesora contestó hace poco: el mensaje queda para ella.
+        boolean paused = WaStore.botPaused(store.contact(contactId));
         // En modo TEST/OFF el bot solo atiende a quien sí puede recibir respuesta: con el número real conectado, los
         // clientes de verdad no gastan IA ni reciben nada; sus mensajes quedan para el asesor.
         boolean canReply = dispatch.blockReason(phone) == null;
         String botState = settings.getBool(WaSettingsService.AI_ENABLED) && !paused && canReply ? "PENDIENTE" : null;
         store.insertInbound(contactId, phone, channel, text, metaId, botState);
+    }
+
+    /**
+     * Eco de un mensaje que una asesora mandó desde la app de WhatsApp Business (número en coexistencia). Se guarda en
+     * la conversación y el bot se calla en ese chat ADVISOR_PAUSE_MINUTES para no contestar encima de ella.
+     * {@code to} es el cliente.
+     */
+    public void handleAdvisorEcho(String phoneNumberId, String to, String text, String metaId) {
+        String phone = WaPhone.normalize(to);
+        if (phone == null || (metaId != null && store.outboundExists(metaId))) {
+            return; // ya guardado, o es un mensaje que mandó el propio sistema por la API
+        }
+        String channel = channelFor(phoneNumberId);
+        long contactId = store.upsertContact(phone, null, List.of(channel), null, null);
+        store.insertAdvisorEcho(contactId, phone, channel, text, metaId);
+        pauseForAdvisor(contactId);
+    }
+
+    /** Una asesora contestó (app o sistema): el bot no responde en este chat durante ADVISOR_PAUSE_MINUTES. */
+    public void pauseForAdvisor(long contactId) {
+        int minutes = settings.getInt(WaSettingsService.ADVISOR_PAUSE_MINUTES, 120);
+        if (minutes > 0) {
+            store.pauseBotUntil(contactId, LocalDateTime.now().plusMinutes(minutes));
+        }
     }
 
     public String channelFor(String phoneNumberId) {
@@ -154,12 +181,20 @@ public class WaChatbotService {
         WaBotTools.Session session = new WaBotTools.Session(contactId, phone);
         AiChatClient.AiResult result = ai.chat(system, history, tools.definitions(), (n, a) -> tools.run(session, n, a));
         if (!result.ok()) {
+            usage.record(WaAiUsageService.BOT, contactId, result);
             log.warn("Chatbot: la IA falló para {}: {}", phone, result.error());
             handoff(contactId);
             jdbc.update("UPDATE wa_message SET bot_state = 'ERROR', error = ? WHERE contact_id = ? AND bot_state = 'PROCESANDO'",
                     result.error(), contactId);
             return;
         }
+        if (WaStore.botPaused(store.contact(contactId))) {
+            // Una asesora contestó mientras la IA pensaba: esta respuesta ya no sale (pauseBotUntil marcó ASESOR).
+            usage.record(WaAiUsageService.BOT, contactId, result);
+            store.setBotState(contactId, "PROCESANDO", "ASESOR");
+            return;
+        }
+        usage.record(WaAiUsageService.BOT, contactId, result);
         if (newerPending(contactId)) {
             // El cliente volvió a escribir mientras la IA pensaba: esta respuesta ya quedó vieja. Se contesta todo junto
             // en la siguiente vuelta (así no salen dos respuestas casi iguales a dos mensajes seguidos).
@@ -231,6 +266,7 @@ public class WaChatbotService {
                 + (data.isBlank() ? "No consultaste precios en este turno." : "Lo que consultaste en este turno:\n" + data)
                 + "\nEscribe la misma respuesta con los precios correctos de esos datos; si el precio no está ahí, no lo "
                 + "menciones. Responde solo con el texto para el cliente.", history);
+        usage.record(WaAiUsageService.FIX, session.contactId, fix);
         if (fix.ok() && fix.text() != null && !fix.text().isBlank()) {
             String text = cleanReply(fix.text());
             if (text.startsWith(HANDOFF_MARK)) {
@@ -396,6 +432,7 @@ public class WaChatbotService {
         String system = buildSystemPrompt(contactId);
         WaBotTools.Session session = new WaBotTools.Session(contactId, normalizedPhone);
         AiChatClient.AiResult result = ai.chat(system, history, tools.definitions(), (n, a) -> tools.run(session, n, a));
+        usage.record(WaAiUsageService.TEST, contactId, result);
         Map<String, Object> out = new LinkedHashMap<>();
         boolean marked = result.text() != null && result.text().startsWith(HANDOFF_MARK);
         out.put("ok", result.ok());

@@ -11,6 +11,7 @@ import com.fossiles.fossilescorebackend.application.service.whatsapp.WaChatbotSe
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaMenuImageService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaInfoTopicService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaProductPhotoService;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaResultsService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -44,10 +45,21 @@ public class WhatsAppAdminController {
     private final WaMenuImageService menus;
     private final WaCatalogSyncService catalogSync;
     private final WaBotTestService botTests;
+    private final WaResultsService results;
 
     @GetMapping("/overview")
     public ResponseEntity<Map<String, Object>> overview() throws BusinessException {
         return ResponseEntity.ok(admin.overview());
+    }
+
+    /** Ventas que genera lo que se manda por WhatsApp (embudo por tipo y campañas) y costo de la IA. */
+    @GetMapping("/results")
+    public ResponseEntity<Map<String, Object>> results(
+            @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate from,
+            @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate to,
+            @RequestParam(required = false) Integer days,
+            @RequestParam(defaultValue = "false") boolean includeTest) throws BusinessException {
+        return ResponseEntity.ok(results.results(from, to, days, includeTest));
     }
 
     // --- configuración

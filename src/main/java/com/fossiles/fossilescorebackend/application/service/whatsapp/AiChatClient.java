@@ -56,7 +56,36 @@ public class AiChatClient {
     public record AiMessage(String role, String content) {
     }
 
-    public record AiResult(boolean ok, String text, String error, String provider, String model) {
+    /** inputTokens / outputTokens suman todas las vueltas de herramientas de esta respuesta. */
+    public record AiResult(boolean ok, String text, String error, String provider, String model,
+                           int inputTokens, int outputTokens, int rounds) {
+        public AiResult(boolean ok, String text, String error, String provider, String model) {
+            this(ok, text, error, provider, model, 0, 0, 0);
+        }
+
+        AiResult withUsage(Usage u) {
+            return new AiResult(ok, text, error, provider, model, u.input, u.output, u.rounds);
+        }
+    }
+
+    /** Tokens que se van juntando en las vueltas de una misma respuesta. */
+    static final class Usage {
+        int input;
+        int output;
+        int rounds;
+
+        void addOpenAi(JsonNode usage) {
+            rounds++;
+            input += usage.path("prompt_tokens").asInt(0);
+            output += usage.path("completion_tokens").asInt(0);
+        }
+
+        void addAnthropic(JsonNode usage) {
+            rounds++;
+            input += usage.path("input_tokens").asInt(0) + usage.path("cache_creation_input_tokens").asInt(0)
+                    + usage.path("cache_read_input_tokens").asInt(0);
+            output += usage.path("output_tokens").asInt(0);
+        }
     }
 
     /** Herramienta que la IA puede llamar. parameters es un JSON Schema de tipo object. */
@@ -117,6 +146,7 @@ public class AiChatClient {
             fn.put("name", t.name()).put("description", t.description());
             fn.set("parameters", objectMapper.valueToTree(t.parameters()));
         }
+        Usage usage = new Usage();
         for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
             ObjectNode body = objectMapper.createObjectNode();
             body.put("model", model);
@@ -136,7 +166,9 @@ public class AiChatClient {
                     .body(objectMapper.writeValueAsString(body))
                     .retrieve()
                     .body(String.class);
-            JsonNode message = objectMapper.readTree(response == null ? "{}" : response).path("choices").path(0).path("message");
+            JsonNode parsed = objectMapper.readTree(response == null ? "{}" : response);
+            usage.addOpenAi(parsed.path("usage"));
+            JsonNode message = parsed.path("choices").path(0).path("message");
             JsonNode calls = message.path("tool_calls");
             if (calls.isArray() && !calls.isEmpty() && runner != null) {
                 payloadMessages.add(message);
@@ -150,11 +182,11 @@ public class AiChatClient {
             }
             String text = message.path("content").asText("");
             if (text.isBlank()) {
-                return new AiResult(false, null, "La IA no devolvió texto.", provider, model);
+                return new AiResult(false, null, "La IA no devolvió texto.", provider, model).withUsage(usage);
             }
-            return new AiResult(true, text.trim(), null, provider, model);
+            return new AiResult(true, text.trim(), null, provider, model).withUsage(usage);
         }
-        return new AiResult(false, null, "La IA no terminó de responder (demasiadas consultas).", provider, model);
+        return new AiResult(false, null, "La IA no terminó de responder (demasiadas consultas).", provider, model).withUsage(usage);
     }
 
     private AiResult callAnthropic(String apiKey, String model, String baseUrl, String system, List<AiMessage> messages,
@@ -169,6 +201,7 @@ public class AiChatClient {
             tool.set("input_schema", objectMapper.valueToTree(t.parameters()));
         }
         boolean currentGen = supportsEffortAndFallbacks(model);
+        Usage usage = new Usage();
         for (int round = 0; round <= MAX_TOOL_ROUNDS; round++) {
             ObjectNode body = objectMapper.createObjectNode();
             body.put("model", model);
@@ -200,9 +233,10 @@ public class AiChatClient {
             }
             String response = request.body(objectMapper.writeValueAsString(body)).retrieve().body(String.class);
             JsonNode json = objectMapper.readTree(response == null ? "{}" : response);
+            usage.addAnthropic(json.path("usage"));
             String stop = json.path("stop_reason").asText();
             if ("refusal".equals(stop)) {
-                return new AiResult(false, null, "La IA rechazó responder este mensaje.", "ANTHROPIC", model);
+                return new AiResult(false, null, "La IA rechazó responder este mensaje.", "ANTHROPIC", model).withUsage(usage);
             }
             if ("tool_use".equals(stop) && runner != null) {
                 // El turno del asistente se devuelve tal cual (con sus bloques tool_use) y luego los resultados.
@@ -223,11 +257,11 @@ public class AiChatClient {
                 }
             }
             if (text.toString().isBlank()) {
-                return new AiResult(false, null, "La IA no devolvió texto.", "ANTHROPIC", model);
+                return new AiResult(false, null, "La IA no devolvió texto.", "ANTHROPIC", model).withUsage(usage);
             }
-            return new AiResult(true, text.toString().trim(), null, "ANTHROPIC", model);
+            return new AiResult(true, text.toString().trim(), null, "ANTHROPIC", model).withUsage(usage);
         }
-        return new AiResult(false, null, "La IA no terminó de responder (demasiadas consultas).", "ANTHROPIC", model);
+        return new AiResult(false, null, "La IA no terminó de responder (demasiadas consultas).", "ANTHROPIC", model).withUsage(usage);
     }
 
     private String runTool(ToolRunner runner, String name, JsonNode args) {
