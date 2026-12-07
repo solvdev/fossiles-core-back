@@ -200,12 +200,13 @@ public class WaSocialClient {
     /** Prueba la conexión: tipo y permisos del token, página dueña y su Instagram. */
     public Map<String, Object> check() {
         Map<String, Object> out = new LinkedHashMap<>();
-        String token = pageToken();
+        String token = rawToken();
         if (token.isBlank()) {
             out.put("ok", false);
             out.put("error", "Falta el token de la página.");
             return out;
         }
+        cachedRaw = null; // que «Probar conexión» vuelva a sacar el token de la página
         // 1) debug_token: qué es el token y qué permisos trae. No pide pages_read_engagement, así que siempre contesta.
         List<String> warnings = new ArrayList<>();
         List<String> scopes = new ArrayList<>();
@@ -227,8 +228,24 @@ public class WaSocialClient {
             out.put("tokenType", type);
             out.put("scopes", scopes);
             if (!"PAGE".equalsIgnoreCase(type)) {
-                warnings.add("El token es de tipo " + (type.isBlank() ? "desconocido" : type)
-                        + ", no de página: para mandar mensajes hace falta el token de la página (Messenger > Configuración de la API > Generar).");
+                // Token de usuario o de usuario del sistema: se usa para sacar el de la página configurada.
+                String pageId = settings.get(WaSettingsService.FB_PAGE_ID).trim();
+                if (pageId.isBlank()) {
+                    out.put("ok", false);
+                    out.put("error", "El token es de " + ("SYSTEM_USER".equalsIgnoreCase(type) ? "un usuario del sistema" : "un usuario")
+                            + ": escribe el «Id de la página de Facebook» para sacar de ahí el token de la página.");
+                    return out;
+                }
+                String derived = derivePageToken(token, pageId);
+                if (derived == null || derived.equals(token)) {
+                    out.put("ok", false);
+                    out.put("error", "El token es de " + ("SYSTEM_USER".equalsIgnoreCase(type) ? "un usuario del sistema" : "un usuario")
+                            + ", pero con él no se pudo sacar el token de la página " + pageId
+                            + ". Revisa que ese usuario tenga la página asignada (control total) y que el token traiga pages_show_list y pages_manage_metadata.");
+                    return out;
+                }
+                out.put("derivedFrom", type);
+                token = derived;
             }
             if (!scopes.contains("pages_messaging")) {
                 warnings.add("Falta el permiso pages_messaging: sin él no se pueden mandar mensajes.");
@@ -288,12 +305,63 @@ public class WaSocialClient {
         return out;
     }
 
-    private String pageToken() {
+    /** El token tal como está en Configuración (de página, de usuario o de usuario del sistema). */
+    private String rawToken() {
         String token = settings.get(WaSettingsService.FB_PAGE_TOKEN);
         if (token == null || token.isBlank()) {
             token = settings.get(WaSettingsService.ACCESS_TOKEN);
         }
         return token == null ? "" : token.trim();
+    }
+
+    private volatile String cachedRaw;
+    private volatile String cachedPageToken;
+    private volatile long cachedAt;
+
+    /**
+     * Token de página para la API de mensajes. Si en Configuración pegaron el token del usuario del sistema (el permanente
+     * del negocio), se saca de ahí el de la página configurada; un token de página sacado de uno permanente tampoco vence.
+     */
+    private String pageToken() {
+        String raw = rawToken();
+        if (raw.isBlank()) {
+            return "";
+        }
+        String pageId = settings.get(WaSettingsService.FB_PAGE_ID).trim();
+        String key = raw + "|" + pageId;
+        if (key.equals(cachedRaw) && System.currentTimeMillis() - cachedAt < 3_600_000L) {
+            return cachedPageToken;
+        }
+        String resolved = derivePageToken(raw, pageId);
+        if (resolved != null) {
+            cachedRaw = key;
+            cachedPageToken = resolved;
+            cachedAt = System.currentTimeMillis();
+            return resolved;
+        }
+        return raw;
+    }
+
+    /** Token de página derivado; el mismo token si ya es de página; null si no se pudo averiguar (se reintenta luego). */
+    private String derivePageToken(String raw, String pageId) {
+        try {
+            String debug = http.get().uri(GRAPH + version() + "/debug_token?input_token={t}", raw)
+                    .header("Authorization", "Bearer " + raw).retrieve().body(String.class);
+            String type = objectMapper.readTree(debug == null ? "{}" : debug).path("data").path("type").asText("");
+            if ("PAGE".equalsIgnoreCase(type) || pageId.isBlank()) {
+                return raw;
+            }
+            String response = http.get().uri(GRAPH + version() + "/" + pageId + "?fields=access_token")
+                    .header("Authorization", "Bearer " + raw).retrieve().body(String.class);
+            String pageToken = objectMapper.readTree(response == null ? "{}" : response).path("access_token").asText("");
+            return pageToken.isBlank() ? null : pageToken;
+        } catch (RestClientResponseException ex) {
+            log.warn("No se pudo sacar el token de la página {}: {}", pageId, metaError(ex.getResponseBodyAsString(), ex.getStatusCode().value()));
+            return null;
+        } catch (Exception ex) {
+            log.warn("No se pudo sacar el token de la página {}: {}", pageId, ex.getMessage());
+            return null;
+        }
     }
 
     private String version() {
