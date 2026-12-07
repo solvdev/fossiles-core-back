@@ -170,4 +170,27 @@ CREATE TABLE IF NOT EXISTS wa_product_photo (
 );
 CREATE INDEX IF NOT EXISTS idx_wa_product_photo_product ON wa_product_photo (product_id);
 
+-- Pedidos que toma el bot. Contra entrega en modo LIVE se vuelve venta en línea de una vez (VENTA_CREADA);
+-- depósito y VisaLink quedan en BORRADOR hasta que un asesor los confirma con el número de boleta o de
+-- autorización (ahí se crea la venta). Así ningún pedido sin pago entra a producción, al libro ni a reportes.
+CREATE TABLE IF NOT EXISTS wa_order (
+    id             BIGSERIAL PRIMARY KEY,
+    contact_id     BIGINT REFERENCES wa_contact (id),
+    phone          VARCHAR(20),
+    status         VARCHAR(20)   NOT NULL DEFAULT 'BORRADOR',   -- BORRADOR, CREANDO, VENTA_CREADA, DESCARTADO
+    payment_method VARCHAR(20)   NOT NULL,                      -- CONTRA_ENTREGA, DEPOSITO, VISALINK
+    customer_name  VARCHAR(160),
+    data           TEXT          NOT NULL,                      -- JSON con cliente, dirección y productos resueltos
+    total          NUMERIC(12,2),
+    test_mode      BOOLEAN       NOT NULL DEFAULT FALSE,        -- tomado con el modo de envío en TEST
+    online_sale_id BIGINT,
+    reference      VARCHAR(80),
+    note           TEXT,
+    error          TEXT,
+    created_at     TIMESTAMP     NOT NULL DEFAULT NOW(),
+    resolved_at    TIMESTAMP,
+    resolved_by    BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_wa_order_status ON wa_order (status, created_at);
+
 COMMIT;

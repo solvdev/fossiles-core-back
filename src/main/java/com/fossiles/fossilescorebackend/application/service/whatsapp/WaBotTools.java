@@ -106,6 +106,8 @@ public class WaBotTools {
         String handoffReason;
         /** Resumen del pedido que dejó listo el bot (registrar_pedido), para que el asesor lo confirme. */
         String order;
+        /** El mismo pedido con productos, colores y tallas ya resueltos contra el sistema (para crear la venta). */
+        BotOrder orderDraft;
         /** Catálogo nativo de WhatsApp (productos ya sincronizados al catálogo de Meta); va antes que el menú. */
         NativeCatalog nativeCatalog;
 
@@ -116,6 +118,10 @@ public class WaBotTools {
 
         public String order() {
             return order;
+        }
+
+        public BotOrder orderDraft() {
+            return orderDraft;
         }
 
         public Session(Long contactId, String phone) {
@@ -137,6 +143,20 @@ public class WaBotTools {
     }
 
     public record Photo(String code, String url, String caption) {
+    }
+
+    /** Un producto del pedido, ya buscado en el sistema (precio de hoy, con descuento si tiene). */
+    public record BotOrderItem(long productId, String code, String name, Long colorId, String colorName, String size,
+                               int quantity, BigDecimal unitPrice) {
+    }
+
+    /** paymentMethod: CONTRA_ENTREGA, DEPOSITO o VISALINK. shipping sigue la regla de ventas en línea (Q30 / Q15). */
+    public record BotOrder(String paymentMethod, String customerName, String address, String department, String directions,
+                           String phone, String phone2, String nit, String email, boolean giftWrap, String notes,
+                           List<BotOrderItem> items, BigDecimal net, BigDecimal shipping) {
+        public BigDecimal total() {
+            return net.add(shipping);
+        }
     }
 
     /** Catálogo nativo de WhatsApp: encabezado y secciones con los productos (retailerId = código en el catálogo de Meta). */
@@ -250,12 +270,19 @@ public class WaBotTools {
                                 "categoria", prop("string", "Categoría, p. ej. CINCHOS o BILLETERAS."),
                                 "para", prop("string", "CABALLERO, DAMA, UNISEX, NIÑO o NIÑA.")), List.of())),
                 new AiChatClient.ToolDef("registrar_pedido",
-                        "Deja el pedido listo para que un asesor lo confirme y cobre (no crea la venta). Úsala cuando el "
-                                + "cliente ya decidió y te dio sus datos; si falta alguno, te dice cuál pedir. Después dile que "
-                                + "un asesor le confirma total, pago y envío por aquí.",
+                        "Registra el pedido cuando el cliente ya decidió y te dio sus datos. Contra entrega queda como venta "
+                                + "confirmada; depósito y VisaLink quedan para que un asesor confirme el pago. Si falta un dato, "
+                                + "color o talla, te dice qué preguntar. Lo que le digas al cliente sale del resultado.",
                         schema(Map.ofEntries(
                                 Map.entry("nombre", prop("string", "Nombre completo de quien recibe.")),
-                                Map.entry("productos", prop("string", "Productos con color, talla (cinchos) y cantidad.")),
+                                Map.entry("productos", Map.of("type", "array", "description",
+                                        "Cada producto que pidió, con el color y la talla que eligió.",
+                                        "items", Map.of("type", "object", "properties", Map.of(
+                                                "producto", prop("string", "Nombre o código del producto."),
+                                                "color", prop("string", "Color que eligió."),
+                                                "talla", prop("string", "Talla (solo cinchos)."),
+                                                "cantidad", prop("integer", "Cantidad, 1 si no la dice.")),
+                                                "required", List.of("producto")))),
                                 Map.entry("direccion", prop("string", "Dirección exacta de entrega.")),
                                 Map.entry("departamento", prop("string", "Municipio y departamento.")),
                                 Map.entry("indicaciones", prop("string", "Referencias para encontrar la dirección.")),
@@ -263,8 +290,9 @@ public class WaBotTools {
                                 Map.entry("telefono2", prop("string", "Celular 2 (opcional).")),
                                 Map.entry("nit", prop("string", "NIT para la factura o CF.")),
                                 Map.entry("correo", prop("string", "Correo para la factura.")),
-                                Map.entry("forma_pago", prop("string",
-                                        "Contra entrega (solo efectivo), depósito/transferencia o tarjeta/VisaLink.")),
+                                Map.entry("forma_pago", Map.of("type", "string",
+                                        "enum", List.of("CONTRA_ENTREGA", "DEPOSITO", "VISALINK"),
+                                        "description", "Contra entrega (efectivo al recibir), depósito/transferencia o tarjeta por VisaLink.")),
                                 Map.entry("empaque_regalo", prop("string", "Sí o No.")),
                                 Map.entry("notas", prop("string", "Cualquier otro detalle."))),
                                 List.of("nombre", "productos", "direccion", "forma_pago"))),
@@ -1387,9 +1415,16 @@ public class WaBotTools {
     }
 
     String registerOrder(Session session, JsonNode args) {
+        String payment = paymentOf(text(args, "forma_pago"));
+        List<String> problems = new ArrayList<>();
+        List<BotOrderItem> items = resolveOrderItems(args.path("productos"), problems);
+        if (items == null) {
+            return "Pedido grande: NO lo registres. Dile en una frase que para cantidades así un asesor le arma el precio "
+                    + "por mayor y usa pasar_a_asesor.";
+        }
         Map<String, String> fields = new LinkedHashMap<>();
         fields.put("Nombre", text(args, "nombre"));
-        fields.put("Productos", text(args, "productos"));
+        fields.put("Productos", items.isEmpty() ? null : orderLines(items));
         fields.put("Dirección", text(args, "direccion"));
         fields.put("Municipio y departamento", text(args, "departamento"));
         fields.put("Indicaciones de entrega", text(args, "indicaciones"));
@@ -1397,7 +1432,7 @@ public class WaBotTools {
         fields.put("Celular 2", text(args, "telefono2"));
         fields.put("NIT", text(args, "nit"));
         fields.put("Correo", text(args, "correo"));
-        fields.put("Forma de pago", text(args, "forma_pago"));
+        fields.put("Forma de pago", payment == null ? null : PAYMENT_LABEL.get(payment));
         fields.put("Empaque de regalo", text(args, "empaque_regalo"));
         fields.put("Notas", text(args, "notas"));
         List<String> missing = new ArrayList<>();
@@ -1406,10 +1441,28 @@ public class WaBotTools {
                 missing.add(required.toLowerCase(Locale.ROOT));
             }
         }
+        if (!problems.isEmpty()) {
+            return "No se pudo registrar todavía: " + String.join("; ", problems) + ". Pregúntale al cliente en una línea "
+                    + "y vuelve a usar registrar_pedido con todo.";
+        }
         if (!missing.isEmpty()) {
             return "Faltan datos para registrar el pedido: " + String.join(", ", missing) + ". Pídeselos al cliente.";
         }
-        StringBuilder summary = new StringBuilder("Pedido listo para confirmar (lo tomó el asistente):");
+        BigDecimal net = BigDecimal.ZERO;
+        for (BotOrderItem it : items) {
+            net = net.add(it.unitPrice().multiply(BigDecimal.valueOf(it.quantity())));
+        }
+        BigDecimal shipping = "CONTRA_ENTREGA".equals(payment) ? new BigDecimal("30.00") : new BigDecimal("15.00");
+        String gift = text(args, "empaque_regalo");
+        session.orderDraft = new BotOrder(payment, text(args, "nombre"), text(args, "direccion"), text(args, "departamento"),
+                text(args, "indicaciones"), text(args, "telefono"), text(args, "telefono2"), text(args, "nit"),
+                text(args, "correo"), gift != null && WaChatbotService.plain(gift).startsWith("s"), text(args, "notas"),
+                items, net, shipping);
+        fields.put("Total", money(net.add(shipping)) + " (productos " + money(net) + " + envío " + money(shipping) + ")");
+        boolean live = "LIVE".equalsIgnoreCase(settings.get(WaSettingsService.SEND_MODE).trim());
+        boolean confirmedNow = "CONTRA_ENTREGA".equals(payment) && live;
+        StringBuilder summary = new StringBuilder(confirmedNow
+                ? "Venta contra entrega creada por el asistente:" : "Pedido por confirmar (lo tomó el asistente):");
         fields.forEach((k, v) -> {
             if (v != null) {
                 summary.append("\n").append(k).append(": ").append(v);
@@ -1419,10 +1472,24 @@ public class WaBotTools {
             summary.append("\nWhatsApp: ").append(WaPhone.pretty(session.phone));
         }
         session.order = summary.toString();
-        session.handoff = true;
-        session.handoffReason = "Pedido listo para confirmar";
-        StringBuilder out = new StringBuilder("Pedido registrado. Un asesor lo revisa, confirma el total con envío y le da los "
-                + "datos de pago por este chat. Díselo al cliente con un resumen corto de lo que pidió y agradécele.");
+        String total = money(net.add(shipping));
+        StringBuilder out;
+        if (confirmedNow) {
+            // Contra entrega: queda como venta en línea de una vez; el bot sigue atendiendo.
+            out = new StringBuilder("Pedido confirmado contra entrega. Total " + total + " (envío incluido), se paga en "
+                    + "efectivo al recibir. Díselo al cliente en una o dos líneas con lo que pidió y agradécele. No lo pases "
+                    + "a asesor.");
+        } else {
+            session.handoff = true;
+            session.handoffReason = "Pedido por confirmar pago";
+            String how = switch (payment) {
+                case "DEPOSITO" -> "le manda los datos para el depósito o transferencia";
+                case "VISALINK" -> "le manda el enlace de VisaLink para pagar con tarjeta";
+                default -> "lo confirma";
+            };
+            out = new StringBuilder("Pedido registrado por " + total + " (envío incluido). Un asesor " + how + " por este "
+                    + "chat y, cuando pague, confirma el pedido. Díselo al cliente en una o dos líneas y agradécele.");
+        }
         for (Map<String, Object> topic : infoTopics.activeTopics()) {
             if (Boolean.TRUE.equals(topic.get("send_on_order"))) {
                 int queued = queueTopicImages(session, topic);
@@ -1436,6 +1503,129 @@ public class WaBotTools {
             }
         }
         return out.toString();
+    }
+
+    static final Map<String, String> PAYMENT_LABEL = Map.of(
+            "CONTRA_ENTREGA", "Contra entrega (efectivo)",
+            "DEPOSITO", "Depósito o transferencia",
+            "VISALINK", "Tarjeta por VisaLink");
+
+    /** CONTRA_ENTREGA, DEPOSITO, VISALINK o null si no se entiende. */
+    static String paymentOf(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String p = WaChatbotService.plain(raw);
+        if (p.contains("contra") || p.contains("efectivo")) {
+            return "CONTRA_ENTREGA";
+        }
+        if (p.contains("visa") || p.contains("tarjeta") || p.contains("link")) {
+            return "VISALINK";
+        }
+        if (p.contains("deposit") || p.contains("transfer")) {
+            return "DEPOSITO";
+        }
+        return null;
+    }
+
+    private static String orderLines(List<BotOrderItem> items) {
+        List<String> lines = new ArrayList<>();
+        for (BotOrderItem it : items) {
+            StringBuilder s = new StringBuilder().append(it.quantity()).append(" × ").append(it.name());
+            if (it.colorName() != null) {
+                s.append(" ").append(it.colorName());
+            }
+            if (it.size() != null) {
+                s.append(" talla ").append(it.size());
+            }
+            s.append(" (").append(it.code()).append(") a ").append(money(it.unitPrice()));
+            lines.add(s.toString());
+        }
+        return String.join("; ", lines);
+    }
+
+    /**
+     * Busca cada producto del pedido con su color y talla en el sistema. Lo que no cuadra va a problems para que el bot
+     * se lo pregunte al cliente. null = pedido grande (va a asesor).
+     */
+    private List<BotOrderItem> resolveOrderItems(JsonNode list, List<String> problems) {
+        List<BotOrderItem> items = new ArrayList<>();
+        if (list == null || !list.isArray() || list.isEmpty()) {
+            if (list != null && list.isTextual() && !list.asText().isBlank()) {
+                problems.add("manda los productos como lista, cada uno con producto, color, talla (cinchos) y cantidad");
+            }
+            return items;
+        }
+        long units = 0;
+        for (JsonNode it : list) {
+            units += Math.max(1, it.path("cantidad").asInt(1));
+        }
+        if (units > BIG_ORDER_UNITS) {
+            return null;
+        }
+        Map<String, Long> colorIds = new LinkedHashMap<>();
+        jdbc.query("SELECT id, name FROM colors", rs -> {
+            colorIds.putIfAbsent(WaChatbotService.plain(rs.getString("name")).trim(), rs.getLong("id"));
+        });
+        for (JsonNode it : list) {
+            String asked = it.isTextual() ? it.asText() : firstText(it, "producto", "codigo", "nombre");
+            if (isBlank(asked)) {
+                continue;
+            }
+            List<Map<String, Object>> found = findProducts(asked);
+            if (found.isEmpty()) {
+                problems.add("«" + asked + "» no está en el catálogo");
+                continue;
+            }
+            String many = ambiguity(asked, found);
+            if (many != null) {
+                problems.add(many);
+                continue;
+            }
+            Map<String, Object> p = found.get(0);
+            String name = String.valueOf(p.get("name"));
+            String color = it.isTextual() ? null : text(it, "color");
+            String colorName = null;
+            Long colorId = null;
+            List<String> colors = productionColors(p);
+            if (!colors.isEmpty()) {
+                if (isBlank(color)) {
+                    problems.add("falta el color de " + name + " (hay: " + String.join(", ", colors) + ")");
+                    continue;
+                }
+                String wanted = WaChatbotService.plain(color).trim();
+                colorName = colors.stream().filter(c -> WaChatbotService.plain(c).equals(wanted)).findFirst()
+                        .orElse(colors.stream().filter(c -> WaChatbotService.plain(c).contains(wanted)).findFirst().orElse(null));
+                if (colorName == null) {
+                    problems.add(name + " no se hace en " + color + " (hay: " + String.join(", ", colors) + ")");
+                    continue;
+                }
+                colorId = colorIds.get(WaChatbotService.plain(colorName).trim());
+            } else if (!isBlank(color)) {
+                colorName = titleCase(color);
+                colorId = colorIds.get(WaChatbotService.plain(color).trim());
+            }
+            String size = it.isTextual() ? null : text(it, "talla");
+            List<String> sizes = productionSizes(p);
+            if (!sizes.isEmpty()) {
+                if (isBlank(size)) {
+                    problems.add("falta la talla de " + name + " (de " + sizes.get(0) + " a " + sizes.get(sizes.size() - 1) + ")");
+                    continue;
+                }
+                String clean = size.replaceAll("[^0-9]", "");
+                if (!sizes.contains(clean)) {
+                    problems.add(name + " no viene en talla " + size + " (de " + sizes.get(0) + " a " + sizes.get(sizes.size() - 1) + ")");
+                    continue;
+                }
+                size = clean;
+            } else {
+                size = null;
+            }
+            int qty = it.isTextual() ? 1 : Math.max(1, it.path("cantidad").asInt(1));
+            items.add(new BotOrderItem(((Number) p.get("id")).longValue(), String.valueOf(p.get("code")), name, colorId,
+                    colorName, size, qty, effectivePrice(p)));
+        }
+        return items;
     }
 
     /** info_tienda: el texto del tema para la IA y sus fotos en cola. */
