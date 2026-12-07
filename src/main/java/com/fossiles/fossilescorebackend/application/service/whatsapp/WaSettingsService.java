@@ -79,6 +79,8 @@ public class WaSettingsService {
     public static final String AI_ORDER_FORM = "AI_ORDER_FORM";
     /** Una regla por línea, «si el cliente… → haz esto». Va en el prompt antes que la guía general. */
     public static final String AI_SPECIAL_CASES = "AI_SPECIAL_CASES";
+    /** Red social con la que el bot crea las ventas en línea: WHATSAPP (WhatsApp 1) o WHATSAPP_2. */
+    public static final String ORDER_SOCIAL_NETWORK = "WA_ORDER_SOCIAL_NETWORK";
     /** Conversaciones cortas bien contestadas para que el bot imite el estilo («Cliente: …» / «Tú: …»). */
     public static final String AI_EXAMPLES = "AI_EXAMPLES";
 
@@ -100,7 +102,7 @@ public class WaSettingsService {
             Si pide un producto o color que no aparece en las herramientas → dile que no lo manejas así y manda lo más parecido con mostrar_catalogo.
             Si pregunta si es cuero → los productos son de cuero; si pregunta algo del material que no sabes, pásalo a asesor.
             Si está molesto o escribe con groserías → discúlpate en una línea y usa pasar_a_asesor.
-            Si ya mandó sus datos de pedido → usa registrar_pedido y dile que un asesor le confirma el total; no vuelvas a mandar el formulario.""";
+            Si ya mandó sus datos de pedido → usa registrar_pedido y dile lo que diga el resultado (contra entrega queda confirmado; depósito y VisaLink los confirma un asesor); no vuelvas a mandar el formulario.""";
 
     public static final String DEFAULT_EXAMPLES = """
             Cliente: precio
@@ -167,6 +169,7 @@ public class WaSettingsService {
         DEFAULTS.put(AI_STORE_INFO, "");
         DEFAULTS.put(AI_ORDER_FORM, DEFAULT_ORDER_FORM);
         DEFAULTS.put(AI_SPECIAL_CASES, DEFAULT_SPECIAL_CASES);
+        DEFAULTS.put(ORDER_SOCIAL_NETWORK, "WHATSAPP");
         DEFAULTS.put(AI_EXAMPLES, DEFAULT_EXAMPLES);
     }
 

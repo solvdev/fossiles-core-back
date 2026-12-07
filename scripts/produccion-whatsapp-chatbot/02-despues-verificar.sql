@@ -1,7 +1,7 @@
 -- =====================================================================================================
 -- WhatsApp y chatbot: verificación después de correr 01 (solo lectura, no cambia nada).
 -- Resultado esperado:
---   tablas_wa = 8, permisos = 2, roles_admin_con_permisos >= 1, modo_envio = OFF (o el que ya se haya puesto).
+--   tablas_wa = 9, permisos = 2, roles_admin_con_permisos >= 1, modo_envio = OFF (o el que ya se haya puesto).
 -- =====================================================================================================
 
 SELECT
@@ -9,7 +9,7 @@ SELECT
        FROM information_schema.tables
       WHERE table_schema = current_schema()
         AND table_name IN ('wa_setting', 'wa_contact', 'wa_campaign', 'wa_message',
-                           'wa_warranty', 'wa_cross_sell_rule', 'wa_info_topic', 'wa_product_photo'))            AS tablas_wa,
+                           'wa_warranty', 'wa_cross_sell_rule', 'wa_info_topic', 'wa_product_photo', 'wa_order'))            AS tablas_wa,
     (SELECT count(*)
        FROM permission
       WHERE code IN ('MARKETING.WHATSAPP.VER', 'MARKETING.WHATSAPP.EDITAR'))                AS permisos,

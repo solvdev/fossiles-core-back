@@ -50,6 +50,7 @@ public class WaChatbotService {
     private final WaBotTools tools;
     private final WaInfoTopicService infoTopics;
     private final WaMenuImageService menus;
+    private final WaOrderService orders;
     private final PlatformTransactionManager transactionManager;
 
     // ------------------------------------------------------------------ entrada (webhook)
@@ -164,8 +165,25 @@ public class WaChatbotService {
         }
         deliver(contactId, phone, channel, reply, session);
         if (session.order() != null) {
-            store.insertNote(contactId, phone, channel, "PEDIDO", session.order());
-            store.addTags(contactId, List.of("PEDIDO_LISTO"));
+            String note = session.order();
+            if (session.orderDraft() != null) {
+                // Contra entrega en LIVE → venta en línea de una vez; lo demás queda por confirmar en Ventas en línea.
+                WaOrderService.Saved saved = orders.saveFromBot(contactId, phone, session.orderDraft());
+                if (saved.saleId() != null) {
+                    note += "\nVenta en línea #" + saved.saleNumber() + " (pedido del bot #" + saved.orderId() + ").";
+                    store.addTags(contactId, List.of("VENTA_BOT"));
+                } else {
+                    note += "\nPor confirmar en Ventas en línea (pedido del bot #" + saved.orderId() + ").";
+                    if (saved.error() != null) {
+                        note += " No se pudo crear la venta: " + saved.error();
+                        handoff(contactId);
+                    }
+                    store.addTags(contactId, List.of("PEDIDO_LISTO"));
+                }
+            } else {
+                store.addTags(contactId, List.of("PEDIDO_LISTO"));
+            }
+            store.insertNote(contactId, phone, channel, "PEDIDO", note);
         }
         store.setBotState(contactId, "PROCESANDO", "RESPONDIDO");
     }
@@ -465,8 +483,10 @@ public class WaChatbotService {
             - Ofertas: promociones_vigentes. «¿Qué me recomiendas?» o «algo parecido»: recomendar. Lo más pedido o ideas \
             de regalo: mas_vendidos (sin cifras), y manda las fotos. «¿Cuánto sería todo?»: cotizar.
             - PEDIDOS: cuando quiera comprar o pregunte qué datos necesitas, manda el FORMULARIO DE PEDIDO de abajo tal \
-            cual, con el producto ya llenado si lo sabes. Cuando mande los datos, usa registrar_pedido; si falta algo, \
-            pídelo en una línea. El asesor confirma el total y el pago: no digas que ya está confirmado ni pidas tarjeta.
+            cual, con el producto ya llenado si lo sabes. Cuando mande los datos, usa registrar_pedido con cada producto, \
+            su color, talla (cinchos) y cantidad, y la forma de pago. Si te dice que falta algo, pídelo en una línea. Lo \
+            que le digas (confirmado, o que un asesor confirma el pago) sale SOLO del resultado de registrar_pedido. \
+            Nunca pidas números de tarjeta.
             - TEMAS DE LA TIENDA (tallas, términos, cuentas, garantía…): info_tienda, y responde corto.
             - Nunca escribas códigos de producto (B-14, FOSS-19…): son solo para las herramientas.
 
