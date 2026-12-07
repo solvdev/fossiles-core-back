@@ -197,7 +197,7 @@ public class WaSocialClient {
         }
     }
 
-    /** Prueba la conexión: nombre de la página dueña del token. */
+    /** Prueba la conexión: tipo y permisos del token, página dueña y su Instagram. */
     public Map<String, Object> check() {
         Map<String, Object> out = new LinkedHashMap<>();
         String token = pageToken();
@@ -206,36 +206,76 @@ public class WaSocialClient {
             out.put("error", "Falta el token de la página.");
             return out;
         }
-        // Leer el nombre de la página y su Instagram pide pages_read_engagement; mandar mensajes no. Si ese permiso falta,
-        // se prueba con menos campos para distinguir «token malo» de «token bueno sin ese permiso».
-        String firstError = null;
-        for (String fields : List.of("id,name,instagram_business_account", "id,name", "id")) {
-            try {
-                String response = http.get().uri(GRAPH + version() + "/me?fields=" + fields)
-                        .header("Authorization", "Bearer " + token).retrieve().body(String.class);
-                JsonNode json = objectMapper.readTree(response == null ? "{}" : response);
-                out.put("ok", true);
-                out.put("pageId", json.path("id").asText(null));
-                out.put("pageName", json.path("name").asText(null));
-                out.put("instagramId", json.path("instagram_business_account").path("id").asText(null));
-                if (firstError != null) {
-                    out.put("warning", "El token sirve, pero le falta un permiso para leer la página o su Instagram: " + firstError
-                            + " Agrega pages_read_engagement (y instagram_basic) y vuelve a generar el token.");
-                }
-                return out;
-            } catch (RestClientResponseException ex) {
-                String error = metaError(ex.getResponseBodyAsString(), ex.getStatusCode().value());
-                if (firstError == null) {
-                    firstError = error;
-                }
-            } catch (Exception ex) {
+        // 1) debug_token: qué es el token y qué permisos trae. No pide pages_read_engagement, así que siempre contesta.
+        List<String> warnings = new ArrayList<>();
+        List<String> scopes = new ArrayList<>();
+        String tokenPageId = null;
+        try {
+            String response = http.get().uri(GRAPH + version() + "/debug_token?input_token={t}", token)
+                    .header("Authorization", "Bearer " + token).retrieve().body(String.class);
+            JsonNode data = objectMapper.readTree(response == null ? "{}" : response).path("data");
+            if (!data.path("is_valid").asBoolean(false)) {
                 out.put("ok", false);
-                out.put("error", "Error de conexión con Meta: " + ex.getMessage());
+                out.put("error", "Meta dice que el token no es válido o ya venció"
+                        + (data.path("error").path("message").isMissingNode() ? "." : ": " + data.path("error").path("message").asText())
+                        + " Genera uno nuevo y pégalo otra vez.");
                 return out;
             }
+            data.path("scopes").forEach(s -> scopes.add(s.asText()));
+            String type = data.path("type").asText("");
+            tokenPageId = data.path("profile_id").asText(null);
+            out.put("tokenType", type);
+            out.put("scopes", scopes);
+            if (!"PAGE".equalsIgnoreCase(type)) {
+                warnings.add("El token es de tipo " + (type.isBlank() ? "desconocido" : type)
+                        + ", no de página: para mandar mensajes hace falta el token de la página (Messenger > Configuración de la API > Generar).");
+            }
+            if (!scopes.contains("pages_messaging")) {
+                warnings.add("Falta el permiso pages_messaging: sin él no se pueden mandar mensajes.");
+            }
+            if (settings.getBool(WaSettingsService.INSTAGRAM_ENABLED) && !scopes.contains("instagram_manage_messages")) {
+                warnings.add("Instagram está encendido pero falta el permiso instagram_manage_messages.");
+            }
+            String configured = settings.get(WaSettingsService.FB_PAGE_ID).trim();
+            if (tokenPageId != null && !configured.isBlank() && !configured.equals(tokenPageId)) {
+                warnings.add("El token es de la página " + tokenPageId + ", pero en «Id de la página» dice " + configured + ".");
+            }
+        } catch (RestClientResponseException ex) {
+            // Si Meta no deja revisar el token, se sigue con la lectura de la página.
+            log.warn("debug_token falló: {}", metaError(ex.getResponseBodyAsString(), ex.getStatusCode().value()));
+        } catch (Exception ex) {
+            out.put("ok", false);
+            out.put("error", "Error de conexión con Meta: " + ex.getMessage());
+            return out;
         }
-        out.put("ok", false);
-        out.put("error", firstError);
+
+        // 2) Nombre de la página e Instagram ligado: esto sí pide pages_read_engagement. Mandar mensajes no.
+        try {
+            String response = http.get().uri(GRAPH + version() + "/me?fields=id,name,instagram_business_account")
+                    .header("Authorization", "Bearer " + token).retrieve().body(String.class);
+            JsonNode json = objectMapper.readTree(response == null ? "{}" : response);
+            out.put("pageId", json.path("id").asText(tokenPageId));
+            out.put("pageName", json.path("name").asText(null));
+            out.put("instagramId", json.path("instagram_business_account").path("id").asText(null));
+        } catch (RestClientResponseException ex) {
+            if (scopes.isEmpty() && tokenPageId == null) {
+                out.put("ok", false);
+                out.put("error", metaError(ex.getResponseBodyAsString(), ex.getStatusCode().value()));
+                return out;
+            }
+            out.put("pageId", tokenPageId);
+            warnings.add("No se pudo leer el nombre de la página ni su Instagram porque el token no trae pages_read_engagement"
+                    + (scopes.contains("pages_read_engagement") ? " (aunque aparece en los permisos: revisa que la página esté elegida al generar el token)" : "")
+                    + ". Para mandar mensajes no hace falta; el id de Instagram lo puedes copiar de Meta.");
+        } catch (Exception ex) {
+            out.put("ok", false);
+            out.put("error", "Error de conexión con Meta: " + ex.getMessage());
+            return out;
+        }
+        out.put("ok", true);
+        if (!warnings.isEmpty()) {
+            out.put("warning", String.join(" ", warnings));
+        }
         return out;
     }
 
