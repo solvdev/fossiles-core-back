@@ -10,6 +10,25 @@ import java.util.List;
 
 /** Líneas de planilla: quién ya cobró un período y qué cheques se usaron. */
 public interface PayrollRunLineRepository extends JpaRepository<PayrollRunLineEntity, Long> {
+    interface SectionTotals {
+        Long getRunId();
+        java.math.BigDecimal getGross();
+        java.math.BigDecimal getDeductions();
+        java.math.BigDecimal getNet();
+    }
+
+    /** Totales autorizados del histórico mixto, sin cargar nombres ni cuentas al listar corridas. */
+    @Query("SELECT l.runId AS runId, SUM(l.baseSalary + l.bonification + l.extraPay) AS gross, "
+            + "SUM(l.igssEmployee + l.isr + l.opiDiscount + l.otherDeductions) AS deductions, SUM(l.netPay) AS net "
+            + "FROM PayrollRunLineEntity l WHERE l.runId IN :runs AND l.paySection IN :sections GROUP BY l.runId")
+    List<SectionTotals> totalsBySection(@Param("runs") java.util.Collection<Long> runs,
+                                        @Param("sections") java.util.Set<String> sections);
+
+    @Query("SELECT DISTINCT l.runId FROM PayrollRunLineEntity l WHERE l.runId IN :runs "
+            + "AND (l.paySection IS NULL OR l.paySection NOT IN :sections)")
+    java.util.Set<Long> findRunIdsWithOtherSections(@Param("runs") java.util.Collection<Long> runs,
+                                                   @Param("sections") java.util.Set<String> sections);
+
     List<PayrollRunLineEntity> findByRunIdOrderByEmployeeNameAscIdAsc(Long runId);
 
     boolean existsByEmployeeId(Long employeeId);
