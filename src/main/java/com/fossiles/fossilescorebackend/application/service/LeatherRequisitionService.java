@@ -111,12 +111,12 @@ public class LeatherRequisitionService {
             coveredByOrder.add(m.getProductionOrderId() + ":" + m.getMaterialId());
         }
 
-        Map<Long, LeatherMovementEntity> deliveredByItem = new HashMap<>();
+        Map<Long, List<LeatherMovementEntity>> deliveredByItem = new HashMap<>();
         for (LeatherMovementEntity m : byIds(itemIds, ids -> movementRepository.findByTaskItemIdInAndMovementType(ids, SALIDA))) {
-            deliveredByItem.putIfAbsent(m.getTaskItemId(), m);
+            deliveredByItem.computeIfAbsent(m.getTaskItemId(), k -> new ArrayList<>()).add(m);
         }
         Map<Long, String> requisitionCodes = new HashMap<>();
-        requisitionRepository.findAllById(deliveredByItem.values().stream().map(LeatherMovementEntity::getRequisitionId)
+        requisitionRepository.findAllById(deliveredByItem.values().stream().flatMap(List::stream).map(LeatherMovementEntity::getRequisitionId)
                         .filter(Objects::nonNull).collect(Collectors.toSet()))
                 .forEach(r -> requisitionCodes.put(r.getId(), r.getCode()));
 
@@ -136,7 +136,7 @@ public class LeatherRequisitionService {
                         ? orderOfLine.getOrDefault(item.getProductionOrderItemId(), task.getProductionOrderId())
                         : task.getProductionOrderId();
                 LeatherQueueTaskResponse.Item line = queueItem(item, products.get(item.getProductId()), lineOrder,
-                        coveredByOrder, deliveredByItem.get(item.getId()), requisitionCodes);
+                        coveredByOrder, deliveredByItem.getOrDefault(item.getId(), List.of()), requisitionCodes);
                 if (line.getMaterialId() != null) materialIds.add(line.getMaterialId());
                 lines.add(line);
                 if (!Boolean.TRUE.equals(item.getLeatherDelivered()) && item.getDieCutPlannedDate() != null
@@ -191,7 +191,7 @@ public class LeatherRequisitionService {
     }
 
     private LeatherQueueTaskResponse.Item queueItem(TaskItemEntity item, ProductEntity product, Long orderId,
-                                                    Set<String> coveredByOrder, LeatherMovementEntity delivered,
+                                                    Set<String> coveredByOrder, List<LeatherMovementEntity> delivered,
                                                     Map<Long, String> requisitionCodes) {
         int qty = item.getQuantity() == null ? 0 : item.getQuantity();
         var builder = LeatherQueueTaskResponse.Item.builder()
@@ -206,13 +206,19 @@ public class LeatherRequisitionService {
             builder.materialId(need.materialId())
                     .ft2PerUnit(need.qtyFt2())
                     .ft2Total(need.qtyFt2().multiply(BigDecimal.valueOf(qty)).setScale(3, RoundingMode.HALF_UP));
+            if (need.parts().size() > 1) {
+                // Combinado X/Y sin receta propia: mitad de cada cuero; el vale saca una línea por cuero.
+                builder.materialName(partNames(need)).note("Mitad y mitad: " + partNames(need));
+            }
         }
         if (Boolean.TRUE.equals(item.getLeatherDelivered())) {
             builder.leatherStatus("ENTREGADO");
-            if (delivered != null) {
-                builder.materialId(delivered.getMaterialId())
-                        .deliveredFt2(delivered.getQuantity())
-                        .requisitionCode(requisitionCodes.get(delivered.getRequisitionId()));
+            if (!delivered.isEmpty()) {
+                LeatherMovementEntity first = delivered.get(0);
+                builder.materialId(delivered.size() == 1 ? first.getMaterialId() : null)
+                        .deliveredFt2(delivered.stream().map(LeatherMovementEntity::getQuantity)
+                                .filter(Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add))
+                        .requisitionCode(requisitionCodes.get(first.getRequisitionId()));
             }
             return builder.build();
         }
@@ -222,10 +228,19 @@ public class LeatherRequisitionService {
         if (need.blocked()) {
             return builder.leatherStatus("SIN_RECETA").note(need.reason()).build();
         }
-        if (orderId != null && coveredByOrder.contains(orderId + ":" + need.materialId())) {
+        if (orderId != null && need.parts().stream()
+                .allMatch(part -> coveredByOrder.contains(orderId + ":" + part.materialId()))) {
             return builder.leatherStatus("CUBIERTO_OP").note("Cubierto por la entrega por OP del kardex").build();
         }
         return builder.leatherStatus("PENDIENTE").build();
+    }
+
+    /** «CUERO TOSTADO LISO + CUERO CAFE LISO» para un combinado. */
+    private String partNames(LeatherRequirementService.LeatherNeed need) {
+        return need.parts().stream()
+                .map(part -> materialRepository.findById(part.materialId()).map(MaterialEntity::getName)
+                        .orElse("Material " + part.materialId()))
+                .collect(Collectors.joining(" + "));
     }
 
     // ─── Registrar el vale ────────────────────────────────────────────────────
@@ -287,11 +302,13 @@ public class LeatherRequisitionService {
             if (!Objects.equals(item.getTaskId(), task.getId())) {
                 throw new BusinessException("El producto no pertenece a la tarea " + task.getCode() + ".");
             }
-            var delivered = taskLeatherDeliveryService.deliverByRequisition(task, item,
+            var deliveredParts = taskLeatherDeliveryService.deliverByRequisition(task, item,
                     new TaskLeatherDeliveryService.RequisitionLine(requisition.getId(), requisition.getCode(),
                             requisition.getReceivedBy(), requisition.getDeliveredBy(),
                             req.getActualFt2(), req.getReason(), req.getManualMaterialId()));
             String reason = req.getReason() == null || req.getReason().isBlank() ? null : req.getReason().trim();
+            // Un combinado X/Y sin receta propia sale en dos líneas del vale (una por cuero).
+            for (var delivered : deliveredParts) {
             lines.add(LeatherRequisitionResponse.Line.builder()
                     .taskId(task.getId())
                     .taskCode(task.getCode())
@@ -308,6 +325,7 @@ public class LeatherRequisitionService {
                     .note(delivered.note() != null ? delivered.note() : reason)
                     .status(delivered.deliveredFt2() != null && delivered.deliveredFt2().signum() > 0 ? "ACTIVA" : "SIN_SALIDA")
                     .build());
+            }
         }
         for (TaskEntity task : tasks.values()) {
             taskLeatherDeliveryService.refreshTaskLeatherFlag(task);
