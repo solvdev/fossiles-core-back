@@ -97,6 +97,11 @@ public class WhatsAppAdminController {
         return ResponseEntity.noContent().build();
     }
 
+    @PostMapping("/messages/{id}/send-now")
+    public ResponseEntity<Map<String, Object>> sendNow(@PathVariable long id) throws BusinessException {
+        return ResponseEntity.ok(admin.sendMessageNow(id));
+    }
+
     @PostMapping("/messages/{id}/cancel")
     public ResponseEntity<Void> cancel(@PathVariable long id) throws BusinessException {
         admin.cancelMessage(id);

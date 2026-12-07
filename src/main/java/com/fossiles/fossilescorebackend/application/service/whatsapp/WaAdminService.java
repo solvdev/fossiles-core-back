@@ -135,6 +135,26 @@ public class WaAdminService {
         store.cancel(id);
     }
 
+    /**
+     * «Enviar ahora»: un mensaje programado sale en este momento sin esperar su fecha (demostraciones y casos puntuales).
+     * Respeta el modo de envío, los números de prueba y el permiso del cliente igual que la cola normal.
+     */
+    public Map<String, Object> sendMessageNow(long id) throws BusinessException {
+        guard.assertCanEdit();
+        if ("OFF".equals(settings.sendMode())) {
+            throw new BusinessException("El envío está apagado (modo OFF). Cámbielo a TEST o LIVE en Configuración.");
+        }
+        if (!store.bringForward(id)) {
+            throw new BusinessException("Ese mensaje ya no está en cola.");
+        }
+        new TransactionTemplate(transactionManager).execute(s -> dispatch.dispatchBatch());
+        Map<String, Object> row = jdbc.queryForMap("SELECT status, error FROM wa_message WHERE id = ?", id);
+        Map<String, Object> result = new java.util.HashMap<>();
+        result.put("status", row.get("status"));
+        result.put("error", row.get("error"));
+        return result;
+    }
+
     public Map<String, Object> processQueueNow() throws BusinessException {
         guard.assertCanEdit();
         if ("OFF".equals(settings.sendMode())) {
