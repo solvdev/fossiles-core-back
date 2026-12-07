@@ -6,10 +6,10 @@ Rama `feature/remarketing-chatbot-demo`. Estos son todos los SQL que necesita el
 
 | # | Script | Cuándo | Qué hace |
 |---|--------|--------|----------|
-| 1 | `01-antes-del-back-tablas-y-permisos.sql` | **Antes** de desplegar el back | Crea las 9 tablas `wa_*` con sus índices, deja el modo de envío en `OFF` y da los permisos `MARKETING.WHATSAPP.VER` / `EDITAR` a los roles de administración. |
-| 2 | `02-despues-verificar.sql` | Después del 1 (o del deploy) | Solo lectura. Debe dar 9 tablas, 2 permisos, al menos 1 rol y modo `OFF`. |
+| 1 | `01-antes-del-back-tablas-y-permisos.sql` | **Antes** de desplegar el back | Crea las 10 tablas `wa_*` con sus índices (incluye `wa_ai_usage`, la columna `wa_contact.bot_paused_until` y el índice único de mensajes entrantes), deja el modo de envío en `OFF` y da los permisos `MARKETING.WHATSAPP.VER` / `EDITAR` a los roles de administración. |
+| 2 | `02-despues-verificar.sql` | Después del 1 (o del deploy) | Solo lectura. Debe dar 10 tablas, `pausa_asesora = 1`, `indice_unico = 1`, 2 permisos, al menos 1 rol y modo `OFF`. |
 
-Los dos se pueden correr más de una vez sin problema: el 1 usa `IF NOT EXISTS` y `NOT EXISTS`, todo dentro de `BEGIN … COMMIT`.
+Los dos se pueden correr más de una vez sin problema (en local y fosstest basta volver a correr el 1 para tomar lo nuevo): el 1 usa `IF NOT EXISTS` y `NOT EXISTS`, todo dentro de `BEGIN … COMMIT`.
 Si el back sube sin el script 1, el módulo queda apagado y el resto del sistema funciona igual.
 
 ## Después del deploy (desde la pantalla, no por SQL)
@@ -17,9 +17,10 @@ Si el back sube sin el script 1, el módulo queda apagado y el resto del sistema
 En Marketing > WhatsApp y Chatbot > Configuración:
 
 1. Token de Meta, `phone_number_id` de kioscos y de venta en línea (PBX), y la llave de la IA.
-2. Webhook de Meta apuntando a `https://<dominio-del-back>/api/public/whatsapp/webhook`, con el campo **messages** suscrito.
-3. Formulario de pedido, información de la tienda y temas (guía de tallas, cuentas, términos) con sus fotos.
-4. Modo de envío: dejarlo en **TEST** con los números de prueba. Pasar a **LIVE** solo cuando se decida que el bot conteste a clientes reales.
+2. Webhook de Meta apuntando a `https://<dominio-del-back>/api/public/whatsapp/webhook`, con los campos **messages** y **smb_message_echoes** suscritos. El segundo trae lo que las asesoras contestan desde la app de WhatsApp Business (número en coexistencia): así se ve en la conversación y el bot se calla en ese chat los minutos de «Minutos que el bot se calla cuando contesta una asesora».
+3. Precio del modelo de IA (US$ por millón de tokens de entrada y salida) para ver el costo en Resultados.
+4. Formulario de pedido, información de la tienda y temas (guía de tallas, cuentas, términos) con sus fotos.
+5. Modo de envío: dejarlo en **TEST** con los números de prueba. Pasar a **LIVE** solo cuando se decida que el bot conteste a clientes reales.
 
 Las plantillas `factura_garantia` y `oferta_combina` tienen que estar aprobadas en Meta antes de usar factura + garantía o remarketing.
 

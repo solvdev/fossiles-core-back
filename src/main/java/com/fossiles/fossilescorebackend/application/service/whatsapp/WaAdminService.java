@@ -205,7 +205,7 @@ public class WaAdminService {
 
     public List<Map<String, Object>> conversations(String search, String tag, Boolean needsAdvisor) throws BusinessException {
         guard.assertCanView();
-        StringBuilder sql = new StringBuilder("SELECT c.id, c.phone, c.name, c.tags, c.opt_in, c.bot_paused, c.last_channel, "
+        StringBuilder sql = new StringBuilder("SELECT c.id, c.phone, c.name, c.tags, c.opt_in, c.bot_paused, c.bot_paused_until, c.last_channel, "
                 + "c.last_inbound_at, lm.body AS last_body, lm.direction AS last_direction, lm.created_at AS last_at "
                 + "FROM wa_contact c JOIN LATERAL (SELECT body, direction, created_at FROM wa_message m "
                 + "WHERE m.contact_id = c.id AND m.status NOT IN ('CANCELADO') ORDER BY m.created_at DESC, m.id DESC LIMIT 1) lm ON TRUE "
@@ -254,7 +254,21 @@ public class WaAdminService {
         out.put("windowOpen", last instanceof Timestamp t && t.toLocalDateTime().isAfter(LocalDateTime.now().minusHours(24)));
         // En modo TEST/OFF ni el bot ni el asesor pueden escribirle a este número: la pantalla lo avisa.
         out.put("sendBlocked", dispatch.blockReason(String.valueOf(contact.get("phone"))));
+        out.put("botPausedNow", WaStore.botPaused(contact));
+        out.put("aiCost", aiCostOf(contactId));
         return out;
+    }
+
+    /** Lo que ha costado la IA en esta conversación (tokens y US$ estimados); null si aún no hay tabla wa_ai_usage. */
+    private Map<String, Object> aiCostOf(long contactId) {
+        try {
+            return jdbc.queryForMap("SELECT COUNT(*) FILTER (WHERE purpose = 'BOT') AS replies, "
+                    + "COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens, "
+                    + "SUM(cost_usd) AS cost_usd FROM wa_ai_usage WHERE contact_id = ? AND purpose IN ('BOT', 'CORRECCION')",
+                    contactId);
+        } catch (Exception ex) {
+            return null;
+        }
     }
 
     /** Últimas compras en kiosco con ese celular (se compara por los últimos 8 dígitos), para el panel del contacto. */
@@ -294,6 +308,11 @@ public class WaAdminService {
         store.insertSentText(contactId, phone, channel, WaStore.P_MANUAL, text.trim(), r.messageId(), r.error(), guard.currentUserId());
         if (!r.ok()) {
             throw new BusinessException(r.error());
+        }
+        // La asesora tomó el chat: el bot no le contesta encima durante ADVISOR_PAUSE_MINUTES.
+        int minutes = settings.getInt(WaSettingsService.ADVISOR_PAUSE_MINUTES, 120);
+        if (minutes > 0) {
+            store.pauseBotUntil(contactId, LocalDateTime.now().plusMinutes(minutes));
         }
         return thread(contactId);
     }

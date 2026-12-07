@@ -46,6 +46,8 @@ public class WaStore {
     /** Nota interna (no se envía). */
     public static final String S_NOTE = "NOTA";
     public static final String P_MANUAL = "MANUAL";
+    /** Lo que una asesora contestó desde la app de WhatsApp Business (eco que manda Meta en coexistencia). */
+    public static final String P_ADVISOR_APP = "ASESORA_APP";
     public static final String P_INBOUND = "ENTRANTE";
 
     private final JdbcTemplate jdbc;
@@ -113,8 +115,52 @@ public class WaStore {
                 + "WHERE contact_id = ? AND status = 'EN_COLA' AND purpose IN (?, ?)", contactId, P_CROSS_SELL, P_CAMPAIGN);
     }
 
+    /** Pausa indefinida (o la quita). Reanudar también borra la pausa con hora que dejó una asesora. */
     public void setBotPaused(long contactId, boolean paused) {
-        jdbc.update("UPDATE wa_contact SET bot_paused = ?, updated_at = ? WHERE id = ?", paused, now(), contactId);
+        if (paused) {
+            jdbc.update("UPDATE wa_contact SET bot_paused = TRUE, updated_at = ? WHERE id = ?", now(), contactId);
+        } else {
+            jdbc.update("UPDATE wa_contact SET bot_paused = FALSE, bot_paused_until = NULL, updated_at = ? WHERE id = ?",
+                    now(), contactId);
+        }
+    }
+
+    /**
+     * Una asesora tomó el chat: el bot se calla hasta {@code until} (nunca acorta una pausa más larga) y suelta lo que
+     * tenía pendiente de contestar, para no responder encima de ella.
+     */
+    public void pauseBotUntil(long contactId, LocalDateTime until) {
+        Timestamp ts = Timestamp.valueOf(until);
+        jdbc.update("UPDATE wa_contact SET bot_paused_until = GREATEST(COALESCE(bot_paused_until, ?), ?), updated_at = ? "
+                + "WHERE id = ?", ts, ts, now(), contactId);
+        jdbc.update("UPDATE wa_message SET bot_state = 'ASESOR' WHERE contact_id = ? AND direction = 'IN' "
+                + "AND bot_state IN ('PENDIENTE', 'PROCESANDO')", contactId);
+    }
+
+    /** ¿El bot está callado en este chat (pausa indefinida o una asesora contestó hace poco)? */
+    public static boolean botPaused(Map<String, Object> contact) {
+        if (contact == null) {
+            return false;
+        }
+        if (Boolean.TRUE.equals(contact.get("bot_paused"))) {
+            return true;
+        }
+        Object until = contact.get("bot_paused_until");
+        return until instanceof Timestamp t && t.toLocalDateTime().isAfter(LocalDateTime.now());
+    }
+
+    public boolean outboundExists(String metaId) {
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE meta_message_id = ? AND direction = 'OUT'",
+                Integer.class, metaId);
+        return count != null && count > 0;
+    }
+
+    /** Mensaje que la asesora mandó desde la app (ya salió por WhatsApp: se guarda como enviado). */
+    public void insertAdvisorEcho(long contactId, String phone, String channel, String body, String metaId) {
+        jdbc.update("INSERT INTO wa_message (contact_id, phone, direction, channel, purpose, msg_type, body, status, "
+                + "meta_message_id, sent_at, scheduled_at, created_at, attempts) "
+                + "VALUES (?, ?, 'OUT', ?, ?, 'TEXT', ?, 'ENVIADO', ?, ?, ?, ?, 1)",
+                contactId, phone, channel, P_ADVISOR_APP, body, metaId, now(), now(), now());
     }
 
     public void touchInbound(long contactId, String channel) {
@@ -240,14 +286,29 @@ public class WaStore {
         return count != null && count > 0;
     }
 
-    /** Guarda un mensaje del cliente. botState PENDIENTE = el chatbot debe responderlo. */
+    /**
+     * Guarda un mensaje del cliente. botState PENDIENTE = el chatbot debe responderlo. Devuelve 0 si ese mensaje de Meta
+     * ya estaba guardado (llegó dos veces al mismo tiempo): el índice único uq_wa_message_inbound_meta lo impide.
+     */
     public long insertInbound(long contactId, String phone, String channel, String body, String metaId, String botState) {
+        try {
+            return insertInbound(contactId, phone, channel, body, metaId, botState,
+                    " ON CONFLICT (meta_message_id) WHERE direction = 'IN' DO NOTHING");
+        } catch (org.springframework.jdbc.BadSqlGrammarException ex) {
+            // Base sin el índice único (script 01 viejo): se guarda como antes, con la revisión previa por COUNT.
+            return insertInbound(contactId, phone, channel, body, metaId, botState, "");
+        }
+    }
+
+    private long insertInbound(long contactId, String phone, String channel, String body, String metaId, String botState,
+                               String onConflict) {
         KeyHolder kh = new GeneratedKeyHolder();
-        jdbc.update(con -> {
+        int rows = jdbc.update(con -> {
             PreparedStatement ps = con.prepareStatement(
                     "INSERT INTO wa_message (contact_id, phone, direction, channel, purpose, msg_type, body, status, "
                             + "meta_message_id, bot_state, scheduled_at, created_at) "
-                            + "VALUES (?, ?, 'IN', ?, ?, 'TEXT', ?, 'RECIBIDO', ?, ?, ?, ?)", Statement.RETURN_GENERATED_KEYS);
+                            + "VALUES (?, ?, 'IN', ?, ?, 'TEXT', ?, 'RECIBIDO', ?, ?, ?, ?)" + onConflict,
+                    Statement.RETURN_GENERATED_KEYS);
             ps.setLong(1, contactId);
             ps.setString(2, phone);
             ps.setString(3, channel);
@@ -259,6 +320,9 @@ public class WaStore {
             ps.setTimestamp(9, now());
             return ps;
         }, kh);
+        if (rows == 0) {
+            return 0L;
+        }
         Map<String, Object> keys = kh.getKeys();
         Object id = keys != null ? keys.get("id") : null;
         return id instanceof Number n ? n.longValue() : 0L;

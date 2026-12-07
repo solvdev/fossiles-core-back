@@ -87,19 +87,7 @@ public class WhatsAppWebhookController {
         String phoneNumberId = value.path("metadata").path("phone_number_id").asText(null);
         String profileName = value.path("contacts").path(0).path("profile").path("name").asText(null);
         for (JsonNode msg : value.path("messages")) {
-            String type = msg.path("type").asText("");
-            String text = switch (type) {
-                case "text" -> msg.path("text").path("body").asText("");
-                case "button" -> msg.path("button").path("text").asText("");
-                case "interactive" -> interactiveText(msg.path("interactive"));
-                case "order" -> orderText(msg.path("order"));
-                case "image", "video", "document", "audio", "sticker" ->
-                        "[El cliente envió " + type + "]" + (msg.path(type).path("caption").isMissingNode() ? ""
-                                : " " + msg.path(type).path("caption").asText(""));
-                case "location" -> "[Ubicación] " + msg.path("location").path("latitude").asText() + ","
-                        + msg.path("location").path("longitude").asText();
-                default -> "[" + type + "]";
-            };
+            String text = messageText(msg, "El cliente envió");
             // Escribió desde una tarjeta del catálogo de WhatsApp («Enviar mensaje» sobre un producto).
             String referred = msg.path("context").path("referred_product").path("product_retailer_id").asText("");
             if (!referred.isBlank()) {
@@ -107,6 +95,12 @@ public class WhatsAppWebhookController {
                         + ")] " + text;
             }
             chatbot.handleInbound(phoneNumberId, msg.path("from").asText(), profileName, text, msg.path("id").asText(null));
+        }
+        // Coexistencia (campo smb_message_echoes): lo que una asesora mandó desde la app de WhatsApp Business. Se guarda en
+        // la conversación y el bot se calla en ese chat un rato para no contestar encima de ella.
+        for (JsonNode echo : value.path("message_echoes")) {
+            chatbot.handleAdvisorEcho(phoneNumberId, echo.path("to").asText(), messageText(echo, "La asesora envió"),
+                    echo.path("id").asText(null));
         }
         for (JsonNode status : value.path("statuses")) {
             String error = status.path("errors").path(0).path("title").asText(null);
@@ -134,6 +128,23 @@ public class WhatsAppWebhookController {
                     .body("<html><body style=\"font-family:sans-serif;padding:40px\">Factura no encontrada.</body></html>");
         }
         return ResponseEntity.ok().contentType(new MediaType("text", "html", java.nio.charset.StandardCharsets.UTF_8)).body(html);
+    }
+
+    /** Texto legible de un mensaje (del cliente o eco de la asesora); lo que no es texto va entre corchetes. */
+    private String messageText(JsonNode msg, String sentBy) {
+        String type = msg.path("type").asText("");
+        return switch (type) {
+            case "text" -> msg.path("text").path("body").asText("");
+            case "button" -> msg.path("button").path("text").asText("");
+            case "interactive" -> interactiveText(msg.path("interactive"));
+            case "order" -> orderText(msg.path("order"));
+            case "image", "video", "document", "audio", "sticker" ->
+                    "[" + sentBy + " " + type + "]" + (msg.path(type).path("caption").isMissingNode() ? ""
+                            : " " + msg.path(type).path("caption").asText(""));
+            case "location" -> "[Ubicación] " + msg.path("location").path("latitude").asText() + ","
+                    + msg.path("location").path("longitude").asText();
+            default -> "[" + type + "]";
+        };
     }
 
     /** Carrito enviado desde el catálogo de WhatsApp: «Quiero pedir esto del catálogo: 1 × Billetera Aldo (código B-14) a Q 355.00». */

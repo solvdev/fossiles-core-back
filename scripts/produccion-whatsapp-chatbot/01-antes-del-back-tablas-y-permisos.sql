@@ -193,4 +193,33 @@ CREATE TABLE IF NOT EXISTS wa_order (
 );
 CREATE INDEX IF NOT EXISTS idx_wa_order_status ON wa_order (status, created_at);
 
+-- Cuando una asesora contesta (desde la app de WhatsApp Business o desde el sistema), el bot se calla en ese chat
+-- hasta esta hora (setting ADVISOR_PAUSE_MINUTES). bot_paused sigue siendo la pausa indefinida (pide asesor).
+ALTER TABLE wa_contact ADD COLUMN IF NOT EXISTS bot_paused_until TIMESTAMP;
+
+-- Meta puede mandar el mismo mensaje dos veces al mismo tiempo: el índice único impide guardarlo doble (el back
+-- inserta con ON CONFLICT DO NOTHING). Antes se borran repetidos que hubieran entrado (se queda el primero).
+DELETE FROM wa_message d USING wa_message k
+ WHERE d.direction = 'IN' AND k.direction = 'IN' AND d.meta_message_id IS NOT NULL
+   AND d.meta_message_id = k.meta_message_id AND d.id > k.id;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_wa_message_inbound_meta ON wa_message (meta_message_id) WHERE direction = 'IN';
+
+-- Consumo de IA por respuesta: tokens, modelo y costo estimado (con los precios configurados en ese momento).
+-- purpose: BOT (respuesta a un cliente), PRUEBA (probador / pruebas del bot), JUEZ (revisión con IA), CORRECCION.
+CREATE TABLE IF NOT EXISTS wa_ai_usage (
+    id            BIGSERIAL PRIMARY KEY,
+    contact_id    BIGINT,
+    purpose       VARCHAR(20)   NOT NULL,
+    provider      VARCHAR(30),
+    model         VARCHAR(100),
+    input_tokens  INTEGER       NOT NULL DEFAULT 0,
+    output_tokens INTEGER       NOT NULL DEFAULT 0,
+    rounds        INTEGER       NOT NULL DEFAULT 1,
+    ok            BOOLEAN       NOT NULL DEFAULT TRUE,
+    cost_usd      NUMERIC(12,6),
+    created_at    TIMESTAMP     NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_wa_ai_usage_created ON wa_ai_usage (created_at);
+CREATE INDEX IF NOT EXISTS idx_wa_ai_usage_contact ON wa_ai_usage (contact_id);
+
 COMMIT;

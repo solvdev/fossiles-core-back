@@ -83,6 +83,13 @@ public class WaSettingsService {
     public static final String ORDER_SOCIAL_NETWORK = "WA_ORDER_SOCIAL_NETWORK";
     /** Conversaciones cortas bien contestadas para que el bot imite el estilo («Cliente: …» / «Tú: …»). */
     public static final String AI_EXAMPLES = "AI_EXAMPLES";
+    /** Minutos que el bot se calla en un chat después de que una asesora contesta (app o sistema). 0 = no se calla. */
+    public static final String ADVISOR_PAUSE_MINUTES = "ADVISOR_PAUSE_MINUTES";
+    /** Precio en US$ por millón de tokens de entrada / salida del modelo actual (para estimar el costo de IA). */
+    public static final String AI_PRICE_INPUT_PER_M = "AI_PRICE_INPUT_PER_M";
+    public static final String AI_PRICE_OUTPUT_PER_M = "AI_PRICE_OUTPUT_PER_M";
+    /** Días después de un mensaje en que una compra del mismo celular cuenta como venta generada. */
+    public static final String RESULTS_ATTRIBUTION_DAYS = "RESULTS_ATTRIBUTION_DAYS";
 
     public static final Set<String> SECRET_KEYS = Set.of(ACCESS_TOKEN, APP_SECRET, AI_API_KEY);
 
@@ -171,6 +178,10 @@ public class WaSettingsService {
         DEFAULTS.put(AI_SPECIAL_CASES, DEFAULT_SPECIAL_CASES);
         DEFAULTS.put(ORDER_SOCIAL_NETWORK, "WHATSAPP");
         DEFAULTS.put(AI_EXAMPLES, DEFAULT_EXAMPLES);
+        DEFAULTS.put(ADVISOR_PAUSE_MINUTES, "120");
+        DEFAULTS.put(AI_PRICE_INPUT_PER_M, "");
+        DEFAULTS.put(AI_PRICE_OUTPUT_PER_M, "");
+        DEFAULTS.put(RESULTS_ATTRIBUTION_DAYS, "14");
     }
 
     private final JdbcTemplate jdbc;
