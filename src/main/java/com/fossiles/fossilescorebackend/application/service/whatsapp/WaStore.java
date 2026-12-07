@@ -37,8 +37,6 @@ public class WaStore {
     public static final String P_CHATBOT = "CHATBOT";
     /** Foto enviada por el bot: el enlace público va en template_params (no hay columna aparte) y el pie en body. */
     public static final String T_IMAGE = "IMAGE";
-    /** Lista desplegable de catálogo (interactiva); en body va el resumen legible de las opciones. */
-    public static final String T_LIST = "LIST";
     /** Menú con fotos del chatbot: una imagen generada; template_params guarda su receta (JSON) y body la leyenda. */
     public static final String T_MENU = "MENU";
     /** Catálogo nativo de WhatsApp (product_list); template_params guarda sus productos como receta de menú. */
@@ -328,12 +326,6 @@ public class WaStore {
         return id instanceof Number n ? n.longValue() : 0L;
     }
 
-    /** Mensajes del cliente que esperan respuesta del bot (uno por contacto: el más reciente). */
-    public List<Map<String, Object>> lockBotPending(int limit) {
-        return jdbc.queryForList("SELECT * FROM wa_message WHERE direction = 'IN' AND bot_state = 'PENDIENTE' "
-                + "ORDER BY created_at LIMIT ? FOR UPDATE SKIP LOCKED", limit);
-    }
-
     public void setBotState(long contactId, String fromState, String toState) {
         jdbc.update("UPDATE wa_message SET bot_state = ? WHERE contact_id = ? AND direction = 'IN' AND bot_state = ?",
                 toState, contactId, fromState);
@@ -369,19 +361,6 @@ public class WaStore {
     public void insertNote(long contactId, String phone, String channel, String purpose, String body) {
         jdbc.update("INSERT INTO wa_message (contact_id, phone, direction, channel, purpose, msg_type, body, status, created_at) "
                 + "VALUES (?, ?, 'OUT', ?, ?, 'NOTE', ?, '" + S_NOTE + "', ?)", contactId, phone, channel, purpose, body, now());
-    }
-
-    /** Registra una foto ya enviada (o que falló) en la conversación. */
-    public long insertSentList(long contactId, String phone, String channel, String purpose, String summary,
-                               String metaId, String error) {
-        long id = enqueue(Draft.builder().contactId(contactId).phone(phone).channel(channel).purpose(purpose)
-                .msgType(T_LIST).body(summary).build());
-        if (metaId != null) {
-            markSent(id, metaId);
-        } else {
-            markFailed(id, error);
-        }
-        return id;
     }
 
     /** Menú con fotos (T_MENU) o catálogo nativo (T_CATALOG) ya enviado. */

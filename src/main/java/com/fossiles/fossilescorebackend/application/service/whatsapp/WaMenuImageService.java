@@ -36,19 +36,17 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
- * «Menú con fotos» del chatbot: UNA imagen con los productos (o los colores de un producto) en cuadrícula, cada uno con
- * su foto, número, nombre y precio, como la carta de un restaurante. Va en un solo mensaje de WhatsApp con el texto del
- * bot como leyenda, en lugar de un texto + una lista sin fotos + varias fotos sueltas.
- * <p>
- * La imagen se arma aquí (Java2D) con las fotos públicas de los productos (S3) y se sube a Meta como media: no hace
- * falta una URL pública del back. La receta (spec) se guarda en el mensaje para volver a dibujarla en la bitácora.
+ * Dibuja en Java2D la imagen de un catálogo de WhatsApp (o de un «menú con fotos» de los que se mandaban antes) a
+ * partir de su receta (spec), guardada en {@code wa_message.template_params}. Solo sirve para que la bitácora y la
+ * prueba del bot muestren lo que recibió el cliente: el bot ya no manda imágenes de menú ni listas interactivas, solo
+ * texto, fotos sueltas y el catálogo nativo. {@code numbered}/{@code subtitle} quedan para los mensajes viejos.
  */
 @Slf4j
 @Service
 public class WaMenuImageService {
 
     /** Máximo de cuadros en una imagen (4 columnas × 3 filas). */
-    public static final int MAX_ITEMS = 12;
+    private static final int MAX_ITEMS = 12;
 
     public record MenuItem(String label, String price, String imageUrl) {
     }
@@ -108,10 +106,6 @@ public class WaMenuImageService {
     }
 
     /** «1. Billetera Aldo (Q 355.00) · 2. …»: lo que la IA ve en el historial en lugar de la imagen. */
-    public static String summary(MenuSpec spec) {
-        return summary(spec, "imagen");
-    }
-
     /** kind: «imagen» (menú con fotos) o «catálogo de WhatsApp». */
     public static String summary(MenuSpec spec, String kind) {
         List<String> parts = new ArrayList<>();
