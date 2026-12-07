@@ -3,14 +3,9 @@ package com.fossiles.fossilescorebackend.application.service.whatsapp;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.core.io.ByteArrayResource;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
-import org.springframework.util.LinkedMultiValueMap;
-import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
@@ -125,103 +120,12 @@ public class WhatsAppCloudClient {
         return post(phoneNumberId, body);
     }
 
-    /**
-     * Lista desplegable (mensaje interactivo «list»): un botón que abre secciones con opciones. Como el texto libre, solo
-     * dentro de la ventana de 24 h. Límites de Meta: 10 opciones, título 24, descripción 72, botón 20 caracteres.
-     */
-    public SendResult sendList(String phoneNumberId, String to, WaBotTools.Catalog catalog) {
-        List<Map<String, Object>> sections = new ArrayList<>();
-        for (WaBotTools.Section section : catalog.sections()) {
-            List<Map<String, Object>> rows = new ArrayList<>();
-            for (WaBotTools.Row row : section.rows()) {
-                Map<String, Object> r = new LinkedHashMap<>();
-                r.put("id", row.id());
-                r.put("title", row.title());
-                if (row.description() != null && !row.description().isBlank()) {
-                    r.put("description", row.description());
-                }
-                rows.add(r);
-            }
-            sections.add(Map.of("title", section.title(), "rows", rows));
-        }
-        Map<String, Object> interactive = new LinkedHashMap<>();
-        interactive.put("type", "list");
-        interactive.put("header", Map.of("type", "text", "text", catalog.header()));
-        interactive.put("body", Map.of("text", catalog.body()));
-        interactive.put("footer", Map.of("text", "Fossiles"));
-        interactive.put("action", Map.of("button", catalog.button(), "sections", sections));
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("messaging_product", "whatsapp");
-        body.put("to", to);
-        body.put("type", "interactive");
-        body.put("interactive", interactive);
-        return post(phoneNumberId, body);
-    }
-
     /** Imagen por enlace público (Meta la descarga); como el texto libre, solo dentro de la ventana de 24 h. */
     public SendResult sendImage(String phoneNumberId, String to, String link, String caption) {
         Map<String, Object> image = new LinkedHashMap<>();
         image.put("link", link);
         if (caption != null && !caption.isBlank()) {
             image.put("caption", caption.length() > 1000 ? caption.substring(0, 1000) : caption);
-        }
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("messaging_product", "whatsapp");
-        body.put("to", to);
-        body.put("type", "image");
-        body.put("image", image);
-        return post(phoneNumberId, body);
-    }
-
-    /**
-     * Sube una imagen generada (el menú con fotos) a Meta y devuelve su media id en messageId. Así no hace falta que el
-     * back tenga una URL pública: Meta guarda la imagen 30 días.
-     */
-    public SendResult uploadImage(String phoneNumberId, byte[] bytes, String filename) {
-        String token = settings.get(WaSettingsService.ACCESS_TOKEN);
-        if (token == null || token.isBlank()) {
-            return new SendResult(false, null, "Falta el token de acceso de Meta (Configuración).");
-        }
-        if (phoneNumberId == null || phoneNumberId.isBlank()) {
-            return new SendResult(false, null, "Falta el Phone Number ID del número que envía (Configuración).");
-        }
-        String url = GRAPH + settings.get(WaSettingsService.GRAPH_VERSION).trim() + "/" + phoneNumberId.trim() + "/media";
-        HttpHeaders fileHeaders = new HttpHeaders();
-        fileHeaders.setContentType(MediaType.IMAGE_JPEG);
-        fileHeaders.setContentDispositionFormData("file", filename);
-        MultiValueMap<String, Object> parts = new LinkedMultiValueMap<>();
-        parts.add("messaging_product", "whatsapp");
-        parts.add("type", "image/jpeg");
-        parts.add("file", new HttpEntity<>(new ByteArrayResource(bytes) {
-            @Override
-            public String getFilename() {
-                return filename;
-            }
-        }, fileHeaders));
-        try {
-            String response = http.post()
-                    .uri(url)
-                    .header("Authorization", "Bearer " + token.trim())
-                    .contentType(MediaType.MULTIPART_FORM_DATA)
-                    .body(parts)
-                    .retrieve()
-                    .body(String.class);
-            String id = objectMapper.readTree(response == null ? "{}" : response).path("id").asText(null);
-            return new SendResult(id != null, id, id == null ? "Meta no devolvió el id de la imagen: " + response : null);
-        } catch (RestClientResponseException ex) {
-            return new SendResult(false, null, metaError(ex.getResponseBodyAsString(), ex.getStatusCode().value()));
-        } catch (Exception ex) {
-            log.warn("WhatsApp: error subiendo imagen a Meta: {}", ex.getMessage());
-            return new SendResult(false, null, "Error de conexión con Meta: " + ex.getMessage());
-        }
-    }
-
-    /** Imagen ya subida a Meta (uploadImage), con su leyenda. */
-    public SendResult sendImageById(String phoneNumberId, String to, String mediaId, String caption) {
-        Map<String, Object> image = new LinkedHashMap<>();
-        image.put("id", mediaId);
-        if (caption != null && !caption.isBlank()) {
-            image.put("caption", caption.length() > 1024 ? caption.substring(0, 1024) : caption);
         }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("messaging_product", "whatsapp");
