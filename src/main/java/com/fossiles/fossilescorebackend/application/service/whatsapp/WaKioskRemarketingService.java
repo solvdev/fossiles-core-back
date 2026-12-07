@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -240,8 +241,8 @@ public class WaKioskRemarketingService {
                     : money((BigDecimal) rule.get("target_price"));
             List<String> params = List.of(
                     name,
-                    shortProduct((String) matched.get("product_name")),
-                    (String) rule.get("target_name"),
+                    niceProduct((String) matched.get("product_name")),
+                    niceProduct((String) rule.get("target_name")),
                     offer);
             store.enqueue(WaStore.Draft.builder()
                     .contactId(contactId).phone(phone).channel(WaStore.CH_KIOSCO).purpose(WaStore.P_CROSS_SELL)
@@ -344,19 +345,48 @@ public class WaKioskRemarketingService {
         return name.trim();
     }
 
+    private static final Set<String> TITLES = Set.of("sr", "sra", "srta", "lic", "licda", "ing", "inga", "dr", "dra", "don", "doña");
+
+    /** Solo el primer nombre y en tipo oración: «MARÍA JOSÉ LÓPEZ» → «María» (salta «Sr.», «Lic.», etc.). */
     static String firstName(String name) {
         if (name == null || name.isBlank()) {
             return "cliente";
         }
-        String first = name.trim().split("\\s+")[0].toLowerCase();
-        return Character.toUpperCase(first.charAt(0)) + first.substring(1);
+        for (String token : name.trim().split("\\s+")) {
+            String word = token.replaceAll("[^\\p{L}'-]", "").toLowerCase(Locale.ROOT);
+            if (word.isEmpty() || TITLES.contains(word)) {
+                continue;
+            }
+            return Character.toUpperCase(word.charAt(0)) + word.substring(1);
+        }
+        return "cliente";
     }
 
-    private static String shortProduct(String productName) {
-        if (productName == null) {
+    private static final Set<String> SMALL_WORDS = Set.of("de", "del", "con", "y", "para", "en", "la", "el", "los", "las",
+            "a", "sin", "por");
+
+    /** Nombre de producto legible: «CINCHO DE NIÑO REVERSIBLE T.30» → «Cincho de Niño Reversible». */
+    static String niceProduct(String productName) {
+        if (productName == null || productName.isBlank()) {
             return "tu producto";
         }
-        return productName.replaceAll("\\s+T\\.\\S+$", "").trim();
+        String clean = productName.replaceAll("\\s+T\\.\\S+$", "").trim();
+        StringBuilder out = new StringBuilder();
+        for (String token : clean.split("\\s+")) {
+            String word = token.toLowerCase(Locale.ROOT);
+            boolean first = out.length() == 0;
+            if (!first) {
+                out.append(' ');
+            }
+            if (!first && SMALL_WORDS.contains(word)) {
+                out.append(word);
+            } else if (word.matches(".*\\d.*") || word.contains("-")) {
+                out.append(token); // códigos y medidas como vienen
+            } else {
+                out.append(Character.toUpperCase(word.charAt(0))).append(word.substring(1));
+            }
+        }
+        return out.toString();
     }
 
     static String money(BigDecimal value) {
