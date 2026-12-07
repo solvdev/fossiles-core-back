@@ -44,8 +44,6 @@ public class WaBotTools {
     private static final String AUDIENCE_LABEL = "(CASE WHEN COALESCE(p.cincho_for_kids, false) THEN "
             + "(CASE UPPER(COALESCE(p.audience_category, '')) WHEN 'DAMA' THEN 'niña' WHEN 'CABALLERO' THEN 'niño' "
             + "ELSE 'niño o niña' END) ELSE LOWER(p.audience_category) END)";
-    /** Las reglas de negocio se releen de la configuración cada minuto (se editan en pantalla, sin subir el back). */
-    private static final long RULES_TTL_MS = 60 * 1000L;
     private static final long BRANDS_TTL_MS = 10 * 60 * 1000L;
 
     private final JdbcTemplate jdbc;
@@ -54,9 +52,8 @@ public class WaBotTools {
     private final WaInfoTopicService infoTopics;
     private final WaProductPhotoService productPhotos;
     private final FelReceptorLookupService felReceptor;
+    private final WaBotRuleService botRules;
 
-    private volatile BotRules rules;
-    private volatile long rulesLoadedAt;
     private volatile List<String> brands;
     private volatile String brandRegex;
     private volatile long brandsLoadedAt;
@@ -1984,10 +1981,14 @@ public class WaBotTools {
                 || p.get("cincho_type") != null || Boolean.TRUE.equals(p.get("cincho_for_kids"));
     }
 
-    /** Colores en que se fabrica: cinchos por su regla; lo demás por su receta de cuero por color. */
+    /** Colores en que se fabrica: los de la regla de colores que le aplique; si ninguna, su receta de cuero por color. */
     private List<String> productionColors(Map<String, Object> p) {
-        if (isCincho(p)) {
-            return "REVERSIBLE".equalsIgnoreCase(String.valueOf(p.get("cincho_type"))) ? rules().reversibleColors() : rules().cinchoColors();
+        long productId = ((Number) p.get("id")).longValue();
+        // Reglas «Colores que se fabrican» (Configuración > Reglas del bot); si ninguna aplica, la receta de cuero.
+        List<String> byRule = jdbc.queryForList("SELECT " + rules().colorDisplay() + " FROM product p WHERE p.id = ?",
+                String.class, productId);
+        if (!byRule.isEmpty() && byRule.get(0) != null && !byRule.get(0).isBlank()) {
+            return List.of(byRule.get(0).split("\\|"));
         }
         return jdbc.queryForList("SELECT DISTINCT co.name FROM product_variant_leather v JOIN colors co ON co.id = v.color_id "
                         + "WHERE v.product_id = ? ORDER BY co.name", String.class, ((Number) p.get("id")).longValue())
@@ -2030,115 +2031,31 @@ public class WaBotTools {
         }
         String out = name.toString();
         for (String b : brands()) {
-            out = out.replaceAll("(?i)\\b" + b.replace(" ", "\\s+") + "\\b", " ");
+            out = out.replaceAll("(?i)\\b" + WaBotRuleService.regexWord(b) + "\\b", " ");
         }
         return out.replaceAll("\\s{2,}", " ").trim();
     }
 
-    // ------------------------------------------------------------------ reglas de negocio (configuración del módulo)
+    // ------------------------------------------------------------------ reglas del bot (tabla wa_bot_rule)
 
-    /**
-     * Reglas que antes estaban fijas en el código (Configuración > Lo que dice el bot > Qué productos ofrece):
-     * marcas de terceros, prefijos y códigos que no van en línea, ubicaciones que no son kiosco de venta y colores de
-     * cinchos. Los valores van dentro de SQL: solo se aceptan letras, números, espacio, guion, punto y diagonal.
-     */
-    record BotRules(List<String> brands, Set<String> notBrands, List<String> excludedPrefixes, List<String> excludedCodes,
-                    List<String> excludedLocations, List<String> cinchoColors, List<String> reversibleColors,
-                    int activityDays, String active, String realKiosk, String colorText) {
+    /** Reglas que crea Marketing en Configuración > Reglas del bot, ya convertidas a SQL ({@link WaBotRuleService}). */
+    WaBotRuleService.Compiled rules() {
+        return botRules.compiled();
     }
 
-    BotRules rules() {
-        long now = System.currentTimeMillis();
-        BotRules current = rules;
-        if (current != null && now - rulesLoadedAt < RULES_TTL_MS) {
-            return current;
-        }
-        List<String> brandList = csv(WaSettingsService.BOT_THIRD_PARTY_BRANDS, true).stream()
-                .filter(b -> b.matches("[A-Z0-9 ]{2,40}")).toList();
-        Set<String> notBrands = new java.util.HashSet<>(csv(WaSettingsService.BOT_NOT_BRANDS, true));
-        List<String> prefixes = csv(WaSettingsService.BOT_EXCLUDED_CODE_PREFIXES, true);
-        List<String> codes = csv(WaSettingsService.BOT_EXCLUDED_PRODUCT_CODES, true);
-        List<String> locations = csv(WaSettingsService.BOT_EXCLUDED_LOCATION_CODES, true);
-        List<String> cincho = csv(WaSettingsService.BOT_CINCHO_COLORS, false);
-        List<String> reversible = csv(WaSettingsService.BOT_REVERSIBLE_COLORS, false);
-        int days = Math.max(30, Math.min(1095, settings.getInt(WaSettingsService.BOT_ENTRECUEROS_ACTIVITY_DAYS, 365)));
-
-        String locIn = locations.isEmpty() ? "" : " AND %s.code NOT IN (" + sqlList(locations) + ")";
-        StringBuilder active = new StringBuilder("COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('INACTIVE','INACTIVO','INACTIVA',"
-                + "'DISCONTINUED','DESCONTINUADO') AND COALESCE(p.sale_price, 0) > 0");
-        if (!brandList.isEmpty()) {
-            active.append(" AND p.name !~* '\\y(")
-                    .append(String.join("|", brandList.stream().map(b -> b.replace(" ", "\\s+")).toList()))
-                    .append(")\\y'");
-        }
-        for (String prefix : prefixes) {
-            active.append(" AND p.code NOT ILIKE '").append(likeEscape(prefix)).append("%'");
-        }
-        if (!codes.isEmpty()) {
-            active.append(" AND UPPER(p.code) NOT IN (").append(sqlList(codes)).append(")");
-        }
-        // Solo de Entrecueros: se ofrece únicamente si también vive fuera de ahí (bodega PT, kiosco real o ventas).
-        active.append(" AND (NOT COALESCE(p.entrecueros_enabled, false) "
-                + "OR EXISTS (SELECT 1 FROM product_inventory_location xa JOIN locations la ON la.id = xa.location_id "
-                + "WHERE xa.product_id = p.id AND la.code = 'BODEGA_PT' AND xa.quantity > 0) "
-                + "OR EXISTS (SELECT 1 FROM kiosco_stock ka JOIN locations la ON la.id = ka.location_id WHERE ka.product_id = p.id "
-                + "AND ka.current_stock > 0 AND la.categoria = 'KIOSKO'" + locIn.formatted("la") + ") "
-                + "OR EXISTS (SELECT 1 FROM online_sale oa WHERE oa.product_id = p.id AND oa.sale_date >= CURRENT_DATE - " + days + ") "
-                + "OR EXISTS (SELECT 1 FROM kiosk_sale_item ia JOIN kiosk_sale sa ON sa.id = ia.kiosk_sale_id "
-                + "JOIN locations la ON la.id = sa.kiosk_location_id WHERE ia.product_id = p.id"
-                + locIn.formatted("la") + " AND sa.sale_date >= CURRENT_DATE - " + days + "))");
-        String realKiosk = "l.categoria = 'KIOSKO'" + locIn.formatted("l");
-        String colorText = "(CASE WHEN UPPER(COALESCE(c.name, '')) LIKE 'CINCHO%' THEN "
-                + "(CASE WHEN UPPER(COALESCE(p.cincho_type, '')) = 'REVERSIBLE' THEN '" + plain(reversible) + "' "
-                + "ELSE '" + plain(cincho) + "' END) ELSE COALESCE((SELECT STRING_AGG(" + String.format(NORM, "co.name") + ", ' ') "
-                + "FROM product_variant_leather v JOIN colors co ON co.id = v.color_id WHERE v.product_id = p.id), '') END)";
-        BotRules built = new BotRules(brandList, notBrands, prefixes, codes, locations, cincho, reversible, days,
-                active.toString(), realKiosk, colorText);
-        rules = built;
-        rulesLoadedAt = now;
-        return built;
-    }
-
-    /** Qué puede ofrecer el bot: activo, con precio, sin marca de terceros, no excluido y no solo de Entrecueros. */
+    /** Qué puede ofrecer el bot: activo, con precio y sin lo que excluyen las reglas «No ofrecer» y «Marca». */
     private String active() {
         return rules().active();
     }
 
-    /** Kioscos de verdad: fuera las ubicaciones excluidas (demostración, Entrecueros…). */
+    /** Kioscos de verdad: fuera las ubicaciones de las reglas «Ubicación que no cuenta». */
     private String realKiosk() {
         return rules().realKiosk();
     }
 
-    /** Colores en que se fabrica como texto normalizado («negro cafe gena»): cinchos por regla, el resto por receta. */
+    /** Colores en que se fabrica como texto normalizado («negro cafe gena»): por regla o por receta. */
     private String colorText() {
         return rules().colorText();
-    }
-
-    private List<String> csv(String key, boolean upper) {
-        List<String> out = new ArrayList<>();
-        for (String raw : settings.get(key).split("[,\\n]")) {
-            String v = raw.trim().replaceAll("\\s+", " ");
-            v = v.replaceAll("[^\\p{L}\\p{N} ./_-]", "");
-            if (!v.isEmpty()) {
-                out.add(upper ? v.toUpperCase(java.util.Locale.ROOT) : v);
-            }
-        }
-        return out;
-    }
-
-    private static String sqlList(List<String> values) {
-        return String.join(", ", values.stream().map(v -> "'" + v.replace("'", "''") + "'").toList());
-    }
-
-    private static String likeEscape(String v) {
-        return v.replace("'", "''").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
-    }
-
-    /** «Negro/Café» → «negro/cafe» (como NORM en SQL), separados por espacio. */
-    private static String plain(List<String> colors) {
-        String joined = String.join(" ", colors).toLowerCase(java.util.Locale.ROOT);
-        return java.text.Normalizer.normalize(joined, java.text.Normalizer.Form.NFD).replaceAll("\\p{M}", "")
-                .replace("'", "");
     }
 
     private String brandRegex() {
@@ -2148,17 +2065,19 @@ public class WaBotTools {
 
     private List<String> brands() {
         long now = System.currentTimeMillis();
-        if (brands != null && now - brandsLoadedAt < BRANDS_TTL_MS && brandsLoadedAt >= rulesLoadedAt) {
+        WaBotRuleService.Compiled current = rules();
+        if (brands != null && now - brandsLoadedAt < BRANDS_TTL_MS && brandsLoadedAt >= current.builtAt()) {
             return brands;
         }
-        Set<String> all = new LinkedHashSet<>(rules().brands());
+        // Lo que se quita del nombre: reglas «Marca» y «Quitar palabra», más las marcas del stock de Entrecueros.
+        Set<String> all = new LinkedHashSet<>(current.stripWords());
         try {
             for (String raw : jdbc.queryForList("SELECT DISTINCT UPPER(TRIM(hardware_condition)) FROM kiosco_stock "
                     + "WHERE hardware_condition IS NOT NULL AND TRIM(hardware_condition) <> ''", String.class)) {
                 for (String part : raw.split(":")) {
                     String b = part.trim();
                     // Solo letras, números y espacios: va dentro de un literal SQL y de una expresión regular.
-                    if (b.length() >= 3 && b.matches("[A-Z0-9 ]+") && !rules().notBrands().contains(b)) {
+                    if (b.length() >= 3 && b.matches("[A-Z0-9 ]+") && !current.notBrands().contains(b)) {
                         all.add(b);
                     }
                 }
@@ -2169,7 +2088,7 @@ public class WaBotTools {
         // Las más largas primero, para que «TOMMY HILFIGER» se quite entera antes que «TOMMY».
         List<String> sorted = new ArrayList<>(all);
         sorted.sort((a, b) -> b.length() - a.length());
-        brandRegex = "\\y(" + String.join("|", sorted.stream().map(b -> b.replace(" ", "\\s+")).toList()) + ")\\y";
+        brandRegex = "\\y(" + String.join("|", sorted.stream().map(WaBotRuleService::regexWord).toList()) + ")\\y";
         brands = sorted;
         brandsLoadedAt = now;
         return sorted;

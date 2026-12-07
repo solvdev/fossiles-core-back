@@ -5,6 +5,7 @@ import com.fossiles.fossilescorebackend.application.service.whatsapp.WaAdminServ
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaCampaignService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaCatalogSyncService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaAccessGuard;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotRuleService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotTestService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotTools;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaChatbotService;
@@ -46,6 +47,7 @@ public class WhatsAppAdminController {
     private final WaCatalogSyncService catalogSync;
     private final WaBotTestService botTests;
     private final WaResultsService results;
+    private final WaBotRuleService botRules;
 
     @GetMapping("/overview")
     public ResponseEntity<Map<String, Object>> overview() throws BusinessException {
@@ -93,6 +95,29 @@ public class WhatsAppAdminController {
     public ResponseEntity<Void> deleteInfoTopic(@PathVariable long id) throws BusinessException {
         infoTopics.delete(id);
         return ResponseEntity.noContent().build();
+    }
+
+    // --- reglas del bot (qué ofrece, nombres, colores, kioscos, asesora, instrucciones)
+    @GetMapping("/bot-rules")
+    public ResponseEntity<Map<String, Object>> botRules() throws BusinessException {
+        return ResponseEntity.ok(botRules.list());
+    }
+
+    @PutMapping("/bot-rules")
+    public ResponseEntity<Map<String, Object>> saveBotRule(@RequestBody Map<String, Object> body) throws BusinessException {
+        return ResponseEntity.ok(botRules.save(body));
+    }
+
+    @DeleteMapping("/bot-rules/{id}")
+    public ResponseEntity<Void> deleteBotRule(@PathVariable long id) throws BusinessException {
+        botRules.delete(id);
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Qué haría una regla antes de guardarla (productos que toca, nombres, ubicaciones o si un mensaje la activa). */
+    @PostMapping("/bot-rules/preview")
+    public ResponseEntity<Map<String, Object>> previewBotRule(@RequestBody Map<String, Object> body) throws BusinessException {
+        return ResponseEntity.ok(botRules.preview(body));
     }
 
     @PostMapping("/test-send")
