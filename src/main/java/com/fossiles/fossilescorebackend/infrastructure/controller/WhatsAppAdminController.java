@@ -3,11 +3,15 @@ package com.fossiles.fossilescorebackend.infrastructure.controller;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaAdminService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaCampaignService;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaCatalogSyncService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaAccessGuard;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotTools;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaChatbotService;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaMenuImageService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaInfoTopicService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaProductPhotoService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -35,6 +39,9 @@ public class WhatsAppAdminController {
     private final WaInfoTopicService infoTopics;
     private final WaProductPhotoService productPhotos;
     private final WaBotTools botTools;
+    private final WaChatbotService chatbot;
+    private final WaMenuImageService menus;
+    private final WaCatalogSyncService catalogSync;
 
     @GetMapping("/overview")
     public ResponseEntity<Map<String, Object>> overview() throws BusinessException {
@@ -104,6 +111,38 @@ public class WhatsAppAdminController {
     @PostMapping("/messages/{id}/send-now")
     public ResponseEntity<Map<String, Object>> sendNow(@PathVariable long id) throws BusinessException {
         return ResponseEntity.ok(admin.sendMessageNow(id));
+    }
+
+    /** Sube ya los productos del sistema al catálogo de Meta (también corre solo cada 6 horas). */
+    @PostMapping("/catalog/sync")
+    public ResponseEntity<Map<String, Object>> catalogSync() throws BusinessException {
+        guard.assertCanEdit();
+        return ResponseEntity.ok(catalogSync.sync());
+    }
+
+    /** Última sincronización y lo que Meta respondió de cada lote (productos rechazados). */
+    @GetMapping("/catalog/status")
+    public ResponseEntity<Map<String, Object>> catalogStatus() throws BusinessException {
+        guard.assertCanView();
+        return ResponseEntity.ok(catalogSync.status());
+    }
+
+    /** Imagen del menú con fotos que mandó el bot (mensajes MENU), dibujada de nuevo desde su receta. */
+    @GetMapping(value = "/messages/{id}/menu", produces = MediaType.IMAGE_JPEG_VALUE)
+    public ResponseEntity<byte[]> messageMenu(@PathVariable long id) throws Exception {
+        guard.assertCanView();
+        byte[] jpeg = chatbot.menuImageOfMessage(id);
+        return jpeg == null ? ResponseEntity.notFound().build() : ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG).body(jpeg);
+    }
+
+    /** Vista previa del menú con fotos en «Probar el bot» (la receta viene en la respuesta de /bot/test). */
+    @PostMapping(value = "/menu/preview", produces = MediaType.IMAGE_JPEG_VALUE)
+    public ResponseEntity<byte[]> menuPreview(@RequestBody WaMenuImageService.MenuSpec spec) throws Exception {
+        guard.assertCanView();
+        if (spec == null || spec.items() == null || spec.items().isEmpty()) {
+            return ResponseEntity.badRequest().build();
+        }
+        return ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG).body(menus.render(spec));
     }
 
     @PostMapping("/messages/{id}/cancel")

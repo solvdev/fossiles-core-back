@@ -2,6 +2,7 @@ package com.fossiles.fossilescorebackend.infrastructure.controller;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotTools;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaChatbotService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaDemoInvoiceService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaPublicPageService;
@@ -43,6 +44,7 @@ public class WhatsAppWebhookController {
     private final WaPublicPageService publicPage;
     private final WaDemoInvoiceService demoInvoice;
     private final ObjectMapper objectMapper;
+    private final WaBotTools botTools;
 
     @GetMapping("/webhook")
     public ResponseEntity<String> verify(
@@ -90,6 +92,7 @@ public class WhatsAppWebhookController {
                 case "text" -> msg.path("text").path("body").asText("");
                 case "button" -> msg.path("button").path("text").asText("");
                 case "interactive" -> interactiveText(msg.path("interactive"));
+                case "order" -> orderText(msg.path("order"));
                 case "image", "video", "document", "audio", "sticker" ->
                         "[El cliente envió " + type + "]" + (msg.path(type).path("caption").isMissingNode() ? ""
                                 : " " + msg.path(type).path("caption").asText(""));
@@ -97,6 +100,12 @@ public class WhatsAppWebhookController {
                         + msg.path("location").path("longitude").asText();
                 default -> "[" + type + "]";
             };
+            // Escribió desde una tarjeta del catálogo de WhatsApp («Enviar mensaje» sobre un producto).
+            String referred = msg.path("context").path("referred_product").path("product_retailer_id").asText("");
+            if (!referred.isBlank()) {
+                text = "[Pregunta por el producto del catálogo " + botTools.productLabel(referred) + " (código " + referred
+                        + ")] " + text;
+            }
             chatbot.handleInbound(phoneNumberId, msg.path("from").asText(), profileName, text, msg.path("id").asText(null));
         }
         for (JsonNode status : value.path("statuses")) {
@@ -125,6 +134,24 @@ public class WhatsAppWebhookController {
                     .body("<html><body style=\"font-family:sans-serif;padding:40px\">Factura no encontrada.</body></html>");
         }
         return ResponseEntity.ok().contentType(new MediaType("text", "html", java.nio.charset.StandardCharsets.UTF_8)).body(html);
+    }
+
+    /** Carrito enviado desde el catálogo de WhatsApp: «Quiero pedir esto del catálogo: 1 × Billetera Aldo (código B-14) a Q 355.00». */
+    private String orderText(JsonNode order) {
+        java.util.List<String> lines = new java.util.ArrayList<>();
+        for (JsonNode item : order.path("product_items")) {
+            String code = item.path("product_retailer_id").asText("");
+            String price = "";
+            try {
+                price = item.path("item_price").isMissingNode() ? ""
+                        : " a Q " + new java.math.BigDecimal(item.path("item_price").asText("0")).setScale(2, java.math.RoundingMode.HALF_UP);
+            } catch (NumberFormatException ignored) {
+                // precio raro: se omite
+            }
+            lines.add(item.path("quantity").asInt(1) + " × " + botTools.productLabel(code) + " (código " + code + ")" + price);
+        }
+        String note = order.path("text").asText("");
+        return "Quiero pedir esto del catálogo: " + String.join(", ", lines) + (note.isBlank() ? "" : ". " + note);
     }
 
     /**

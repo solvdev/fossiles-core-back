@@ -3,9 +3,14 @@ package com.fossiles.fossilescorebackend.application.service.whatsapp;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
+import org.springframework.util.LinkedMultiValueMap;
+import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
@@ -166,6 +171,130 @@ public class WhatsAppCloudClient {
         body.put("type", "image");
         body.put("image", image);
         return post(phoneNumberId, body);
+    }
+
+    /**
+     * Sube una imagen generada (el menú con fotos) a Meta y devuelve su media id en messageId. Así no hace falta que el
+     * back tenga una URL pública: Meta guarda la imagen 30 días.
+     */
+    public SendResult uploadImage(String phoneNumberId, byte[] bytes, String filename) {
+        String token = settings.get(WaSettingsService.ACCESS_TOKEN);
+        if (token == null || token.isBlank()) {
+            return new SendResult(false, null, "Falta el token de acceso de Meta (Configuración).");
+        }
+        if (phoneNumberId == null || phoneNumberId.isBlank()) {
+            return new SendResult(false, null, "Falta el Phone Number ID del número que envía (Configuración).");
+        }
+        String url = GRAPH + settings.get(WaSettingsService.GRAPH_VERSION).trim() + "/" + phoneNumberId.trim() + "/media";
+        HttpHeaders fileHeaders = new HttpHeaders();
+        fileHeaders.setContentType(MediaType.IMAGE_JPEG);
+        fileHeaders.setContentDispositionFormData("file", filename);
+        MultiValueMap<String, Object> parts = new LinkedMultiValueMap<>();
+        parts.add("messaging_product", "whatsapp");
+        parts.add("type", "image/jpeg");
+        parts.add("file", new HttpEntity<>(new ByteArrayResource(bytes) {
+            @Override
+            public String getFilename() {
+                return filename;
+            }
+        }, fileHeaders));
+        try {
+            String response = http.post()
+                    .uri(url)
+                    .header("Authorization", "Bearer " + token.trim())
+                    .contentType(MediaType.MULTIPART_FORM_DATA)
+                    .body(parts)
+                    .retrieve()
+                    .body(String.class);
+            String id = objectMapper.readTree(response == null ? "{}" : response).path("id").asText(null);
+            return new SendResult(id != null, id, id == null ? "Meta no devolvió el id de la imagen: " + response : null);
+        } catch (RestClientResponseException ex) {
+            return new SendResult(false, null, metaError(ex.getResponseBodyAsString(), ex.getStatusCode().value()));
+        } catch (Exception ex) {
+            log.warn("WhatsApp: error subiendo imagen a Meta: {}", ex.getMessage());
+            return new SendResult(false, null, "Error de conexión con Meta: " + ex.getMessage());
+        }
+    }
+
+    /** Imagen ya subida a Meta (uploadImage), con su leyenda. */
+    public SendResult sendImageById(String phoneNumberId, String to, String mediaId, String caption) {
+        Map<String, Object> image = new LinkedHashMap<>();
+        image.put("id", mediaId);
+        if (caption != null && !caption.isBlank()) {
+            image.put("caption", caption.length() > 1024 ? caption.substring(0, 1024) : caption);
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("messaging_product", "whatsapp");
+        body.put("to", to);
+        body.put("type", "image");
+        body.put("image", image);
+        return post(phoneNumberId, body);
+    }
+
+    /**
+     * Catálogo nativo de WhatsApp (mensaje interactivo «product_list»): tarjetas con foto, nombre y precio que WhatsApp
+     * saca del catálogo de Meta. Solo lleva los ids (código del producto). Límites: 30 productos, 10 secciones,
+     * encabezado 60 y título de sección 24 caracteres.
+     */
+    public SendResult sendProductList(String phoneNumberId, String to, String catalogId, WaBotTools.NativeCatalog catalog,
+                                      String bodyText) {
+        List<Map<String, Object>> sections = new ArrayList<>();
+        for (WaBotTools.NativeSection section : catalog.sections()) {
+            List<Map<String, Object>> items = new ArrayList<>();
+            for (WaBotTools.NativeItem item : section.items()) {
+                items.add(Map.of("product_retailer_id", item.retailerId()));
+            }
+            sections.add(Map.of("title", section.title(), "product_items", items));
+        }
+        Map<String, Object> interactive = new LinkedHashMap<>();
+        interactive.put("type", "product_list");
+        interactive.put("header", Map.of("type", "text", "text", catalog.header()));
+        interactive.put("body", Map.of("text", bodyText == null || bodyText.isBlank() ? "Mira nuestros estilos 👇" : bodyText));
+        interactive.put("footer", Map.of("text", "Fossiles"));
+        interactive.put("action", Map.of("catalog_id", catalogId, "sections", sections));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("messaging_product", "whatsapp");
+        body.put("to", to);
+        body.put("type", "interactive");
+        body.put("interactive", interactive);
+        return post(phoneNumberId, body);
+    }
+
+    /** Respuesta de la Graph API (o el error de Meta en «error»). */
+    public record GraphResult(JsonNode json, String error) {
+        public boolean ok() {
+            return error == null;
+        }
+    }
+
+    /** POST JSON a la Graph API, p. ej. «{catalog_id}/items_batch». */
+    public GraphResult graphPost(String path, Map<String, Object> body) {
+        return graph("POST", path, body);
+    }
+
+    /** GET a la Graph API, p. ej. «{catalog_id}/check_batch_request_status?handle=…». */
+    public GraphResult graphGet(String path) {
+        return graph("GET", path, null);
+    }
+
+    private GraphResult graph(String method, String path, Map<String, Object> body) {
+        String token = settings.get(WaSettingsService.ACCESS_TOKEN);
+        if (token == null || token.isBlank()) {
+            return new GraphResult(null, "Falta el token de acceso de Meta (Configuración).");
+        }
+        String url = GRAPH + settings.get(WaSettingsService.GRAPH_VERSION).trim() + "/" + path;
+        try {
+            String response = "POST".equals(method)
+                    ? http.post().uri(url).header("Authorization", "Bearer " + token.trim())
+                    .contentType(MediaType.APPLICATION_JSON).body(body).retrieve().body(String.class)
+                    : http.get().uri(url).header("Authorization", "Bearer " + token.trim()).retrieve().body(String.class);
+            return new GraphResult(objectMapper.readTree(response == null ? "{}" : response), null);
+        } catch (RestClientResponseException ex) {
+            return new GraphResult(null, metaError(ex.getResponseBodyAsString(), ex.getStatusCode().value()));
+        } catch (Exception ex) {
+            log.warn("WhatsApp: error con la Graph API ({}): {}", path, ex.getMessage());
+            return new GraphResult(null, "Error de conexión con Meta: " + ex.getMessage());
+        }
     }
 
     private SendResult post(String phoneNumberId, Map<String, Object> body) {
