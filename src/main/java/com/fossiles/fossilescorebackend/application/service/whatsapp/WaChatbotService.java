@@ -137,6 +137,14 @@ public class WaChatbotService {
             store.setBotState(contactId, "PROCESANDO", "ASESOR");
             return;
         }
+        if (overReplyLimit(contactId)) {
+            // Tope de respuestas por hora: protege el gasto de IA si alguien escribe sin parar. Pasa a una persona.
+            handoff(contactId);
+            store.addTags(contactId, List.of("LIMITE_BOT"));
+            replyNow(contactId, phone, channel, "En un momento un asesor de Fossiles te sigue atendiendo por aquí 😊");
+            store.setBotState(contactId, "PROCESANDO", "LIMITE");
+            return;
+        }
         String system = buildSystemPrompt(contactId);
         WaBotTools.Session session = new WaBotTools.Session(contactId, phone);
         AiChatClient.AiResult result = ai.chat(system, history, tools.definitions(), (n, a) -> tools.run(session, n, a));
@@ -254,6 +262,18 @@ public class WaChatbotService {
         }
         WhatsAppCloudClient.SendResult r = client.sendText(dispatch.phoneNumberIdFor(channel), phone, body);
         store.insertSentText(contactId, phone, channel, WaStore.P_CHATBOT, body, r.messageId(), r.error(), null);
+    }
+
+    /** ¿Ya contestó el bot AI_MAX_REPLIES_PER_HOUR veces a este cliente en la última hora? (fotos no cuentan). */
+    private boolean overReplyLimit(long contactId) {
+        int max = settings.getInt(WaSettingsService.AI_MAX_REPLIES_PER_HOUR, 30);
+        if (max <= 0) {
+            return false;
+        }
+        Integer replies = jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE contact_id = ? AND direction = 'OUT' "
+                        + "AND purpose = ? AND msg_type IN ('TEXT', ?) AND created_at >= ?", Integer.class, contactId,
+                WaStore.P_CHATBOT, WaStore.T_CATALOG, Timestamp.valueOf(LocalDateTime.now().minusHours(1)));
+        return replies != null && replies >= max;
     }
 
     private void handoff(long contactId) {

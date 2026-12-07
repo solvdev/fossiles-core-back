@@ -72,6 +72,8 @@ public class WaSettingsService {
     public static final String AI_SYSTEM_PROMPT = "AI_SYSTEM_PROMPT";
     public static final String AI_MAX_HISTORY = "AI_MAX_HISTORY";
     public static final String AI_HANDOFF_KEYWORDS = "AI_HANDOFF_KEYWORDS";
+    /** Respuestas del bot por cliente en la última hora; al llegar, pasa a asesor (cuida el gasto de IA). 0 = sin límite. */
+    public static final String AI_MAX_REPLIES_PER_HOUR = "AI_MAX_REPLIES_PER_HOUR";
     public static final String AI_STORE_INFO = "AI_STORE_INFO";
     /** Mensaje con los datos que se piden para tomar un pedido; el bot lo manda tal cual. */
     public static final String AI_ORDER_FORM = "AI_ORDER_FORM";
@@ -132,6 +134,7 @@ public class WaSettingsService {
         DEFAULTS.put(AI_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT);
         DEFAULTS.put(AI_MAX_HISTORY, "12");
         DEFAULTS.put(AI_HANDOFF_KEYWORDS, "asesor,humano,persona real,reclamo,queja");
+        DEFAULTS.put(AI_MAX_REPLIES_PER_HOUR, "30");
         DEFAULTS.put(AI_STORE_INFO, "");
         DEFAULTS.put(AI_ORDER_FORM, DEFAULT_ORDER_FORM);
     }
