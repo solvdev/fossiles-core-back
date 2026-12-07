@@ -2,6 +2,9 @@ package com.fossiles.fossilescorebackend.application.service.whatsapp;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fossiles.fossilescorebackend.application.dto.response.TaxpayerLookupResponse;
+import com.fossiles.fossilescorebackend.application.exception.BusinessException;
+import com.fossiles.fossilescorebackend.application.service.FelReceptorLookupService;
 import com.fossiles.fossilescorebackend.application.util.KioscoInventoryInitRules;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -91,6 +94,7 @@ public class WaBotTools {
     private final WaSettingsService settings;
     private final WaInfoTopicService infoTopics;
     private final WaProductPhotoService productPhotos;
+    private final FelReceptorLookupService felReceptor;
 
     private volatile List<String> brands;
     private volatile String brandRegex;
@@ -151,9 +155,11 @@ public class WaBotTools {
     }
 
     /** paymentMethod: CONTRA_ENTREGA, DEPOSITO o VISALINK. shipping sigue la regla de ventas en línea (Q30 / Q15). */
+    /** nitStatus: CF, VERIFICADO (la SAT lo encontró y el cliente confirmó el nombre) o SIN_VERIFICAR (no se pudo consultar). */
     public record BotOrder(String paymentMethod, String customerName, String address, String department, String directions,
                            String phone, String phone2, String nit, String email, boolean giftWrap, String notes,
-                           List<BotOrderItem> items, BigDecimal net, BigDecimal shipping) {
+                           List<BotOrderItem> items, BigDecimal net, BigDecimal shipping, String invoiceName,
+                           String nitStatus) {
         public BigDecimal total() {
             return net.add(shipping);
         }
@@ -286,9 +292,12 @@ public class WaBotTools {
                                 Map.entry("direccion", prop("string", "Dirección exacta de entrega.")),
                                 Map.entry("departamento", prop("string", "Municipio y departamento.")),
                                 Map.entry("indicaciones", prop("string", "Referencias para encontrar la dirección.")),
-                                Map.entry("telefono", prop("string", "Celular 1.")),
-                                Map.entry("telefono2", prop("string", "Celular 2 (opcional).")),
+                                Map.entry("telefono", prop("string", "Celular 1, solo el número de 8 dígitos. Si dice "
+                                        + "«este», «el mismo», «de aquí» o no lo da, déjalo vacío: se usa el de este WhatsApp.")),
+                                Map.entry("telefono2", prop("string", "Celular 2 (opcional), solo el número.")),
                                 Map.entry("nit", prop("string", "NIT para la factura o CF.")),
+                                Map.entry("nit_confirmado", prop("boolean",
+                                        "true solo cuando el cliente ya confirmó que la factura va al nombre que dio la SAT.")),
                                 Map.entry("correo", prop("string", "Correo para la factura.")),
                                 Map.entry("forma_pago", Map.of("type", "string",
                                         "enum", List.of("CONTRA_ENTREGA", "DEPOSITO", "VISALINK"),
@@ -1428,8 +1437,17 @@ public class WaBotTools {
         fields.put("Dirección", text(args, "direccion"));
         fields.put("Municipio y departamento", text(args, "departamento"));
         fields.put("Indicaciones de entrega", text(args, "indicaciones"));
-        fields.put("Celular 1", text(args, "telefono"));
-        fields.put("Celular 2", text(args, "telefono2"));
+        // La gente escribe «este», «el mismo» o pega otra cosa: si no es un celular válido, va el número de este WhatsApp.
+        String phone1 = orderPhone(text(args, "telefono"), text(args, "nit"));
+        if (phone1 == null && session.phone != null) {
+            phone1 = WaOrderService.localPhone(session.phone);
+        }
+        String phone2 = orderPhone(text(args, "telefono2"), text(args, "nit"));
+        if (phone2 != null && phone2.equals(phone1)) {
+            phone2 = null;
+        }
+        fields.put("Celular 1", phone1);
+        fields.put("Celular 2", phone2);
         fields.put("NIT", text(args, "nit"));
         fields.put("Correo", text(args, "correo"));
         fields.put("Forma de pago", payment == null ? null : PAYMENT_LABEL.get(payment));
@@ -1448,6 +1466,18 @@ public class WaBotTools {
         if (!missing.isEmpty()) {
             return "Faltan datos para registrar el pedido: " + String.join(", ", missing) + ". Pídeselos al cliente.";
         }
+        // NIT: si no es CF se consulta en la SAT (por el certificador FEL) y el cliente confirma el nombre antes de registrar.
+        NitCheck nit = checkNit(text(args, "nit"));
+        if (nit.problem() != null) {
+            return nit.problem();
+        }
+        if ("VERIFICADO".equals(nit.status()) && !args.path("nit_confirmado").asBoolean(false)) {
+            return "El NIT " + nit.nit() + " está a nombre de " + nit.name() + ". Antes de registrar, pregúntale al cliente "
+                    + "en una línea si la factura va a ese nombre. Si dice que sí, vuelve a usar registrar_pedido con los "
+                    + "mismos datos y nit_confirmado=true. Si dice que no, pídele el NIT correcto o que sea CF.";
+        }
+        fields.put("NIT", "CF".equals(nit.status()) ? "CF" : nit.nit()
+                + ("VERIFICADO".equals(nit.status()) ? " (" + nit.name() + ", verificado en SAT)" : " (sin verificar en SAT)"));
         BigDecimal net = BigDecimal.ZERO;
         for (BotOrderItem it : items) {
             net = net.add(it.unitPrice().multiply(BigDecimal.valueOf(it.quantity())));
@@ -1455,9 +1485,9 @@ public class WaBotTools {
         BigDecimal shipping = "CONTRA_ENTREGA".equals(payment) ? new BigDecimal("30.00") : new BigDecimal("15.00");
         String gift = text(args, "empaque_regalo");
         session.orderDraft = new BotOrder(payment, text(args, "nombre"), text(args, "direccion"), text(args, "departamento"),
-                text(args, "indicaciones"), text(args, "telefono"), text(args, "telefono2"), text(args, "nit"),
+                text(args, "indicaciones"), phone1, phone2, nit.nit(),
                 text(args, "correo"), gift != null && WaChatbotService.plain(gift).startsWith("s"), text(args, "notas"),
-                items, net, shipping);
+                items, net, shipping, nit.name(), nit.status());
         fields.put("Total", money(net.add(shipping)) + " (productos " + money(net) + " + envío " + money(shipping) + ")");
         boolean live = "LIVE".equalsIgnoreCase(settings.get(WaSettingsService.SEND_MODE).trim());
         boolean confirmedNow = "CONTRA_ENTREGA".equals(payment) && live;
@@ -1503,6 +1533,91 @@ public class WaBotTools {
             }
         }
         return out.toString();
+    }
+
+    /** status: CF, VERIFICADO o SIN_VERIFICAR. problem: lo que el bot le tiene que decir al cliente (NIT malo). */
+    record NitCheck(String nit, String name, String status, String problem) {
+    }
+
+    /** Lo que significa «consumidor final»: vacío, CF, C/F, C-F, c.f., consumidor final. */
+    static boolean isFinalConsumer(String raw) {
+        if (raw == null) {
+            return true;
+        }
+        String k = WaChatbotService.plain(raw).replaceAll("[^a-z0-9]", "");
+        return k.isEmpty() || k.equals("cf") || k.equals("consumidorfinal") || k.equals("nit") || k.equals("no")
+                || k.equals("sinnit");
+    }
+
+    /** Dígito verificador del NIT de Guatemala (módulo 11, K = 10). Igual que en el POS de kioscos. */
+    static boolean validNitDigit(String nit) {
+        if (nit == null || nit.length() < 2) {
+            return false;
+        }
+        String body = nit.substring(0, nit.length() - 1);
+        char verifier = nit.charAt(nit.length() - 1);
+        if (!body.chars().allMatch(Character::isDigit)) {
+            return false;
+        }
+        int factor = body.length() + 1;
+        int total = 0;
+        for (char c : body.toCharArray()) {
+            total += Character.getNumericValue(c) * factor;
+            factor--;
+        }
+        int modulus = (11 - (total % 11)) % 11;
+        char expected = modulus == 10 ? 'K' : Character.forDigit(modulus, 10);
+        return Character.toUpperCase(verifier) == expected;
+    }
+
+    NitCheck checkNit(String raw) {
+        if (isFinalConsumer(raw)) {
+            return new NitCheck("CF", null, "CF", null);
+        }
+        String nit = raw.toUpperCase(Locale.ROOT).replaceAll("[^0-9K]", "");
+        if (!validNitDigit(nit)) {
+            return new NitCheck(nit, null, null, "El NIT «" + raw.trim() + "» no es válido (puede tener un número de más o "
+                    + "de menos). Pídele al cliente que lo revise en una línea, o si prefiere, la factura va a CF. No lo registres "
+                    + "todavía.");
+        }
+        try {
+            TaxpayerLookupResponse found = felReceptor.lookup(nit);
+            String name = found.getCustomerName();
+            if (name == null || name.isBlank()) {
+                return new NitCheck(nit, null, "SIN_VERIFICAR", null);
+            }
+            return new NitCheck(found.getTaxId() == null ? nit : found.getTaxId(), name.trim(), "VERIFICADO", null);
+        } catch (BusinessException ex) {
+            String msg = ex.getMessage() == null ? "" : ex.getMessage();
+            String m = WaChatbotService.plain(msg);
+            // El servicio no está configurado o no respondió: no se detiene la venta, el asesor revisa el NIT.
+            if (m.startsWith("no se pudo") || m.contains("no esta habilitada") || m.contains("credenciales")
+                    || m.contains("respuesta vacia") || m.contains("formato de respuesta") || m.contains("datos completos")) {
+                log.warn("Bot: no se pudo verificar el NIT {}: {}", nit, msg);
+                return new NitCheck(nit, null, "SIN_VERIFICAR", null);
+            }
+            return new NitCheck(nit, null, null, "La SAT no reconoce el NIT " + nit + " (" + msg + "). Pídele al cliente que "
+                    + "lo revise en una línea, o si prefiere, la factura va a CF. No lo registres todavía.");
+        }
+    }
+
+    /**
+     * Celular de Guatemala de 8 dígitos (empieza con 2 a 7), sin el 502. null si no lo es: «este», «el mismo», un NIT
+     * pegado en el campo equivocado, un número incompleto…
+     */
+    static String orderPhone(String raw, String nit) {
+        if (raw == null) {
+            return null;
+        }
+        String digits = raw.replaceAll("[^0-9]", "");
+        if (digits.length() == 11 && digits.startsWith("502")) {
+            digits = digits.substring(3);
+        }
+        if (digits.length() != 8 || digits.charAt(0) < '2' || digits.charAt(0) > '7') {
+            return null;
+        }
+        String nitDigits = nit == null ? "" : nit.replaceAll("[^0-9]", "");
+        return digits.equals(nitDigits) ? null : digits;
     }
 
     static final Map<String, String> PAYMENT_LABEL = Map.of(

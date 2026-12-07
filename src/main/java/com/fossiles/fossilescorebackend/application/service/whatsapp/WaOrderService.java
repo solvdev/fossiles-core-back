@@ -187,6 +187,11 @@ public class WaOrderService {
         if (order.notes() != null) {
             obs.append(" Notas: ").append(order.notes()).append('.');
         }
+        if ("VERIFICADO".equals(order.nitStatus()) && order.invoiceName() != null) {
+            obs.append(" Factura a nombre de ").append(order.invoiceName()).append(" (NIT verificado en SAT).");
+        } else if ("SIN_VERIFICAR".equals(order.nitStatus())) {
+            obs.append(" NIT sin verificar en SAT: revisarlo antes de facturar.");
+        }
         if (!colorsWithoutId.isEmpty()) {
             obs.append(" Color a revisar: ").append(String.join(", ", colorsWithoutId)).append('.');
         }
@@ -208,7 +213,7 @@ public class WaOrderService {
                 .packaging(order.giftWrap())
                 .paymentMethod(paymentMethod)
                 .paymentAuthorization(reference)
-                .invoiceTaxId(order.nit() == null ? "CF" : order.nit())
+                .invoiceTaxId(order.nit() == null || order.nit().isBlank() ? "CF" : order.nit())
                 .email(order.email())
                 .socialNetwork(channel.isEmpty() ? "WHATSAPP" : channel)
                 .saleDate(LocalDate.now(GT))
