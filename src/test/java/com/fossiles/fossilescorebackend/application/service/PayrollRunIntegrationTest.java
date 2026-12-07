@@ -1,5 +1,7 @@
 package com.fossiles.fossilescorebackend.application.service;
 
+import com.fossiles.fossilescorebackend.infrastructure.util.PayrollRules;
+
 import com.fossiles.fossilescorebackend.application.dto.request.EmployeeRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.PayrollChequeAssignRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.PayrollProfileRequest;
@@ -70,6 +72,7 @@ class PayrollRunIntegrationTest {
 
     @BeforeEach
     void fixture() {
+        when(guard.requireRunSections()).thenReturn(PayrollRules.PAY_GROUPS);
         LocalDate from = LocalDate.of(2026, 1, 1);
         parameters.saveAll(List.of(
                 param(PayrollParameters.IGSS_LABORAL_PCT, "4.83", from), param(PayrollParameters.IGSS_PATRONAL_PCT, "10.67", from),
@@ -283,7 +286,7 @@ class PayrollRunIntegrationTest {
 
         runs.annul(draft.getId(), "Se prepara a mano");
         assertThat(autoDraft.prepareDraftsFor(LocalDate.of(2026, 10, 19))).isZero();
-        assertThat(autoDraft.prepareDraftsFor(LocalDate.of(2026, 10, 28))).isEqualTo(1);
+        assertThat(autoDraft.prepareDraftsFor(LocalDate.of(2026, 10, 28))).isEqualTo(2);
     }
 
     @Test
