@@ -51,6 +51,7 @@ public class WaChatbotService {
     private final WaInfoTopicService infoTopics;
     private final WaMenuImageService menus;
     private final WaOrderService orders;
+    private final WaPriceGuard priceGuard;
     private final PlatformTransactionManager transactionManager;
 
     // ------------------------------------------------------------------ entrada (webhook)
@@ -163,6 +164,7 @@ public class WaChatbotService {
         } else if (session.handoff()) {
             handoff(contactId);
         }
+        reply = guardPrices(reply, system, history, session);
         deliver(contactId, phone, channel, reply, session);
         if (session.order() != null) {
             String note = session.order();
@@ -186,6 +188,48 @@ public class WaChatbotService {
             store.insertNote(contactId, phone, channel, "PEDIDO", note);
         }
         store.setBotState(contactId, "PROCESANDO", "RESPONDIDO");
+    }
+
+    /**
+     * Ningún precio sale sin comprobar (ver {@link WaPriceGuard}). Si hay uno que no cuadra y no se puede corregir solo,
+     * la IA reescribe la respuesta con los datos que consultó en este turno; si aún no cuadra, el precio se quita.
+     */
+    private String guardPrices(String reply, String system, List<AiChatClient.AiMessage> history, WaBotTools.Session session) {
+        List<String> seen = new ArrayList<>();
+        seen.add(system);
+        for (AiChatClient.AiMessage m : history) {
+            seen.add(m.content());
+        }
+        StringBuilder consulted = new StringBuilder();
+        for (Map<String, Object> t : session.trace()) {
+            String r = String.valueOf(t.get("result"));
+            seen.add(r);
+            consulted.append("- ").append(t.get("tool")).append(": ").append(r).append('\n');
+        }
+        for (WaBotTools.Photo p : session.photos()) {
+            seen.add(p.caption());
+            consulted.append("- foto: ").append(p.caption()).append('\n');
+        }
+        WaPriceGuard.Check check = priceGuard.check(reply, seen);
+        if (check.ok()) {
+            return check.text();
+        }
+        log.warn("Chatbot: precios sin respaldo en la respuesta {}; se pide corregir", check.unknown());
+        String data = consulted.length() > 4000 ? consulted.substring(0, 4000) + "…" : consulted.toString();
+        AiChatClient.AiResult fix = ai.chat(system + "\n\nCORRECCIÓN DE PRECIOS: tu respuesta iba a ser «" + reply + "». "
+                + "Los precios " + String.join(", ", check.unknown()) + " no existen en el sistema. "
+                + (data.isBlank() ? "No consultaste precios en este turno." : "Lo que consultaste en este turno:\n" + data)
+                + "\nEscribe la misma respuesta con los precios correctos de esos datos; si el precio no está ahí, no lo "
+                + "menciones. Responde solo con el texto para el cliente.", history);
+        if (fix.ok() && fix.text() != null && !fix.text().isBlank()) {
+            String text = cleanReply(fix.text());
+            if (text.startsWith(HANDOFF_MARK)) {
+                text = text.substring(HANDOFF_MARK.length()).trim();
+            }
+            WaPriceGuard.Check again = priceGuard.check(text, seen);
+            return again.ok() ? again.text() : WaPriceGuard.dropAmounts(again.text(), again.unknown());
+        }
+        return WaPriceGuard.dropAmounts(check.text(), check.unknown());
     }
 
     /** Texto del catálogo nativo: WhatsApp admite hasta 1024 caracteres en el cuerpo. */
@@ -339,7 +383,8 @@ public class WaChatbotService {
         boolean marked = result.text() != null && result.text().startsWith(HANDOFF_MARK);
         out.put("ok", result.ok());
         // Igual que en WhatsApp: la marca no se le muestra al cliente.
-        out.put("reply", cleanReply(marked ? result.text().substring(HANDOFF_MARK.length()) : result.text()));
+        String reply = cleanReply(marked ? result.text().substring(HANDOFF_MARK.length()) : result.text());
+        out.put("reply", result.ok() ? guardPrices(reply, system, history, session) : reply);
         out.put("error", result.error());
         out.put("provider", result.provider());
         out.put("model", result.model());
@@ -467,6 +512,8 @@ public class WaChatbotService {
             CÓMO TRABAJAS:
             - Precios, productos, colores, tallas, fotos, pagos, envíos, kioscos y pedidos salen SOLO de las herramientas. \
             Nunca los supongas.
+            - PRECIOS: si escribes un precio, cópialo exacto de lo que te devolvió una herramienta. Si en este turno no \
+            consultaste ese producto, no escribas el precio: la foto ya lo lleva en su leyenda.
             - FOTOS DE UNA VEZ: si el cliente pregunta por un producto, quiere verlo, pide opciones o un tipo de producto, \
             manda las fotos en esa misma respuesta. No preguntes «¿te mando la foto?».
                Un producto que nombra: enviar_fotos. Opciones o «qué tienen de…»: mostrar_catalogo (para quién en «para»; \
