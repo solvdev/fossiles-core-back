@@ -1,19 +1,22 @@
 package com.fossiles.fossilescorebackend.application.service;
 
+import com.fossiles.fossilescorebackend.application.dto.response.PayrollAccessResponse;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.PermissionEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.RoleEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.UserEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.UserRepository;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.PayrollUserSectionRepository;
 import com.fossiles.fossilescorebackend.infrastructure.util.SecurityUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Component;
 
 import java.util.Locale;
+import java.util.Set;
 
 /**
- * Los salarios solo los ven administradores y Contabilidad. ADMIN (rol cuyo nombre contiene "ADMIN") siempre pasa;
- * los demás necesitan el permiso PLANILLA.* correspondiente.
+ * Las secciones de Corridas se asignan por cuenta. Las acciones de liquidación conservan además
+ * sus permisos anteriores. Los demás módulos mantienen sus propias reglas.
  */
 @Component
 @RequiredArgsConstructor
@@ -32,6 +35,25 @@ public class PayrollAccessGuard {
 
     private final SecurityUtil securityUtil;
     private final UserRepository userRepository;
+    private final PayrollUserSectionRepository userSections;
+
+    private Set<String> runSections() {
+        Long userId = currentUserId();
+        return userId == null ? Set.of() : userSections.findGroups(userId);
+    }
+
+    public PayrollAccessResponse access() {
+        Set<String> groups = runSections();
+        boolean assigned = !groups.isEmpty();
+        return new PayrollAccessResponse(groups, assigned, assigned && allowed(PERM_RUNS_APPROVE),
+                assigned && canViewSalaries(), assigned && allowed(PERM_RUNS_CREATE));
+    }
+
+    public Set<String> requireRunSections() {
+        Set<String> groups = runSections();
+        if (groups.isEmpty()) throw new AccessDeniedException("No tiene secciones de planilla asignadas.");
+        return groups;
+    }
 
     public void assertCanViewRuns() {
         require("No tiene permiso para ver la planilla.", PERM_RUNS_VIEW, PERM_RUNS_CREATE, PERM_RUNS_APPROVE);
@@ -88,7 +110,7 @@ public class PayrollAccessGuard {
         return false;
     }
 
-    /** Salarios y bonificaciones: solo administradores y quien trabaja la planilla (Contabilidad). */
+    /** Las asignaciones para preparar corridas no otorgan permisos salariales en otros módulos. */
     public boolean canViewSalaries() {
         return allowed(PERM_RUNS_VIEW, PERM_RUNS_CREATE, PERM_RUNS_APPROVE);
     }
