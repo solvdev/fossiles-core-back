@@ -316,4 +316,15 @@ INSERT INTO wa_bot_rule (kind, name, conditions, value, keywords, priority, acti
  'Apagada al cargar: el prompt ya lo maneja. Encenderla pasa el chat sin preguntarle a la IA.', 'ASESORA_MAYORISTA')
 ON CONFLICT (system_key) WHERE system_key IS NOT NULL DO NOTHING;
 
+-- Facebook Messenger e Instagram en el mismo módulo. Esos clientes no traen celular: wa_contact.phone guarda su id con
+-- prefijo («fb:<PSID>», «ig:<IGSID>», hasta 40 caracteres) y customer_phone el celular que den en el chat (para ligar
+-- sus pedidos y ventas). platform dice por dónde escribe; los mensajes usan channel MESSENGER / INSTAGRAM.
+-- Ensanchar un VARCHAR en PostgreSQL no reescribe la tabla.
+ALTER TABLE wa_contact ALTER COLUMN phone TYPE VARCHAR(40);
+ALTER TABLE wa_message ALTER COLUMN phone TYPE VARCHAR(40);
+ALTER TABLE wa_contact ADD COLUMN IF NOT EXISTS platform VARCHAR(12) NOT NULL DEFAULT 'WHATSAPP';
+ALTER TABLE wa_contact ADD COLUMN IF NOT EXISTS platform_user_id VARCHAR(64);
+ALTER TABLE wa_contact ADD COLUMN IF NOT EXISTS customer_phone VARCHAR(20);
+CREATE INDEX IF NOT EXISTS idx_wa_contact_platform ON wa_contact (platform) WHERE platform <> 'WHATSAPP';
+
 COMMIT;

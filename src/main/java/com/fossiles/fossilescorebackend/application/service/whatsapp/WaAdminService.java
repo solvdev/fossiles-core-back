@@ -206,6 +206,7 @@ public class WaAdminService {
     public List<Map<String, Object>> conversations(String search, String tag, Boolean needsAdvisor) throws BusinessException {
         guard.assertCanView();
         StringBuilder sql = new StringBuilder("SELECT c.id, c.phone, c.name, c.tags, c.opt_in, c.bot_paused, c.bot_paused_until, c.last_channel, "
+                + "c.platform, c.customer_phone, "
                 + "c.last_inbound_at, lm.body AS last_body, lm.direction AS last_direction, lm.created_at AS last_at "
                 + "FROM wa_contact c JOIN LATERAL (SELECT body, direction, created_at FROM wa_message m "
                 + "WHERE m.contact_id = c.id AND m.status NOT IN ('CANCELADO') ORDER BY m.created_at DESC, m.id DESC LIMIT 1) lm ON TRUE "
@@ -249,9 +250,15 @@ public class WaAdminService {
                 + "error, bot_state, scheduled_at, sent_at, created_at FROM wa_message WHERE contact_id = ? "
                 + "ORDER BY COALESCE(sent_at, created_at), id LIMIT 500", contactId));
         out.put("warranties", jdbc.queryForList("SELECT * FROM wa_warranty WHERE contact_id = ? ORDER BY id DESC", contactId));
-        out.put("purchases", kioskPurchases(String.valueOf(contact.get("phone"))));
+        boolean social = WaSocialClient.isSocial(String.valueOf(contact.get("phone")));
+        // Messenger / Instagram: sus compras salen por el celular que dio en el chat (si lo dio).
+        Object purchasePhone = social ? contact.get("customer_phone") : contact.get("phone");
+        out.put("purchases", purchasePhone == null ? List.of() : kioskPurchases(String.valueOf(purchasePhone)));
         Object last = contact.get("last_inbound_at");
         out.put("windowOpen", last instanceof Timestamp t && t.toLocalDateTime().isAfter(LocalDateTime.now().minusHours(24)));
+        // Fuera de las 24 h una persona todavía puede contestar en Messenger / Instagram (etiqueta HUMAN_AGENT, 7 días).
+        out.put("humanWindowOpen", social && last instanceof Timestamp t2 && t2.toLocalDateTime().isAfter(LocalDateTime.now().minusDays(7)));
+        out.put("platform", social ? WaSocialClient.platformOf(String.valueOf(contact.get("phone"))) : "WHATSAPP");
         // En modo TEST/OFF ni el bot ni el asesor pueden escribirle a este número: la pantalla lo avisa.
         out.put("sendBlocked", dispatch.blockReason(String.valueOf(contact.get("phone"))));
         out.put("botPausedNow", WaStore.botPaused(contact));
@@ -295,10 +302,15 @@ public class WaAdminService {
             throw new BusinessException("Contacto no encontrado.");
         }
         Object last = contact.get("last_inbound_at");
-        if (!(last instanceof Timestamp t) || t.toLocalDateTime().isBefore(LocalDateTime.now().minusHours(24))) {
-            throw new BusinessException("Pasaron más de 24 h desde el último mensaje del cliente: Meta solo permite escribirle con una plantilla.");
-        }
         String phone = (String) contact.get("phone");
+        boolean social = WaSocialClient.isSocial(phone);
+        // WhatsApp: 24 h. Messenger / Instagram: una persona puede contestar hasta 7 días (etiqueta HUMAN_AGENT).
+        LocalDateTime limit = social ? LocalDateTime.now().minusDays(7) : LocalDateTime.now().minusHours(24);
+        if (!(last instanceof Timestamp t) || t.toLocalDateTime().isBefore(limit)) {
+            throw new BusinessException(social
+                    ? "Pasaron más de 7 días desde el último mensaje del cliente: Meta ya no deja escribirle por esta red."
+                    : "Pasaron más de 24 h desde el último mensaje del cliente: Meta solo permite escribirle con una plantilla.");
+        }
         String channel = contact.get("last_channel") == null ? WaStore.CH_VENTA_LINEA : contact.get("last_channel").toString();
         String blocked = dispatch.blockReason(phone);
         if (blocked != null) {

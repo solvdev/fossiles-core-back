@@ -32,10 +32,12 @@ public class WhatsAppCloudClient {
     private final WaSettingsService settings;
     private final ObjectMapper objectMapper;
     private final RestClient http;
+    private final WaSocialClient social;
 
-    public WhatsAppCloudClient(WaSettingsService settings, ObjectMapper objectMapper) {
+    public WhatsAppCloudClient(WaSettingsService settings, ObjectMapper objectMapper, WaSocialClient social) {
         this.settings = settings;
         this.objectMapper = objectMapper;
+        this.social = social;
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(10_000);
         factory.setReadTimeout(30_000);
@@ -46,6 +48,9 @@ public class WhatsAppCloudClient {
     }
 
     public SendResult sendTemplate(String phoneNumberId, String to, String templateName, String lang, List<String> params) {
+        if (WaSocialClient.isSocial(to)) {
+            return new SendResult(false, null, "Las plantillas son solo de WhatsApp (Facebook e Instagram no las tienen).");
+        }
         Map<String, Object> template = new LinkedHashMap<>();
         template.put("name", templateName);
         template.put("language", Map.of("code", lang == null || lang.isBlank() ? "es" : lang));
@@ -97,6 +102,9 @@ public class WhatsAppCloudClient {
      * respaldo de una plantilla con botón de URL. El texto del botón admite hasta 20 caracteres.
      */
     public SendResult sendCtaUrl(String phoneNumberId, String to, String text, String buttonText, String url) {
+        if (WaSocialClient.isSocial(to)) {
+            return social.sendTextWithLink(to, text, url);
+        }
         Map<String, Object> interactive = new LinkedHashMap<>();
         interactive.put("type", "cta_url");
         interactive.put("body", Map.of("text", text == null ? "" : text));
@@ -112,6 +120,9 @@ public class WhatsAppCloudClient {
 
     /** Texto libre: solo se permite dentro de las 24 h desde el último mensaje del cliente. */
     public SendResult sendText(String phoneNumberId, String to, String text) {
+        if (WaSocialClient.isSocial(to)) {
+            return social.sendText(to, text);
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("messaging_product", "whatsapp");
         body.put("to", to);
@@ -122,6 +133,9 @@ public class WhatsAppCloudClient {
 
     /** Imagen por enlace público (Meta la descarga); como el texto libre, solo dentro de la ventana de 24 h. */
     public SendResult sendImage(String phoneNumberId, String to, String link, String caption) {
+        if (WaSocialClient.isSocial(to)) {
+            return social.sendImage(to, link, caption);
+        }
         Map<String, Object> image = new LinkedHashMap<>();
         image.put("link", link);
         if (caption != null && !caption.isBlank()) {
@@ -142,6 +156,9 @@ public class WhatsAppCloudClient {
      */
     public SendResult sendProductList(String phoneNumberId, String to, String catalogId, WaBotTools.NativeCatalog catalog,
                                       String bodyText) {
+        if (WaSocialClient.isSocial(to)) {
+            return new SendResult(false, null, "El catálogo de WhatsApp no existe en Facebook ni en Instagram.");
+        }
         List<Map<String, Object>> sections = new ArrayList<>();
         for (WaBotTools.NativeSection section : catalog.sections()) {
             List<Map<String, Object>> items = new ArrayList<>();

@@ -106,7 +106,23 @@ public class WaSettingsService {
     /** Prefijo de los códigos nuevos (FOS → FOS-7K3P). */
     public static final String CODE_PREFIX = "CODE_PREFIX";
 
-    public static final Set<String> SECRET_KEYS = Set.of(ACCESS_TOKEN, APP_SECRET, AI_API_KEY);
+    // --- Facebook Messenger e Instagram (misma app de Meta y mismo webhook que WhatsApp) -------------------------
+    /** Id de la página de Facebook de la tienda (entry.id del webhook «page»). */
+    public static final String FB_PAGE_ID = "SOCIAL_FB_PAGE_ID";
+    /** Token de acceso de la página (permisos pages_messaging, pages_manage_metadata, instagram_manage_messages). */
+    public static final String FB_PAGE_TOKEN = "SOCIAL_PAGE_TOKEN";
+    /** Id de la cuenta profesional de Instagram ligada a la página (entry.id del webhook «instagram»). */
+    public static final String IG_ACCOUNT_ID = "SOCIAL_IG_ACCOUNT_ID";
+    /** Id de la app de Meta: los ecos que trae este app_id son mensajes del propio sistema (no de una asesora). */
+    public static final String META_APP_ID = "SOCIAL_APP_ID";
+    /** Recibir y contestar mensajes de Messenger / Instagram. */
+    public static final String MESSENGER_ENABLED = "SOCIAL_MESSENGER_ENABLED";
+    public static final String INSTAGRAM_ENABLED = "SOCIAL_INSTAGRAM_ENABLED";
+    /** El bot contesta en Messenger / Instagram (si no, los mensajes quedan para las asesoras). */
+    public static final String MESSENGER_BOT = "SOCIAL_MESSENGER_BOT";
+    public static final String INSTAGRAM_BOT = "SOCIAL_INSTAGRAM_BOT";
+
+    public static final Set<String> SECRET_KEYS = Set.of(ACCESS_TOKEN, APP_SECRET, AI_API_KEY, FB_PAGE_TOKEN);
 
     public static final String DEFAULT_SYSTEM_PROMPT = """
             Eres la asesora de ventas en línea de Fossiles, marca guatemalteca de artículos de cuero (cinchos, \
@@ -162,6 +178,14 @@ public class WaSettingsService {
         DEFAULTS.put(ACCESS_TOKEN, "");
         DEFAULTS.put(APP_SECRET, "");
         DEFAULTS.put(VERIFY_TOKEN, "");
+        DEFAULTS.put(FB_PAGE_ID, "");
+        DEFAULTS.put(FB_PAGE_TOKEN, "");
+        DEFAULTS.put(IG_ACCOUNT_ID, "");
+        DEFAULTS.put(META_APP_ID, "");
+        DEFAULTS.put(MESSENGER_ENABLED, "false");
+        DEFAULTS.put(INSTAGRAM_ENABLED, "false");
+        DEFAULTS.put(MESSENGER_BOT, "true");
+        DEFAULTS.put(INSTAGRAM_BOT, "true");
         DEFAULTS.put(BUSINESS_ACCOUNT_ID, "");
         DEFAULTS.put(KIOSK_PHONE_NUMBER_ID, "");
         DEFAULTS.put(KIOSK_DISPLAY_PHONE, "");

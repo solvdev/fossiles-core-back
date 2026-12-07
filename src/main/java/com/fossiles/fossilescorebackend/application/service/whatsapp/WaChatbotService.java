@@ -56,6 +56,7 @@ public class WaChatbotService {
     private final WaAiUsageService usage;
     private final WaCustomerCodeService customerCodes;
     private final WaBotRuleService botRules;
+    private final WaSocialClient social;
 
     // ------------------------------------------------------------------ entrada (webhook)
 
@@ -68,7 +69,58 @@ public class WaChatbotService {
         String channel = channelFor(phoneNumberId);
         long contactId = store.upsertContact(phone, profileName, List.of(channel), null, null);
         store.touchInbound(contactId, channel);
+        afterInbound(contactId, phone, channel, text, metaId, true);
+    }
 
+    /**
+     * Mensaje de un cliente de Facebook Messenger o Instagram Direct. El contacto se guarda con «fb:<PSID>» /
+     * «ig:<IGSID>» como dirección (no hay celular) y desde ahí todo sigue igual que en WhatsApp: bitácora,
+     * conversaciones, bot, pausa por asesora y aviso con sonido.
+     */
+    public void handleSocialInbound(String platform, String userId, String text, String metaId) {
+        if (userId == null || userId.isBlank() || (metaId != null && store.inboundExists(metaId))) {
+            return;
+        }
+        String address = WaSocialClient.address(platform, userId);
+        boolean isNew = jdbc.queryForList("SELECT id FROM wa_contact WHERE phone = ?", Long.class, address).isEmpty();
+        String name = isNew ? social.profileName(address) : null;
+        String tag = WaStore.CH_INSTAGRAM.equals(platform) ? "INSTAGRAM" : "FACEBOOK";
+        long contactId = store.upsertContact(address, name, List.of(tag), null, null);
+        store.setPlatform(contactId, platform, userId.trim());
+        store.touchInbound(contactId, platform);
+        boolean botHere = settings.getBool(WaStore.CH_INSTAGRAM.equals(platform)
+                ? WaSettingsService.INSTAGRAM_BOT : WaSettingsService.MESSENGER_BOT);
+        afterInbound(contactId, address, platform, text, metaId, botHere);
+    }
+
+    /**
+     * Eco de Messenger / Instagram: lo que salió de la página (una asesora desde Meta Business Suite o la app de
+     * Instagram, o el propio sistema). Lo del sistema ya está guardado (mismo id o mismo texto hace poco) y se ignora;
+     * lo de una asesora se guarda y el bot se calla en ese chat, igual que con los ecos de WhatsApp.
+     */
+    public void handleSocialEcho(String platform, String userId, String text, String metaId) {
+        if (userId == null || userId.isBlank() || (metaId != null && store.outboundExists(metaId))) {
+            return;
+        }
+        String address = WaSocialClient.address(platform, userId);
+        List<Long> ids = jdbc.queryForList("SELECT id FROM wa_contact WHERE phone = ?", Long.class, address);
+        long contactId;
+        if (ids.isEmpty()) {
+            String tag = WaStore.CH_INSTAGRAM.equals(platform) ? "INSTAGRAM" : "FACEBOOK";
+            contactId = store.upsertContact(address, social.profileName(address), List.of(tag), null, null);
+            store.setPlatform(contactId, platform, userId.trim());
+        } else {
+            contactId = ids.get(0);
+            if (store.recentOutboundContains(contactId, text)) {
+                return;
+            }
+        }
+        store.insertAdvisorEcho(contactId, address, platform, text, metaId);
+        pauseForAdvisor(contactId);
+    }
+
+    /** Lo común a WhatsApp, Messenger e Instagram después de guardar el contacto: baja, pausa y si el bot contesta. */
+    private void afterInbound(long contactId, String phone, String channel, String text, String metaId, boolean botHere) {
         String upper = text == null ? "" : text.trim().toUpperCase(Locale.ROOT);
         if (OPT_OUT_WORDS.contains(upper)) {
             if (store.insertInbound(contactId, phone, channel, text, metaId, "OMITIDO") == 0) {
@@ -83,7 +135,7 @@ public class WaChatbotService {
         // En modo TEST/OFF el bot solo atiende a quien sí puede recibir respuesta: con el número real conectado, los
         // clientes de verdad no gastan IA ni reciben nada; sus mensajes quedan para el asesor.
         boolean canReply = dispatch.blockReason(phone) == null;
-        String botState = settings.getBool(WaSettingsService.AI_ENABLED) && !paused && canReply ? "PENDIENTE" : null;
+        String botState = settings.getBool(WaSettingsService.AI_ENABLED) && botHere && !paused && canReply ? "PENDIENTE" : null;
         store.insertInbound(contactId, phone, channel, text, metaId, botState);
     }
 
@@ -189,7 +241,10 @@ public class WaChatbotService {
             return;
         }
         String system = buildSystemPrompt(contactId, recentUserText(history));
-        WaBotTools.Session session = new WaBotTools.Session(contactId, phone);
+        boolean socialContact = WaSocialClient.isSocial(phone);
+        // En Messenger / Instagram el «phone» es el id de la red: para pedidos y compras va el celular que dio el cliente.
+        String sessionPhone = socialContact ? WaPhone.normalize((String) contact.get("customer_phone")) : phone;
+        WaBotTools.Session session = new WaBotTools.Session(contactId, sessionPhone);
         AiChatClient.AiResult result = ai.chat(system, history, tools.definitions(), (n, a) -> tools.run(session, n, a));
         if (!result.ok()) {
             usage.record(WaAiUsageService.BOT, contactId, result);
@@ -226,7 +281,12 @@ public class WaChatbotService {
             String note = session.order();
             if (session.orderDraft() != null) {
                 // Contra entrega en LIVE → venta en línea de una vez; lo demás queda por confirmar en Ventas en línea.
-                WaOrderService.Saved saved = orders.saveFromBot(contactId, phone, session.orderDraft());
+                String orderPhone = phone;
+                if (socialContact) {
+                    orderPhone = WaPhone.normalize(session.orderDraft().phone());
+                    store.setCustomerPhone(contactId, orderPhone);
+                }
+                WaOrderService.Saved saved = orders.saveFromBot(contactId, orderPhone, session.orderDraft());
                 if (saved.saleId() != null) {
                     note += "\nVenta en línea #" + saved.saleNumber() + " (pedido del bot #" + saved.orderId() + ").";
                     store.addTags(contactId, List.of("VENTA_BOT"));
@@ -316,8 +376,8 @@ public class WaChatbotService {
     private boolean sendNativeCatalog(long contactId, String phone, String channel, WaBotTools.NativeCatalog catalog,
                                       String text) {
         String catalogId = settings.get(WaSettingsService.CATALOG_ID).trim();
-        if (catalogId.isEmpty()) {
-            return false;
+        if (catalogId.isEmpty() || WaSocialClient.isSocial(phone)) {
+            return false; // Messenger e Instagram no tienen el catálogo de WhatsApp: van texto y fotos
         }
         String json = menus.toJson(nativeSpec(catalog));
         String blocked = dispatch.blockReason(phone);
@@ -662,6 +722,18 @@ public class WaChatbotService {
         if (!specialCases.isEmpty()) {
             sb.append("\n\nCASOS ESPECIALES (síguelos antes que CÓMO TRABAJAS cuando el mensaje encaje; nunca van contra las ")
                     .append("REGLAS FIJAS):\n").append(specialCases);
+        }
+        Map<String, Object> promptContact = contactId == null ? null : store.contact(contactId);
+        String promptAddress = promptContact == null ? null : (String) promptContact.get("phone");
+        if (WaSocialClient.isSocial(promptAddress)) {
+            String network = promptAddress.startsWith(WaSocialClient.IG_PREFIX) ? "Instagram" : "Facebook Messenger";
+            sb.append("\n\nCANAL: este cliente te escribe por ").append(network).append(", no por WhatsApp. Todo lo demás ")
+                    .append("igual, pero: no conoces su celular (pídelo para tomar el pedido, va en Celular 1, o si quiere ver sus ")
+                    .append("pedidos); aquí no existe el catálogo de WhatsApp, muestra los productos con fotos; no le pidas que ")
+                    .append("se pase a WhatsApp salvo que él lo pida.");
+            if (promptContact.get("customer_phone") != null) {
+                sb.append(" Ya dio su celular: ").append(WaPhone.pretty(String.valueOf(promptContact.get("customer_phone")))).append('.');
+            }
         }
         List<String> ruleInstructions = botRules.instructionsFor(recentCustomerText);
         if (!ruleInstructions.isEmpty()) {

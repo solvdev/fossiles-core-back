@@ -33,13 +33,13 @@ public class WaResultsService {
               SELECT m.contact_id, m.purpose, COALESCE(m.campaign_id, 0) AS campaign_id,
                      MIN(COALESCE(m.sent_at, m.created_at)) AS first_at,
                      BOOL_OR(m.status = 'LEIDO') AS was_read,
-                     RIGHT(c.phone, 8) AS p8
+                     RIGHT(CASE WHEN c.phone LIKE 'fb:%' OR c.phone LIKE 'ig:%' THEN c.customer_phone ELSE c.phone END, 8) AS p8
                 FROM wa_message m JOIN wa_contact c ON c.id = m.contact_id
                WHERE m.direction = 'OUT' AND m.purpose IN ('FACTURA', 'REMARKETING', 'CAMPANA', 'CHATBOT', 'MANUAL', 'ASESORA_APP')
                  AND m.status IN ('ENVIADO', 'ENTREGADO', 'LEIDO')
                  AND COALESCE(m.sent_at, m.created_at) >= :from AND COALESCE(m.sent_at, m.created_at) < :to
                  AND (:includeTest OR c.tags NOT LIKE '%,PRUEBA,%')
-               GROUP BY m.contact_id, m.purpose, COALESCE(m.campaign_id, 0), c.phone
+               GROUP BY m.contact_id, m.purpose, COALESCE(m.campaign_id, 0), c.phone, c.customer_phone
             ),
             sales AS (
               SELECT 'KIOSCO' AS channel, s.id AS sale_id, CAST(s.id AS VARCHAR) AS sale_ref,

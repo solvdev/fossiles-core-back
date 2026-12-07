@@ -13,6 +13,7 @@ import com.fossiles.fossilescorebackend.application.service.whatsapp.WaMenuImage
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaInfoTopicService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaProductPhotoService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaResultsService;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaSocialClient;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -48,6 +49,7 @@ public class WhatsAppAdminController {
     private final WaBotTestService botTests;
     private final WaResultsService results;
     private final WaBotRuleService botRules;
+    private final WaSocialClient socialClient;
 
     @GetMapping("/overview")
     public ResponseEntity<Map<String, Object>> overview() throws BusinessException {
@@ -95,6 +97,13 @@ public class WhatsAppAdminController {
     public ResponseEntity<Void> deleteInfoTopic(@PathVariable long id) throws BusinessException {
         infoTopics.delete(id);
         return ResponseEntity.noContent().build();
+    }
+
+    /** Prueba el token de la página de Facebook: nombre de la página y la cuenta de Instagram ligada. */
+    @GetMapping("/social/check")
+    public ResponseEntity<Map<String, Object>> socialCheck() throws BusinessException {
+        guard.assertCanEdit();
+        return ResponseEntity.ok(socialClient.check());
     }
 
     // --- reglas del bot (qué ofrece, nombres, colores, kioscos, asesora, instrucciones)

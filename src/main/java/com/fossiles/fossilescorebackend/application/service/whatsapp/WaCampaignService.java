@@ -117,9 +117,10 @@ public class WaCampaignService {
         for (String t : tags) {
             args.add("%," + t + ",%");
         }
+        String onlyWhatsApp = " AND phone NOT LIKE 'fb:%' AND phone NOT LIKE 'ig:%'";
         Integer withOptIn = jdbc.queryForObject("SELECT COUNT(*) FROM wa_contact WHERE opt_in = TRUE AND opt_out_at IS NULL"
-                + where, Integer.class, args.toArray());
-        Integer total = jdbc.queryForObject("SELECT COUNT(*) FROM wa_contact WHERE 1=1" + where, Integer.class, args.toArray());
+                + onlyWhatsApp + where, Integer.class, args.toArray());
+        Integer total = jdbc.queryForObject("SELECT COUNT(*) FROM wa_contact WHERE 1=1" + onlyWhatsApp + where, Integer.class, args.toArray());
         return Map.of("withOptIn", withOptIn == null ? 0 : withOptIn, "total", total == null ? 0 : total);
     }
 
@@ -172,7 +173,8 @@ public class WaCampaignService {
             args.add("%," + t + ",%");
         }
         List<Map<String, Object>> contacts = jdbc.queryForList("SELECT id, phone, name FROM wa_contact "
-                + "WHERE opt_in = TRUE AND opt_out_at IS NULL" + where + " ORDER BY id", args.toArray());
+                + "WHERE opt_in = TRUE AND opt_out_at IS NULL AND phone NOT LIKE 'fb:%' AND phone NOT LIKE 'ig:%'" + where
+                + " ORDER BY id", args.toArray());
         List<String> params = parseList((String) c.get("template_params"));
         for (Map<String, Object> contact : contacts) {
             long contactId = ((Number) contact.get("id")).longValue();

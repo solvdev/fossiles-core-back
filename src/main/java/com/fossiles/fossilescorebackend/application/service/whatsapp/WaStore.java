@@ -30,6 +30,9 @@ public class WaStore {
 
     public static final String CH_KIOSCO = "KIOSCO";
     public static final String CH_VENTA_LINEA = "VENTA_LINEA";
+    /** Mensajes de Facebook Messenger e Instagram Direct (mismo módulo; phone = «fb:<PSID>» / «ig:<IGSID>»). */
+    public static final String CH_MESSENGER = WaSocialClient.MESSENGER;
+    public static final String CH_INSTAGRAM = WaSocialClient.INSTAGRAM;
 
     public static final String P_INVOICE = "FACTURA";
     public static final String P_CROSS_SELL = "REMARKETING";
@@ -159,6 +162,37 @@ public class WaStore {
                 + "meta_message_id, sent_at, scheduled_at, created_at, attempts) "
                 + "VALUES (?, ?, 'OUT', ?, ?, 'TEXT', ?, 'ENVIADO', ?, ?, ?, ?, 1)",
                 contactId, phone, channel, P_ADVISOR_APP, body, metaId, now(), now(), now());
+    }
+
+    /** Marca el contacto como de Messenger / Instagram con su id de esa red. */
+    public void setPlatform(long contactId, String platform, String userId) {
+        jdbc.update("UPDATE wa_contact SET platform = ?, platform_user_id = ? WHERE id = ? "
+                + "AND (platform IS DISTINCT FROM ? OR platform_user_id IS DISTINCT FROM ?)", platform, userId, contactId, platform, userId);
+    }
+
+    /** Celular que dio en el chat un cliente de Messenger / Instagram (liga sus pedidos y ventas). */
+    public void setCustomerPhone(long contactId, String phone) {
+        if (phone != null) {
+            jdbc.update("UPDATE wa_contact SET customer_phone = ?, updated_at = ? WHERE id = ? AND platform <> 'WHATSAPP'",
+                    phone, now(), contactId);
+        }
+    }
+
+    /** ¿Ya hay un mensaje nuestro a este contacto con ese texto (reciente)? Sirve para reconocer ecos de lo que mandó el sistema. */
+    public boolean recentOutboundContains(long contactId, String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE contact_id = ? AND direction = 'OUT' "
+                + "AND created_at >= ? AND STRPOS(COALESCE(body, ''), ?) > 0", Integer.class, contactId,
+                Timestamp.valueOf(LocalDateTime.now().minusMinutes(15)), text.trim());
+        return n != null && n > 0;
+    }
+
+    /** Messenger avisa «leído hasta» (watermark): todo lo enviado antes queda LEIDO. */
+    public void markReadUntil(String phone, Timestamp until) {
+        jdbc.update("UPDATE wa_message SET status = 'LEIDO' WHERE phone = ? AND direction = 'OUT' "
+                + "AND status IN ('ENVIADO','ENTREGADO') AND COALESCE(sent_at, created_at) <= ?", phone, until);
     }
 
     public void touchInbound(long contactId, String channel) {
