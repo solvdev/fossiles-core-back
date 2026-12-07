@@ -93,6 +93,9 @@ public class WaChatbotService {
 
     // ------------------------------------------------------------------ respuestas del bot
 
+    /** Segundos sin mensajes nuevos antes de contestar: el cliente suele mandar 2 o 3 mensajes seguidos. */
+    private static final int PAUSE_SECONDS = 7;
+
     @Scheduled(fixedDelay = 5_000, initialDelay = 60_000)
     public void processPending() {
         if (!settings.tablesReady() || !settings.getBool(WaSettingsService.AI_ENABLED)) {
@@ -102,7 +105,7 @@ public class WaChatbotService {
         try {
             contacts = jdbc.queryForList("SELECT contact_id FROM wa_message WHERE direction = 'IN' AND bot_state = 'PENDIENTE' "
                             + "GROUP BY contact_id HAVING MAX(created_at) <= ? ORDER BY MIN(created_at) LIMIT 10", Long.class,
-                    Timestamp.valueOf(LocalDateTime.now().minusSeconds(4)));
+                    Timestamp.valueOf(LocalDateTime.now().minusSeconds(PAUSE_SECONDS)));
         } catch (Exception ex) {
             return;
         }
@@ -157,7 +160,14 @@ public class WaChatbotService {
                     result.error(), contactId);
             return;
         }
-        String reply = cleanReply(result.text());
+        if (newerPending(contactId)) {
+            // El cliente volvió a escribir mientras la IA pensaba: esta respuesta ya quedó vieja. Se contesta todo junto
+            // en la siguiente vuelta (así no salen dos respuestas casi iguales a dos mensajes seguidos).
+            jdbc.update("UPDATE wa_message SET bot_state = 'PENDIENTE' WHERE contact_id = ? AND direction = 'IN' "
+                    + "AND bot_state = 'PROCESANDO'", contactId);
+            return;
+        }
+        String reply = dropLateGreeting(cleanReply(result.text()));
         if (reply.startsWith(HANDOFF_MARK)) {
             reply = reply.substring(HANDOFF_MARK.length()).trim();
             handoff(contactId);
@@ -327,6 +337,13 @@ public class WaChatbotService {
     }
 
     /** ¿Ya contestó el bot AI_MAX_REPLIES_PER_HOUR veces a este cliente en la última hora? (fotos no cuentan). */
+    /** ¿Llegó otro mensaje del cliente después de que se tomaron los que se están contestando? */
+    private boolean newerPending(long contactId) {
+        Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE contact_id = ? AND direction = 'IN' "
+                + "AND bot_state = 'PENDIENTE'", Integer.class, contactId);
+        return n != null && n > 0;
+    }
+
     private boolean overReplyLimit(long contactId) {
         int max = settings.getInt(WaSettingsService.AI_MAX_REPLIES_PER_HOUR, 30);
         if (max <= 0) {
@@ -383,7 +400,7 @@ public class WaChatbotService {
         boolean marked = result.text() != null && result.text().startsWith(HANDOFF_MARK);
         out.put("ok", result.ok());
         // Igual que en WhatsApp: la marca no se le muestra al cliente.
-        String reply = cleanReply(marked ? result.text().substring(HANDOFF_MARK.length()) : result.text());
+        String reply = dropLateGreeting(cleanReply(marked ? result.text().substring(HANDOFF_MARK.length()) : result.text()));
         out.put("reply", result.ok() ? guardPrices(reply, system, history, session) : reply);
         out.put("error", result.error());
         out.put("provider", result.provider());
@@ -480,6 +497,31 @@ public class WaChatbotService {
                 .replaceAll("\n{3,}", "\n\n").trim();
     }
 
+    private static final java.util.regex.Pattern GREETING =
+            java.util.regex.Pattern.compile("^[¡!\\s]*(hola|holi|buenas|buenos dias|buenos días|buen dia|buen día)\\b.*",
+                    java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
+
+    /**
+     * Los modelos pequeños a veces pegan al final un saludo copiado de los ejemplos («Mira estas billeteras 👇 … /
+     * ¡Hola Anthony! ¿Qué producto te interesa?»). Un saludo solo vale como primera línea; los de más abajo se quitan.
+     */
+    static String dropLateGreeting(String reply) {
+        if (reply == null || !reply.contains("\n")) {
+            return reply;
+        }
+        String[] lines = reply.split("\n", -1);
+        StringBuilder out = new StringBuilder(lines[0]);
+        boolean dropped = false;
+        for (int i = 1; i < lines.length; i++) {
+            if (GREETING.matcher(lines[i].trim()).matches()) {
+                dropped = true;
+                continue;
+            }
+            out.append('\n').append(lines[i]);
+        }
+        return dropped ? out.toString().replaceAll("\n{3,}", "\n\n").trim() : reply;
+    }
+
     /**
      * Alcance del bot: va PRIMERO en el prompt, antes de las instrucciones configurables, para que ninguna regla guardada
      * (p. ej. «si no puedes resolver, pasa a asesor») lo haga contestar o derivar preguntas internas.
@@ -563,7 +605,8 @@ public class WaChatbotService {
         String examples = settings.get(WaSettingsService.AI_EXAMPLES).trim();
         if (!examples.isEmpty()) {
             sb.append("\n\nEJEMPLOS DE RESPUESTAS BUENAS (imita el largo y el tono; los productos y precios de los ejemplos ")
-                    .append("no valen, esos salen siempre de las herramientas):\n").append(examples);
+                    .append("no valen, esos salen siempre de las herramientas; nunca pegues un ejemplo en tu respuesta ni ")
+                    .append("vuelvas a saludar si ya hay conversación):\n").append(examples);
         }
         String orderForm = settings.get(WaSettingsService.AI_ORDER_FORM).trim();
         if (!orderForm.isEmpty()) {
