@@ -105,18 +105,6 @@ public class WaSettingsService {
     public static final String CODE_COMBINES_PROMOS = "CODE_COMBINES_PROMOS";
     /** Prefijo de los códigos nuevos (FOS → FOS-7K3P). */
     public static final String CODE_PREFIX = "CODE_PREFIX";
-    /** Reglas del bot (antes fijas en WaBotTools): listas separadas por coma. */
-    public static final String BOT_THIRD_PARTY_BRANDS = "BOT_THIRD_PARTY_BRANDS";
-    /** Palabras del stock que NO son marca (dimensiones como NUEVO, VIEJO, NIÑO). */
-    public static final String BOT_NOT_BRANDS = "BOT_NOT_BRANDS";
-    public static final String BOT_EXCLUDED_CODE_PREFIXES = "BOT_EXCLUDED_CODE_PREFIXES";
-    public static final String BOT_EXCLUDED_PRODUCT_CODES = "BOT_EXCLUDED_PRODUCT_CODES";
-    /** Ubicaciones que no son kiosco de venta al público (demostración, Entrecueros). */
-    public static final String BOT_EXCLUDED_LOCATION_CODES = "BOT_EXCLUDED_LOCATION_CODES";
-    public static final String BOT_CINCHO_COLORS = "BOT_CINCHO_COLORS";
-    public static final String BOT_REVERSIBLE_COLORS = "BOT_REVERSIBLE_COLORS";
-    /** Un producto de Entrecueros se ofrece si tuvo ventas fuera de Entrecueros en estos días (o tiene stock). */
-    public static final String BOT_ENTRECUEROS_ACTIVITY_DAYS = "BOT_ENTRECUEROS_ACTIVITY_DAYS";
 
     public static final Set<String> SECRET_KEYS = Set.of(ACCESS_TOKEN, APP_SECRET, AI_API_KEY);
 
@@ -217,15 +205,6 @@ public class WaSettingsService {
         DEFAULTS.put(CODE_MAX_USES, "1");
         DEFAULTS.put(CODE_COMBINES_PROMOS, "false");
         DEFAULTS.put(CODE_PREFIX, "FOS");
-        DEFAULTS.put(BOT_THIRD_PARTY_BRANDS,
-                "TOMMY HILFIGER, HILFIGER, TOMMY, LACOSTE, LEVIS, NAUTICA, TIMBERLAND, ABERCROMBIE, CALVIN KLEIN, RALPH LAUREN, GUESS");
-        DEFAULTS.put(BOT_NOT_BRANDS, "NUEVO, VIEJO, NINO, NIÑO, DAMA, SINTETICO");
-        DEFAULTS.put(BOT_EXCLUDED_CODE_PREFIXES, "Z-");
-        DEFAULTS.put(BOT_EXCLUDED_PRODUCT_CODES, "");
-        DEFAULTS.put(BOT_EXCLUDED_LOCATION_CODES, "TST, ETRC");
-        DEFAULTS.put(BOT_CINCHO_COLORS, "Negro, Café, Gena");
-        DEFAULTS.put(BOT_REVERSIBLE_COLORS, "Negro/Café, Negro/Gena, Café/Gena");
-        DEFAULTS.put(BOT_ENTRECUEROS_ACTIVITY_DAYS, "365");
     }
 
     private final JdbcTemplate jdbc;

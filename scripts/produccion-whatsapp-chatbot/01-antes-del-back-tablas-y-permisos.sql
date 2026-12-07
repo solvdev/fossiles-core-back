@@ -264,4 +264,56 @@ CREATE TABLE IF NOT EXISTS wa_code_redemption (
 CREATE INDEX IF NOT EXISTS idx_wa_code_redemption_warranty ON wa_code_redemption (warranty_id);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_wa_code_redemption_sale ON wa_code_redemption (channel, sale_id) WHERE reverted_at IS NULL;
 
+-- Reglas del bot (Configuración > Reglas del bot). Las crea Marketing desde la pantalla; el bot las relee cada minuto.
+-- Solo recortan lo que devuelven las herramientas del bot (nunca le abren datos nuevos). Tipos:
+--   NO_OFRECER          conditions = JSON [{field, op, value}] (todas deben cumplirse): esos productos no se ofrecen.
+--   MARCA               value = marcas separadas por coma: no se ofrecen productos con esa marca en el nombre y se
+--                       quita del nombre en ventas y textos.
+--   QUITAR_PALABRA      value = palabras: se quitan del nombre que ve el cliente (el producto sí se ofrece).
+--   NO_ES_MARCA         value = palabras del stock de Entrecueros que no son marca (no se quitan del nombre).
+--   COLORES             conditions + value = colores que se fabrican; gana la primera por prioridad.
+--   UBICACION_NO_CUENTA value = códigos de ubicación que no cuentan como kiosco con unidades.
+--   PASAR_ASESORA       keywords = palabras del cliente; value = mensaje que se le manda (opcional).
+--   INSTRUCCION         value = texto que va al prompt; keywords opcionales (solo si el cliente las menciona).
+-- system_key marca las reglas que venían fijas en el código (se cargan una vez; después se editan como cualquiera).
+CREATE TABLE IF NOT EXISTS wa_bot_rule (
+    id          BIGSERIAL PRIMARY KEY,
+    kind        VARCHAR(30)  NOT NULL,
+    name        VARCHAR(120) NOT NULL,
+    conditions  TEXT,
+    value       TEXT,
+    keywords    TEXT,
+    priority    INTEGER      NOT NULL DEFAULT 100,
+    active      BOOLEAN      NOT NULL DEFAULT TRUE,
+    note        VARCHAR(500),
+    system_key  VARCHAR(40),
+    created_by  BIGINT,
+    created_at  TIMESTAMP    NOT NULL DEFAULT NOW(),
+    updated_by  BIGINT,
+    updated_at  TIMESTAMP    NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_wa_bot_rule_system_key ON wa_bot_rule (system_key) WHERE system_key IS NOT NULL;
+
+INSERT INTO wa_bot_rule (kind, name, conditions, value, keywords, priority, active, note, system_key) VALUES
+('MARCA', 'Marcas de terceros', NULL,
+ 'TOMMY HILFIGER, HILFIGER, TOMMY, LACOSTE, LEVIS, NAUTICA, TIMBERLAND, ABERCROMBIE, CALVIN KLEIN, RALPH LAUREN, GUESS',
+ NULL, 100, TRUE, 'Productos con la marca en el nombre (foto con logo) no se ofrecen en línea.', 'MARCAS'),
+('NO_ES_MARCA', 'Condiciones del stock que no son marca', NULL, 'NUEVO, VIEJO, NINO, NIÑO, DAMA, SINTETICO',
+ NULL, 100, TRUE, 'Las marcas del stock de Entrecueros se quitan solas del nombre; estas palabras no.', 'NO_MARCAS'),
+('NO_OFRECER', 'Cinchos Z- no van en línea', '[{"field":"CODIGO","op":"EMPIEZA","value":"Z-"}]', NULL,
+ NULL, 100, TRUE, NULL, 'PREFIJO_Z'),
+('NO_OFRECER', 'Solo de Entrecueros sin movimiento',
+ '[{"field":"ENTRECUEROS","op":"SIN_MOVIMIENTO_DIAS","value":"365"}]', NULL, NULL, 100, TRUE,
+ 'Se ofrece si también tiene stock en Bodega PT o en un kiosco, o ventas fuera de Entrecueros en esos días.', 'SOLO_ENTRECUEROS'),
+('UBICACION_NO_CUENTA', 'Kiosco de prueba y Entrecueros', NULL, 'TST, ETRC', NULL, 100, TRUE, NULL, 'UBICACIONES'),
+('COLORES', 'Cinchos reversibles', '[{"field":"TIPO_CINCHO","op":"ES","value":"REVERSIBLE"}]',
+ 'Negro/Café, Negro/Gena, Café/Gena', NULL, 10, TRUE, NULL, 'COLORES_REVERSIBLE'),
+('COLORES', 'Cinchos casual y de niño', '[{"field":"CINCHO","op":"ES","value":"SI"}]', 'Negro, Café, Gena',
+ NULL, 20, TRUE, 'Los demás productos usan los colores de su receta de cuero.', 'COLORES_CINCHO'),
+('PASAR_ASESORA', 'Mayoristas y personalizados', NULL,
+ 'Te paso con una asesora para darte el precio por mayor 😊 En un momento te escribe por aquí.',
+ 'mayorista, al por mayor, por mayoreo, por docena, personalizado, personalizada, grabado', 100, FALSE,
+ 'Apagada al cargar: el prompt ya lo maneja. Encenderla pasa el chat sin preguntarle a la IA.', 'ASESORA_MAYORISTA')
+ON CONFLICT (system_key) WHERE system_key IS NOT NULL DO NOTHING;
+
 COMMIT;

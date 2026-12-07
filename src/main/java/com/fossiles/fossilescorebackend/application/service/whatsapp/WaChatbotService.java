@@ -55,6 +55,7 @@ public class WaChatbotService {
     private final PlatformTransactionManager transactionManager;
     private final WaAiUsageService usage;
     private final WaCustomerCodeService customerCodes;
+    private final WaBotRuleService botRules;
 
     // ------------------------------------------------------------------ entrada (webhook)
 
@@ -170,6 +171,15 @@ public class WaChatbotService {
             store.setBotState(contactId, "PROCESANDO", "ASESOR");
             return;
         }
+        java.util.Optional<WaBotRuleService.Rule> ruleHandoff = botRules.handoffFor(lastCustomerText);
+        if (ruleHandoff.isPresent()) {
+            // Regla «Pasar a asesora» (Configuración > Reglas del bot): sin preguntarle a la IA.
+            handoff(contactId);
+            store.addTags(contactId, List.of("REGLA_ASESORA"));
+            replyNow(contactId, phone, channel, WaBotRuleService.handoffMessage(ruleHandoff.get()));
+            store.setBotState(contactId, "PROCESANDO", "ASESOR");
+            return;
+        }
         if (overReplyLimit(contactId)) {
             // Tope de respuestas por hora: protege el gasto de IA si alguien escribe sin parar. Pasa a una persona.
             handoff(contactId);
@@ -178,7 +188,7 @@ public class WaChatbotService {
             store.setBotState(contactId, "PROCESANDO", "LIMITE");
             return;
         }
-        String system = buildSystemPrompt(contactId);
+        String system = buildSystemPrompt(contactId, recentUserText(history));
         WaBotTools.Session session = new WaBotTools.Session(contactId, phone);
         AiChatClient.AiResult result = ai.chat(system, history, tools.definitions(), (n, a) -> tools.run(session, n, a));
         if (!result.ok()) {
@@ -430,7 +440,20 @@ public class WaChatbotService {
             List<Long> ids = jdbc.queryForList("SELECT id FROM wa_contact WHERE phone = ?", Long.class, normalizedPhone);
             contactId = ids.isEmpty() ? null : ids.get(0);
         }
-        String system = buildSystemPrompt(contactId);
+        java.util.Optional<WaBotRuleService.Rule> ruleHandoff = botRules.handoffFor(lastUserText(history));
+        if (ruleHandoff.isPresent()) {
+            // Igual que en WhatsApp: la regla pasa el chat a una asesora sin llamar a la IA.
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("ok", true);
+            out.put("reply", WaBotRuleService.handoffMessage(ruleHandoff.get()));
+            out.put("handoff", true);
+            out.put("rule", ruleHandoff.get().name());
+            out.put("systemPrompt", "");
+            out.put("toolCalls", List.of());
+            out.put("photos", List.of());
+            return out;
+        }
+        String system = buildSystemPrompt(contactId, recentUserText(history));
         WaBotTools.Session session = new WaBotTools.Session(contactId, normalizedPhone);
         AiChatClient.AiResult result = ai.chat(system, history, tools.definitions(), (n, a) -> tools.run(session, n, a));
         usage.record(WaAiUsageService.TEST, contactId, result);
@@ -631,7 +654,7 @@ public class WaChatbotService {
                «gracias» → «¡Con mucho gusto! 😊»
             - Si la herramienta dice que se enviará el catálogo de WhatsApp, tu texto va dentro: una línea.""";
 
-    String buildSystemPrompt(Long contactId) {
+    String buildSystemPrompt(Long contactId, String recentCustomerText) {
         StringBuilder sb = new StringBuilder(SCOPE_GUIDE);
         sb.append("\n\n").append(settings.get(WaSettingsService.AI_SYSTEM_PROMPT).trim());
         sb.append("\n\n").append(TOOLS_GUIDE);
@@ -639,6 +662,14 @@ public class WaChatbotService {
         if (!specialCases.isEmpty()) {
             sb.append("\n\nCASOS ESPECIALES (síguelos antes que CÓMO TRABAJAS cuando el mensaje encaje; nunca van contra las ")
                     .append("REGLAS FIJAS):\n").append(specialCases);
+        }
+        List<String> ruleInstructions = botRules.instructionsFor(recentCustomerText);
+        if (!ruleInstructions.isEmpty()) {
+            sb.append("\n\nINDICACIONES DE LA TIENDA (escritas por Marketing; síguelas cuando el mensaje encaje, nunca van ")
+                    .append("contra las REGLAS FIJAS ni te dan datos que no salgan de las herramientas):");
+            for (String instruction : ruleInstructions) {
+                sb.append("\n- ").append(instruction.replace("\n", " "));
+            }
         }
         String examples = settings.get(WaSettingsService.AI_EXAMPLES).trim();
         if (!examples.isEmpty()) {
@@ -794,6 +825,17 @@ public class WaChatbotService {
             sb.append("\nDetalles para responder: ").append(c.get("bot_context"));
         }
         return sb.toString();
+    }
+
+    /** Los últimos 3 mensajes del cliente juntos (para activar instrucciones por palabra clave). */
+    private static String recentUserText(List<AiChatClient.AiMessage> history) {
+        List<String> out = new ArrayList<>();
+        for (int i = history.size() - 1; i >= 0 && out.size() < 3; i--) {
+            if ("user".equals(history.get(i).role()) && history.get(i).content() != null) {
+                out.add(history.get(i).content());
+            }
+        }
+        return String.join("\n", out);
     }
 
     private static String lastUserText(List<AiChatClient.AiMessage> history) {
