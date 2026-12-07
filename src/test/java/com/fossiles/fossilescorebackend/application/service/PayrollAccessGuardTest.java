@@ -4,6 +4,7 @@ import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.Permis
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.RoleEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.UserEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.UserRepository;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.PayrollUserSectionRepository;
 import com.fossiles.fossilescorebackend.infrastructure.util.SecurityUtil;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.access.AccessDeniedException;
@@ -21,12 +22,14 @@ class PayrollAccessGuardTest {
 
     private final SecurityUtil securityUtil = mock(SecurityUtil.class);
     private final UserRepository users = mock(UserRepository.class);
-    private final PayrollAccessGuard guard = new PayrollAccessGuard(securityUtil, users);
+    private final PayrollUserSectionRepository sections = mock(PayrollUserSectionRepository.class);
+    private final PayrollAccessGuard guard = new PayrollAccessGuard(securityUtil, users, sections);
 
     @Test
-    void administratorRolesPassWithoutExplicitPermissions() {
+    void administratorRoleAloneCannotAccessRuns() {
         signIn(role("Administracion"));
-        assertThatCode(guard::assertCanApproveRuns).doesNotThrowAnyException();
+        assertThatThrownBy(guard::requireRunSections).isInstanceOf(AccessDeniedException.class);
+        assertThat(guard.access().canApprove()).isFalse();
         assertThatCode(guard::assertCanEditCharges).doesNotThrowAnyException();
         assertThat(guard.canViewSalaries()).isTrue();
     }
@@ -52,14 +55,34 @@ class PayrollAccessGuardTest {
     }
 
     @Test
-    void fullAccessPermissionsOpenEverythingLikeInTheMenu() {
+    void globalPermissionsNeedAnExplicitPayrollAssignment() {
         signIn(role("Gerencia", null, "ADMIN_FULL_ACCESS"));
-        assertThatCode(guard::assertCanApproveRuns).doesNotThrowAnyException();
+        assertThatThrownBy(guard::requireRunSections).isInstanceOf(AccessDeniedException.class);
         assertThatCode(guard::assertCanEditCharges).doesNotThrowAnyException();
         assertThat(guard.canViewSalaries()).isTrue();
 
         signIn(role("Soporte", "SUPER_ADMIN"));
-        assertThatCode(guard::assertCanCreateRuns).doesNotThrowAnyException();
+        assertThatThrownBy(guard::requireRunSections).isInstanceOf(AccessDeniedException.class);
+        when(sections.findGroups(7L)).thenReturn(Set.of("PLANTA", "KIOSCOS", "ADMINISTRACION"));
+        assertThat(guard.requireRunSections()).containsExactlyInAnyOrder("PLANTA", "KIOSCOS", "ADMINISTRACION");
+        assertThat(guard.access().canApprove()).isTrue();
+    }
+
+    @Test
+    void assignmentAllowsPreparationButDoesNotGrantOtherPrivileges() {
+        signIn(role("Logistica"));
+        when(sections.findGroups(7L)).thenReturn(Set.of("KIOSCOS"));
+        var access = guard.access();
+        assertThat(access.groups()).containsExactly("KIOSCOS");
+        assertThat(access.canPrepare()).isTrue();
+        assertThat(access.canViewProfiles()).isFalse();
+        assertThat(guard.requireRunSections()).containsExactly("KIOSCOS");
+        assertThatThrownBy(guard::assertCanApproveRuns).isInstanceOf(AccessDeniedException.class);
+        assertThat(guard.canViewSalaries()).isFalse();
+
+        signIn(role("Administracion"));
+        assertThat(guard.access().groups()).containsExactly("KIOSCOS");
+        assertThat(guard.access().canApprove()).isTrue();
     }
 
     @Test
