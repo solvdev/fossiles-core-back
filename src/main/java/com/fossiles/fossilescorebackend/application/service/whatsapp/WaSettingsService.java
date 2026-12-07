@@ -77,6 +77,10 @@ public class WaSettingsService {
     public static final String AI_STORE_INFO = "AI_STORE_INFO";
     /** Mensaje con los datos que se piden para tomar un pedido; el bot lo manda tal cual. */
     public static final String AI_ORDER_FORM = "AI_ORDER_FORM";
+    /** Una regla por línea, «si el cliente… → haz esto». Va en el prompt antes que la guía general. */
+    public static final String AI_SPECIAL_CASES = "AI_SPECIAL_CASES";
+    /** Conversaciones cortas bien contestadas para que el bot imite el estilo («Cliente: …» / «Tú: …»). */
+    public static final String AI_EXAMPLES = "AI_EXAMPLES";
 
     public static final Set<String> SECRET_KEYS = Set.of(ACCESS_TOKEN, APP_SECRET, AI_API_KEY);
 
@@ -85,6 +89,31 @@ public class WaSettingsService {
             billeteras, bolsas y accesorios). Atiendes por WhatsApp en español de Guatemala.
             - Todas las compras tienen garantía de 3 meses.
             - Si no encuentras algo con las herramientas, no lo inventes: dile que lo confirma un asesor.""";
+
+    public static final String DEFAULT_SPECIAL_CASES = """
+            Si solo saluda («hola», «buenas», «info») → saluda en una línea y pregúntale qué busca: cincho, billetera o bolsa. No mandes fotos todavía.
+            Si pide 20 o más unidades, precio por mayor o es para revender → dile que un asesor le arma el precio por mayor y usa pasar_a_asesor.
+            Si pregunta por grabado, iniciales, logo o un diseño a la medida → dile que eso se cotiza aparte con un asesor y usa pasar_a_asesor.
+            Si dice que su producto llegó dañado, se rompió o quiere cambio → recuérdale la garantía de 3 meses, pídele una foto y usa pasar_a_asesor.
+            Si pregunta dónde va su pedido o cuándo le llega uno que ya hizo → usa pasar_a_asesor; no inventes fechas ni estados.
+            Si manda foto, audio o video sin texto → dile que no puedes verlo/escucharlo por aquí y pregúntale en una línea qué producto busca.
+            Si pide un producto o color que no aparece en las herramientas → dile que no lo manejas así y manda lo más parecido con mostrar_catalogo.
+            Si pregunta si es cuero → los productos son de cuero; si pregunta algo del material que no sabes, pásalo a asesor.
+            Si está molesto o escribe con groserías → discúlpate en una línea y usa pasar_a_asesor.
+            Si ya mandó sus datos de pedido → usa registrar_pedido y dile que un asesor le confirma el total; no vuelvas a mandar el formulario.""";
+
+    public static final String DEFAULT_EXAMPLES = """
+            Cliente: precio
+            Tú: ¡Hola! 😊 ¿De qué producto te interesa el precio? Manejamos cinchos, billeteras y bolsas de cuero.
+
+            Cliente: tienen cinchos para caballero café
+            Tú: ¡Sí! 👌 Mira estos cinchos café para caballero 👇 ¿Cuál te gusta?
+
+            Cliente: cuanto sale si llevo 3
+            Tú: Te lo calculo 😊 ¿Cuáles 3 te gustaron? (y cuando diga cuáles, usa cotizar)
+
+            Cliente: hacen descuento si llevo 2
+            Tú: Déjame pasarte con un asesor para ver si te puede ayudar con eso 🙌 En un momento te escribe por aquí.""";
 
     public static final String DEFAULT_ORDER_FORM = """
             ¡Con muchísimo gusto tomamos tu pedido! 🛍️✨ Por favor lléname y envíame estos datos para coordinar tu envío:
@@ -137,6 +166,8 @@ public class WaSettingsService {
         DEFAULTS.put(AI_MAX_REPLIES_PER_HOUR, "30");
         DEFAULTS.put(AI_STORE_INFO, "");
         DEFAULTS.put(AI_ORDER_FORM, DEFAULT_ORDER_FORM);
+        DEFAULTS.put(AI_SPECIAL_CASES, DEFAULT_SPECIAL_CASES);
+        DEFAULTS.put(AI_EXAMPLES, DEFAULT_EXAMPLES);
     }
 
     private final JdbcTemplate jdbc;
