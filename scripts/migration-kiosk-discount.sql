@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS kiosk_discount (
     updated_at    TIMESTAMP
 );
 
+-- Por si la tabla ya existía sin la columna (primera versión de este script).
+ALTER TABLE kiosk_discount ADD COLUMN IF NOT EXISTS employee_id BIGINT REFERENCES employee (id);
+
 CREATE INDEX IF NOT EXISTS idx_kiosk_discount_quincena ON kiosk_discount (charge_year, charge_month, charge_half, id);
 
 -- Permisos propios del apartado (ADMIN siempre puede).
