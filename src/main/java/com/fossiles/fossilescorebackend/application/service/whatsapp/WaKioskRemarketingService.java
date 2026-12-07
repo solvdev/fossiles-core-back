@@ -186,7 +186,8 @@ public class WaKioskRemarketingService {
                     invoiceLabel,
                     money((BigDecimal) sale.get("total_amount")),
                     end.format(DATE),
-                    warrantyUrl((String) warranty.get("token")));
+                    // El enlace va en el botón «Ver Factura» de la plantilla, no en el texto.
+                    WhatsAppCloudClient.BUTTON_PREFIX + warrantyUrl((String) warranty.get("token")));
             store.enqueue(WaStore.Draft.builder()
                     .contactId(contactId).phone(phone).channel(WaStore.CH_KIOSCO).purpose(WaStore.P_INVOICE)
                     .msgType("TEMPLATE")
@@ -317,15 +318,17 @@ public class WaKioskRemarketingService {
         return (base.isEmpty() ? "" : base) + "/api/public/whatsapp/garantia/" + token;
     }
 
-    /** Mismo texto que la plantilla factura_garantia (se usa de vista previa y como respaldo de texto en 24 h). */
+    /**
+     * Mismo texto que la plantilla factura_garantia (vista previa y respaldo en 24 h). El enlace no va en el texto: sale
+     * en el botón «Ver Factura» (en el respaldo, un botón igual).
+     */
     private static String previewInvoice(List<String> p, int months) {
         return "¡Hola " + p.get(0) + "! 😊\n"
                 + "Gracias por comprar en *Fossiles*.\n\n"
                 + "🧾 *Factura:* " + p.get(1) + "\n"
                 + "💰 *Total:* " + p.get(2) + "\n"
                 + "🛡️ *Garantía hasta:* " + p.get(3) + "\n\n"
-                + "👉 Mira tu factura y tu garantía aquí:\n"
-                + p.get(4) + "\n\n"
+                + "👉 Mira tu factura y tu garantía aquí.\n\n"
                 + "Guarda este mensaje por si lo necesitas. ¡Que lo disfrutes! 💛";
     }
 

@@ -90,8 +90,11 @@ public class WaDispatchService {
             if (!result.ok() && canFallBackToText(msg)) {
                 // Plantilla aún sin aprobar (o rechazada): si el cliente escribió en las últimas 24 h, Meta deja mandar
                 // el mismo contenido como mensaje normal. Sirve para probar antes de que aprueben la plantilla.
-                WhatsAppCloudClient.SendResult text = client.sendText(
-                        phoneNumberIdFor((String) msg.get("channel")), phone, (String) msg.get("body"));
+                String buttonUrl = buttonUrlOf(msg);
+                WhatsAppCloudClient.SendResult text = buttonUrl == null
+                        ? client.sendText(phoneNumberIdFor((String) msg.get("channel")), phone, (String) msg.get("body"))
+                        : client.sendCtaUrl(phoneNumberIdFor((String) msg.get("channel")), phone,
+                                (String) msg.get("body"), "Ver factura", buttonUrl);
                 if (text.ok()) {
                     store.markSent(id, text.messageId());
                     jdbc.update("UPDATE wa_message SET msg_type = 'TEXT', error = ? WHERE id = ?",
@@ -184,6 +187,22 @@ public class WaDispatchService {
         Integer open = jdbc.queryForObject("SELECT COUNT(*) FROM wa_contact WHERE id = ? AND last_inbound_at > ?",
                 Integer.class, contactId.longValue(), Timestamp.valueOf(LocalDateTime.now().minusHours(23).minusMinutes(50)));
         return open != null && open > 0;
+    }
+
+    /** URL del botón de la plantilla (parámetro {@code BTN:…}), o null si la plantilla no lleva botón. */
+    private String buttonUrlOf(Map<String, Object> msg) {
+        Object raw = msg.get("template_params");
+        if (raw == null || raw.toString().isBlank()) {
+            return null;
+        }
+        try {
+            List<String> params = objectMapper.readValue(raw.toString(), new TypeReference<List<String>>() {
+            });
+            return params.stream().filter(WhatsAppCloudClient::isButtonParam)
+                    .map(WhatsAppCloudClient::buttonUrl).findFirst().orElse(null);
+        } catch (Exception ex) {
+            return null;
+        }
     }
 
     private static String trimNote(String note) {
