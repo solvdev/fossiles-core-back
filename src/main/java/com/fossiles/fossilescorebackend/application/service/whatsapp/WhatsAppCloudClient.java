@@ -51,16 +51,62 @@ public class WhatsAppCloudClient {
         template.put("language", Map.of("code", lang == null || lang.isBlank() ? "es" : lang));
         if (params != null && !params.isEmpty()) {
             List<Map<String, Object>> parameters = new ArrayList<>();
+            List<Map<String, Object>> components = new ArrayList<>();
+            int buttonIndex = 0;
             for (String p : params) {
-                parameters.add(Map.of("type", "text", "text", sanitizeParam(p)));
+                if (isButtonParam(p)) {
+                    // Botón «Visitar sitio web» con URL dinámica: en Meta la URL termina en {{1}} y aquí va solo esa cola.
+                    components.add(Map.of("type", "button", "sub_type", "url", "index", String.valueOf(buttonIndex++),
+                            "parameters", List.of(Map.of("type", "text", "text", urlSuffix(buttonUrl(p))))));
+                } else {
+                    parameters.add(Map.of("type", "text", "text", sanitizeParam(p)));
+                }
             }
-            template.put("components", List.of(Map.of("type", "body", "parameters", parameters)));
+            if (!parameters.isEmpty()) {
+                components.add(0, Map.of("type", "body", "parameters", parameters));
+            }
+            template.put("components", components);
         }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("messaging_product", "whatsapp");
         body.put("to", to);
         body.put("type", "template");
         body.put("template", template);
+        return post(phoneNumberId, body);
+    }
+
+    /** Prefijo de un parámetro de plantilla que va en el botón de URL y no en el cuerpo: {@code BTN:https://…/token}. */
+    public static final String BUTTON_PREFIX = "BTN:";
+
+    public static boolean isButtonParam(String p) {
+        return p != null && p.startsWith(BUTTON_PREFIX);
+    }
+
+    public static String buttonUrl(String p) {
+        return p.substring(BUTTON_PREFIX.length()).trim();
+    }
+
+    /** Lo que va después de la última «/»: la parte variable de la URL del botón (en Meta: …/garantia/{{1}}). */
+    static String urlSuffix(String url) {
+        int slash = url.lastIndexOf('/');
+        return slash >= 0 && slash < url.length() - 1 ? url.substring(slash + 1) : url;
+    }
+
+    /**
+     * Mensaje con un botón que abre un enlace (interactivo «cta_url»). Solo dentro de la ventana de 24 h; es el
+     * respaldo de una plantilla con botón de URL. El texto del botón admite hasta 20 caracteres.
+     */
+    public SendResult sendCtaUrl(String phoneNumberId, String to, String text, String buttonText, String url) {
+        Map<String, Object> interactive = new LinkedHashMap<>();
+        interactive.put("type", "cta_url");
+        interactive.put("body", Map.of("text", text == null ? "" : text));
+        interactive.put("action", Map.of("name", "cta_url",
+                "parameters", Map.of("display_text", buttonText, "url", url)));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("messaging_product", "whatsapp");
+        body.put("to", to);
+        body.put("type", "interactive");
+        body.put("interactive", interactive);
         return post(phoneNumberId, body);
     }
 
