@@ -11,8 +11,8 @@ public final class WaPhone {
 
     /** Devuelve null si no parece un celular válido. */
     public static String normalize(String raw) {
-        if (raw == null) {
-            return null;
+        if (raw == null || WaSocialClient.isSocial(raw)) {
+            return null; // «fb:…» / «ig:…» es el id de Messenger o Instagram, nunca un celular
         }
         // Si traen dos números ("5555-1234 / 4444-1234") se usa el primero.
         String first = raw.split("[/;,]")[0];
@@ -33,6 +33,9 @@ public final class WaPhone {
     public static String pretty(String normalized) {
         if (normalized == null) {
             return "";
+        }
+        if (WaSocialClient.isSocial(normalized)) {
+            return WaSocialClient.label(normalized);
         }
         if (normalized.startsWith("502") && normalized.length() == 11) {
             return "+502 " + normalized.substring(3, 7) + " " + normalized.substring(7);

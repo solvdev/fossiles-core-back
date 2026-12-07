@@ -24,6 +24,19 @@ En Marketing > WhatsApp y Chatbot > Configuración:
 
 Las plantillas `factura_garantia` y `oferta_combina` tienen que estar aprobadas en Meta antes de usar factura + garantía o remarketing.
 
+### Facebook Messenger e Instagram (opcional)
+
+Usan la misma app de Meta, la misma URL del webhook y el mismo App Secret. Configuración > «Facebook e Instagram»:
+
+1. En la app de Meta: agregar los productos Messenger e Instagram; conectar la página y la cuenta profesional de Instagram (ligada a la página).
+2. Webhooks, objeto **Page**: misma URL y verify token; campos `messages`, `messaging_postbacks`, `message_echoes`, `message_deliveries`, `message_reads`. Objeto **Instagram**: `messages`, `messaging_postbacks`. Suscribir la página a la app.
+3. En la cuenta de Instagram: permitir el acceso a mensajes por herramientas conectadas.
+4. Pegar id de la página, id de Instagram, id de la app y el token permanente de la página; «Probar conexión».
+5. Permisos `pages_messaging`, `pages_manage_metadata`, `instagram_basic`, `instagram_manage_messages` (y Human Agent para contestar hasta 7 días). Sin App Review aprobado solo responde a cuentas con rol en la app.
+6. Encender cada red. En modo TEST, agregar el cliente de prueba como `fb:<id>` / `ig:<id>` en los números de prueba (el id sale en Conversaciones).
+
+Esos clientes no traen celular: el bot se lo pide para el pedido y desde ahí se ligan sus compras. No reciben campañas ni plantillas (son solo de WhatsApp).
+
 ## Para quitarlo (si hiciera falta)
 
 No hay script de reversa: las tablas `wa_*` son nuevas y nada más del sistema depende de ellas. Con apagar el modo de envío (`OFF`) el módulo deja de mandar mensajes.

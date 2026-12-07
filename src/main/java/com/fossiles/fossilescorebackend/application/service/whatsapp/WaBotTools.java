@@ -1417,6 +1417,10 @@ public class WaBotTools {
                 missing.add(required.toLowerCase(Locale.ROOT));
             }
         }
+        if (fields.get("Celular 1") == null) {
+            // Messenger / Instagram: no hay número del chat al cual caer; sin celular no se puede entregar.
+            missing.add("celular");
+        }
         if (!problems.isEmpty()) {
             return "No se pudo registrar todavía: " + String.join("; ", problems) + ". Pregúntale al cliente en una línea "
                     + "y vuelve a usar registrar_pedido con todo.";

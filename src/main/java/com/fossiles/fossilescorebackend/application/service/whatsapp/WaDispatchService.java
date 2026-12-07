@@ -164,6 +164,11 @@ public class WaDispatchService {
     Set<String> testPhones() {
         Set<String> set = new HashSet<>();
         for (String p : settings.get(WaSettingsService.TEST_PHONES).split("[,;\\s]+")) {
+            String token = p.trim().toLowerCase(java.util.Locale.ROOT);
+            if (WaSocialClient.isSocial(token) && token.length() > 3) {
+                set.add(token); // cliente de prueba de Facebook / Instagram (el id sale en Conversaciones)
+                continue;
+            }
             String n = WaPhone.normalize(p);
             if (n != null) {
                 set.add(n);

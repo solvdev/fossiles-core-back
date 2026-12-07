@@ -7,6 +7,7 @@ import com.fossiles.fossilescorebackend.application.service.whatsapp.WaChatbotSe
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaDemoInvoiceService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaPublicPageService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaSettingsService;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaSocialInboundService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaStore;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WhatsAppCloudClient;
 import lombok.RequiredArgsConstructor;
@@ -45,6 +46,7 @@ public class WhatsAppWebhookController {
     private final WaDemoInvoiceService demoInvoice;
     private final ObjectMapper objectMapper;
     private final WaBotTools botTools;
+    private final WaSocialInboundService socialInbound;
 
     @GetMapping("/webhook")
     public ResponseEntity<String> verify(
@@ -71,9 +73,16 @@ public class WhatsAppWebhookController {
         }
         try {
             JsonNode root = objectMapper.readTree(rawBody);
+            if (WaSocialInboundService.handles(root)) {
+                // Facebook Messenger («page») e Instagram («instagram»): misma app, misma URL y misma firma.
+                socialInbound.handle(root);
+                return ResponseEntity.ok("ok");
+            }
             for (JsonNode entry : root.path("entry")) {
                 for (JsonNode change : entry.path("changes")) {
-                    handleValue(change.path("value"));
+                    if (change.has("value")) {
+                        handleValue(change.path("value"));
+                    }
                 }
             }
         } catch (Exception ex) {
