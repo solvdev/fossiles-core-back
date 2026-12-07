@@ -24,8 +24,8 @@ import java.util.Set;
  * El webhook guarda cada mensaje del cliente con bot_state=PENDIENTE; cada 5 s este servicio junta los mensajes de un
  * mismo cliente (espera 4 s de silencio, porque la gente escribe en varios mensajes) y responde con el proveedor de IA
  * configurado (OpenAI, modelo afinado de Fossiles, o Claude). La IA consulta el sistema por su cuenta con las
- * herramientas de {@link WaBotTools} (catálogo, existencias, fotos, pagos y envíos, kioscos, pedidos del cliente);
- * las fotos que pida se envían después de su texto.
+ * herramientas de {@link WaBotTools} (catálogo, fotos, pagos y envíos, kioscos, pedidos del cliente).
+ * Catálogo y fotos van en UN mensaje: una imagen tipo menú ({@link WaMenuImageService}) con el texto del bot como leyenda.
  * Si el cliente pide un asesor, el bot se pausa para ese contacto y lo marca con la etiqueta REQUIERE_ASESOR.
  */
 @Slf4j
@@ -49,6 +49,7 @@ public class WaChatbotService {
     private final WaDispatchService dispatch;
     private final WaBotTools tools;
     private final WaInfoTopicService infoTopics;
+    private final WaMenuImageService menus;
     private final PlatformTransactionManager transactionManager;
 
     // ------------------------------------------------------------------ entrada (webhook)
@@ -153,11 +154,7 @@ public class WaChatbotService {
         } else if (session.handoff()) {
             handoff(contactId);
         }
-        if (!reply.isBlank()) {
-            replyNow(contactId, phone, channel, reply);
-        }
-        sendCatalog(contactId, phone, channel, session.catalog());
-        sendPhotos(contactId, phone, channel, session.photos());
+        deliver(contactId, phone, channel, reply, session);
         if (session.order() != null) {
             store.insertNote(contactId, phone, channel, "PEDIDO", session.order());
             store.addTags(contactId, List.of("PEDIDO_LISTO"));
@@ -165,11 +162,167 @@ public class WaChatbotService {
         store.setBotState(contactId, "PROCESANDO", "RESPONDIDO");
     }
 
-    /** Botón de catálogo (mostrar_catalogo), después del texto y antes de las fotos. Respeta el modo de envío. */
-    private void sendCatalog(long contactId, String phone, String channel, WaBotTools.Catalog catalog) {
-        if (catalog == null) {
+    /** Leyendas de WhatsApp: hasta 1024 caracteres; un texto más largo (p. ej. el formulario de pedido) va aparte. */
+    private static final int MAX_CAPTION = 1000;
+
+    /**
+     * Manda la respuesta en el menor número de mensajes: si hay catálogo o varias fotos, UNA imagen tipo menú con el
+     * texto como leyenda. Si no se puede dibujar o subir, el respaldo es la lista de WhatsApp con el texto adentro (o
+     * una foto con el texto como leyenda) y, al final, texto + fotos sueltas como antes.
+     */
+    private void deliver(long contactId, String phone, String channel, String reply, WaBotTools.Session session) {
+        String text = reply == null ? "" : reply;
+        boolean fitsCaption = text.length() <= MAX_CAPTION;
+        if (session.nativeCatalog() != null && fitsCaption
+                && sendNativeCatalog(contactId, phone, channel, session.nativeCatalog(), text)) {
             return;
         }
+        WaMenuImageService.MenuSpec menu = visualMenu(session);
+        if (menu != null) {
+            if (!fitsCaption) {
+                replyNow(contactId, phone, channel, text);
+                text = "";
+            }
+            if (sendMenu(contactId, phone, channel, menu, text)) {
+                return;
+            }
+        }
+        List<WaBotTools.Photo> photos = new ArrayList<>(session.photos());
+        if (session.catalog() != null) {
+            if (!text.isBlank() && text.length() <= 1024) {
+                sendCatalog(contactId, phone, channel, session.catalog().withBody(text));
+            } else {
+                if (!text.isBlank()) {
+                    replyNow(contactId, phone, channel, text);
+                }
+                sendCatalog(contactId, phone, channel, session.catalog());
+            }
+            text = "";
+        } else if (!text.isBlank() && fitsCaption && photos.size() == 1) {
+            WaBotTools.Photo only = photos.remove(0);
+            sendPhotos(contactId, phone, channel, List.of(new WaBotTools.Photo(only.code(), only.url(), text)));
+            text = "";
+        }
+        if (!text.isBlank()) {
+            replyNow(contactId, phone, channel, text);
+        }
+        sendPhotos(contactId, phone, channel, photos);
+    }
+
+    /** El menú que armó una herramienta o, si pidió 2 o más fotos, uno hecho con esas fotos. */
+    static WaMenuImageService.MenuSpec visualMenu(WaBotTools.Session session) {
+        if (session.menu() != null) {
+            return session.menu();
+        }
+        return session.photos().size() >= 2 ? menuFromPhotos(session.photos()) : null;
+    }
+
+    /**
+     * Leyendas «Nombre · Q precio» o «Nombre · Color · Q precio» → cuadros del menú. Si todas son del mismo producto, el
+     * título es el producto y cada cuadro su color.
+     */
+    static WaMenuImageService.MenuSpec menuFromPhotos(List<WaBotTools.Photo> photos) {
+        List<String[]> parts = new ArrayList<>();
+        for (WaBotTools.Photo p : photos.subList(0, Math.min(WaMenuImageService.MAX_ITEMS, photos.size()))) {
+            parts.add((p.caption() == null ? "" : p.caption()).split(" · "));
+        }
+        String firstName = parts.get(0)[0];
+        boolean sameProduct = parts.stream().allMatch(x -> x.length == 3 && x[0].equals(firstName));
+        List<WaMenuImageService.MenuItem> items = new ArrayList<>();
+        for (int i = 0; i < parts.size(); i++) {
+            String[] x = parts.get(i);
+            String url = photos.get(i).url();
+            if (sameProduct) {
+                items.add(new WaMenuImageService.MenuItem(x[1], null, url));
+            } else {
+                String label = x.length == 3 ? x[0] + " " + x[1].toLowerCase(Locale.ROOT) : x[0];
+                items.add(new WaMenuImageService.MenuItem(label, x.length >= 2 ? x[x.length - 1] : null, url));
+            }
+        }
+        return sameProduct
+                ? new WaMenuImageService.MenuSpec(firstName, parts.get(0)[2], false, items)
+                : new WaMenuImageService.MenuSpec("Te los mostramos", null, true, items);
+    }
+
+    /**
+     * Dibuja el menú, lo sube a Meta y lo manda con la leyenda. false si no se pudo (sin fuentes en el servidor, Meta
+     * rechazó la imagen…): entonces se usa el respaldo. En modo TEST/OFF queda registrado como omitido, igual que el texto.
+     */
+    private boolean sendMenu(long contactId, String phone, String channel, WaMenuImageService.MenuSpec menu, String caption) {
+        String json = menus.toJson(menu);
+        String blocked = dispatch.blockReason(phone);
+        if (blocked != null) {
+            long id = store.enqueue(WaStore.Draft.builder().contactId(contactId).phone(phone).channel(channel)
+                    .purpose(WaStore.P_CHATBOT).msgType(WaStore.T_MENU).templateParams(json)
+                    .body(caption == null ? "" : caption).build());
+            store.markSkipped(id, blocked);
+            return true;
+        }
+        byte[] jpeg;
+        try {
+            jpeg = menus.render(menu);
+        } catch (Throwable ex) {
+            log.warn("Chatbot: no se pudo dibujar el menú con fotos ({}); se usa la lista", ex.toString());
+            return false;
+        }
+        String phoneNumberId = dispatch.phoneNumberIdFor(channel);
+        WhatsAppCloudClient.SendResult up = client.uploadImage(phoneNumberId, jpeg, "catalogo-fossiles.jpg");
+        if (!up.ok()) {
+            log.warn("Chatbot: Meta no aceptó la imagen del menú: {}", up.error());
+            return false;
+        }
+        WhatsAppCloudClient.SendResult r = client.sendImageById(phoneNumberId, phone, up.messageId(), caption);
+        store.insertSentMenu(WaStore.T_MENU, contactId, phone, channel, WaStore.P_CHATBOT, caption, json, r.messageId(), r.error());
+        return r.ok();
+    }
+
+    /**
+     * Catálogo nativo de WhatsApp con el texto del bot adentro. false si no hay catálogo configurado o Meta lo rechaza
+     * (p. ej. un producto que todavía revisa): entonces sale el menú con fotos.
+     */
+    private boolean sendNativeCatalog(long contactId, String phone, String channel, WaBotTools.NativeCatalog catalog,
+                                      String text) {
+        String catalogId = settings.get(WaSettingsService.CATALOG_ID).trim();
+        if (catalogId.isEmpty()) {
+            return false;
+        }
+        String json = menus.toJson(nativeSpec(catalog));
+        String blocked = dispatch.blockReason(phone);
+        if (blocked != null) {
+            long id = store.enqueue(WaStore.Draft.builder().contactId(contactId).phone(phone).channel(channel)
+                    .purpose(WaStore.P_CHATBOT).msgType(WaStore.T_CATALOG).templateParams(json)
+                    .body(text == null ? "" : text).build());
+            store.markSkipped(id, blocked);
+            return true;
+        }
+        WhatsAppCloudClient.SendResult r = client.sendProductList(dispatch.phoneNumberIdFor(channel), phone, catalogId, catalog, text);
+        if (!r.ok()) {
+            log.warn("Chatbot: Meta no aceptó el catálogo nativo ({}); se manda el menú con fotos", r.error());
+            return false;
+        }
+        store.insertSentMenu(WaStore.T_CATALOG, contactId, phone, channel, WaStore.P_CHATBOT, text, json, r.messageId(), null);
+        return true;
+    }
+
+    /** Los productos del catálogo nativo como receta de menú: así la bitácora lo dibuja y la IA sabe qué se mandó. */
+    static WaMenuImageService.MenuSpec nativeSpec(WaBotTools.NativeCatalog catalog) {
+        List<WaMenuImageService.MenuItem> items = new ArrayList<>();
+        for (WaBotTools.NativeItem item : catalog.items()) {
+            items.add(new WaMenuImageService.MenuItem(item.label(), item.price(), item.imageUrl()));
+        }
+        return new WaMenuImageService.MenuSpec(catalog.header(), null, false, items);
+    }
+
+    /** Imagen del menú de un mensaje ya registrado (bitácora y conversaciones). */
+    public byte[] menuImageOfMessage(long messageId) throws Exception {
+        List<String> specs = jdbc.queryForList("SELECT template_params FROM wa_message WHERE id = ? AND msg_type IN (?, ?)",
+                String.class, messageId, WaStore.T_MENU, WaStore.T_CATALOG);
+        WaMenuImageService.MenuSpec spec = specs.isEmpty() ? null : menus.fromJson(specs.get(0));
+        return spec == null ? null : menus.render(spec);
+    }
+
+    /** Botón de catálogo (respaldo de mostrar_catalogo cuando no sale el menú con fotos). Respeta el modo de envío. */
+    private void sendCatalog(long contactId, String phone, String channel, WaBotTools.Catalog catalog) {
         String summary = catalogSummary(catalog);
         String blocked = dispatch.blockReason(phone);
         if (blocked != null) {
@@ -190,7 +343,7 @@ public class WaChatbotService {
                 titles.add(row.title());
             }
         }
-        return "📋 Catálogo con botón «" + catalog.button() + "»: " + String.join(" · ", titles);
+        return catalog.body() + "\n📋 Lista «" + catalog.button() + "»: " + String.join(" · ", titles);
     }
 
     /** Fotos que pidió la IA con enviar_fotos, después de su texto. Respeta el modo de envío (TEST/OFF) como el texto. */
@@ -292,6 +445,14 @@ public class WaChatbotService {
             out.put("catalog", Map.of("header", session.catalog().header(), "body", session.catalog().body(),
                     "button", session.catalog().button(), "sections", sections));
         }
+        // En WhatsApp sale primero el catálogo nativo (si hay catálogo de Meta y productos sincronizados) y si no, el menú.
+        boolean nativeCatalog = session.nativeCatalog() != null && !settings.get(WaSettingsService.CATALOG_ID).isBlank();
+        WaMenuImageService.MenuSpec menu = nativeCatalog ? nativeSpec(session.nativeCatalog()) : visualMenu(session);
+        if (menu != null) {
+            out.put("menu", menu);
+            out.put("menuKind", nativeCatalog ? "CATALOGO" : "MENU");
+            out.put("menuSummary", WaMenuImageService.summary(menu, nativeCatalog ? "catálogo de WhatsApp" : "imagen"));
+        }
         out.put("order", session.order());
         return out;
     }
@@ -310,6 +471,14 @@ public class WaChatbotService {
                 continue;
             }
             flushPhotos(history, photoNames);
+            if (WaStore.T_MENU.equals(row.get("msg_type")) || WaStore.T_CATALOG.equals(row.get("msg_type"))) {
+                WaMenuImageService.MenuSpec spec = menus.fromJson((String) row.get("template_params"));
+                String kind = WaStore.T_CATALOG.equals(row.get("msg_type")) ? "catálogo de WhatsApp" : "imagen";
+                String caption = String.valueOf(row.get("body"));
+                history.add(new AiChatClient.AiMessage("assistant",
+                        (caption + "\n" + (spec == null ? "(" + kind + " con fotos)" : WaMenuImageService.summary(spec, kind))).trim()));
+                continue;
+            }
             String role = "IN".equals(row.get("direction")) ? "user" : "assistant";
             String body = String.valueOf(row.get("body"));
             String prefix = "NOTE".equals(row.get("msg_type")) ? "[Nota interna, el cliente no la vio] " : "";
@@ -365,8 +534,8 @@ public class WaChatbotService {
             tallas, fotos, formas de pago, envíos y tiempos, kioscos, y los pedidos y garantías de ESE cliente.
             2. Nunca das información interna: ventas, ingresos o cifras del negocio, órdenes de producción, costos, \
             márgenes, proveedores, empleados, el inventario total de la empresa, datos de otros clientes ni cómo funciona \
-            el sistema. De la bodega (de donde salen los envíos) solo dices si está disponible, en qué colores y tallas, \
-            o si se fabrica; nunca cuántas unidades. Lo que SÍ puedes decir son las unidades de un producto en un kiosco, \
+            el sistema. Nunca hables de la bodega ni de existencias para envío: todo lo del catálogo se puede pedir. Lo \
+            que SÍ puedes decir son las unidades de un producto en un kiosco, \
             por color y talla (p. ej. «en Metrocentro hay 3 en negro»): usa buscar_kioscos con el producto del que vienen \
             hablando y el lugar.
             3. Si preguntan algo de la regla 2 o cualquier tema ajeno a comprar, responde tú mismo en una frase amable que \
@@ -392,15 +561,13 @@ public class WaChatbotService {
             - Catálogo: usa buscar_productos y resume por estilo y rango de precio en pocas líneas; ofrece detalle o fotos \
             de lo que le interese. No pegues listas larguísimas. Pasa el estilo y el color que pide en texto \
             (casual, reversible, negro, café…) y para quién en «para» (caballero, dama, niño).
-            - Colores y tallas: responde con lo que dice ver_producto («Se fabrica en estos colores», «Tallas que se \
-            fabrican»); eso se puede pedir aunque no haya en bodega. No ofrezcas colores o tallas fuera de esa lista.
-            - Ofrece TODO lo que fabricamos, haya o no existencia: al mostrar productos no digas «no tenemos», «no está \
-            disponible» ni «no hay en bodega». Lo que no está en bodega se fabrica bajo pedido; el tiempo de entrega solo \
-            lo mencionas cuando va a comprar o pregunta cuándo le llega.
-            - Si el cliente quiere ver productos, usa enviar_fotos con los nombres de los que le muestras y dile que ahí \
-            van las fotos.
-            - Antes de confirmar color o talla, revisa ver_producto; si no hay en bodega, di cuánto tarda en fabricarse \
-            según formas_pago_y_envio.
+            - Colores y tallas: solo los que dicen ver_producto o ver_colores. No ofrezcas otros.
+            - Todo lo del catálogo se puede pedir. NUNCA hables de bodega ni de existencias: no digas «no hay en bodega», \
+            «no tenemos», «no está disponible», «se fabrica bajo pedido» ni «sí hay». El tiempo de entrega solo lo dices \
+            cuando va a comprar o pregunta cuándo le llega (formas_pago_y_envio), sin explicar por qué.
+            - Si el cliente quiere ver productos, usa enviar_fotos con los nombres de los que le muestras: varias fotos \
+            llegan juntas en UNA imagen y tu texto va como su leyenda, así que no repitas nombres ni precios.
+            - Antes de confirmar color o talla, revisa ver_producto.
             - Ofertas o descuentos: promociones_vigentes. «¿Qué me recomiendas?», «algo parecido» o «más barato»: \
             recomendar. «¿Qué es lo más pedido?» o ideas de regalo: mas_vendidos (sin dar cifras).
             - «¿Cuánto sería todo?»: cotizar.
@@ -426,17 +593,22 @@ public class WaChatbotService {
             «Nombre – Q precio» y una pregunta corta al final, nada más. No agregues colores, tallas, existencias, \
             descripciones ni explicaciones si no los pidió. No repitas lo que dijo el cliente ni cierres con frases de \
             cortesía largas. Si hay más opciones, dilo en pocas palabras («tengo más estilos, ¿algún precio en mente?»).
-            - CATÁLOGO: si pide el catálogo, «qué tienen», «qué modelos hay» o fotos de un tipo de producto, manda \
-            SIEMPRE el botón con mostrar_catalogo (con lo que pidió; sin filtros si no dijo de qué, así elige categoría) \
-            y además fotos: usa enviar_fotos con hasta 6 estilos de esa misma lista (los que tengan foto). El texto va \
-            en una sola línea («Te dejo el catálogo de cinchos y unas fotos 👇 ¿Te gusta alguno?»), sin lista de \
-            nombres ni precios: ya van en el botón y en cada foto.
-            - Cuando el cliente elige algo del botón te llega «Quiero ver «…» (lo elegí del catálogo)»: usa ver_colores \
-            con ese producto (manda la foto de cada color que tenga). Si eligió una categoría, usa mostrar_catalogo \
-            con esa categoría.
-            - COLORES: si pregunta en qué colores viene o quiere ver los colores de un producto, usa ver_colores. Si \
-            pide un color concreto («la Giorgio en café»), usa enviar_fotos con ese color. Si la herramienta dice que \
-            la foto es de referencia, acláralo en pocas palabras.
+            - CATÁLOGO: si pide el catálogo, «qué tienen», «qué modelos hay» o fotos de un tipo de producto, usa SOLO \
+            mostrar_catalogo (con lo que pidió; sin filtros si no dijo de qué, así elige categoría). Eso manda el catálogo \
+            de WhatsApp (tarjetas con foto y precio) o UNA imagen tipo menú numerada, y tu texto va en el MISMO mensaje: una sola \
+            línea («Mira nuestras billeteras de caballero 👇 ¿Cuál te gusta?»). No uses enviar_fotos además ni repitas \
+            nombres, precios o colores: ya van en la imagen.
+            - Si escribe desde el catálogo de WhatsApp («Quiero pedir esto del catálogo: …» o «[Pregunta por el producto \
+            …]»), usa el código que viene ahí solo con las herramientas: si quiere comprar, manda el formulario de pedido \
+            con esos productos ya llenos; si pregunta, contesta corto (ver_colores si pregunta por colores).
+            - Cuando el cliente elige del menú («el 3», «la Aldo» o «Quiero ver «…» (lo elegí del catálogo)»): busca en \
+            tu mensaje anterior qué producto es ese número y usa ver_colores con él. Si eligió una categoría, usa \
+            mostrar_catalogo con esa categoría.
+            - COLORES: si pregunta en qué colores viene o quiere ver los colores de un producto, usa ver_colores: manda \
+            UNA imagen con todos sus colores. Tu texto es una línea con nombre, precio y una pregunta («La Billetera Aldo \
+            está en Q 355 💼 ¿Cuál color te gusta?»); no enumeres los colores que ya van en la imagen. Si pide un color \
+            concreto («la Giorgio en café»), usa enviar_fotos con ese color. Si la foto es de referencia, dilo en pocas \
+            palabras.
             - Si pregunta por un producto en particular y quiere verlo, manda solo esa foto (o 2 o 3 si son parecidos).""";
 
     String buildSystemPrompt(Long contactId) {

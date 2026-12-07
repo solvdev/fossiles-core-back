@@ -39,6 +39,10 @@ public class WaStore {
     public static final String T_IMAGE = "IMAGE";
     /** Lista desplegable de catálogo (interactiva); en body va el resumen legible de las opciones. */
     public static final String T_LIST = "LIST";
+    /** Menú con fotos del chatbot: una imagen generada; template_params guarda su receta (JSON) y body la leyenda. */
+    public static final String T_MENU = "MENU";
+    /** Catálogo nativo de WhatsApp (product_list); template_params guarda sus productos como receta de menú. */
+    public static final String T_CATALOG = "CATALOGO";
     /** Nota interna (no se envía). */
     public static final String S_NOTE = "NOTA";
     public static final String P_MANUAL = "MANUAL";
@@ -273,7 +277,7 @@ public class WaStore {
 
     /** Últimos N mensajes de texto (entrada y salida) del contacto, del más viejo al más nuevo. */
     public List<Map<String, Object>> recentThread(long contactId, int limit) {
-        List<Map<String, Object>> rows = jdbc.queryForList("SELECT direction, body, purpose, msg_type, created_at FROM wa_message "
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT direction, body, purpose, msg_type, template_params, created_at FROM wa_message "
                 + "WHERE contact_id = ? AND body IS NOT NULL AND status NOT IN ('CANCELADO','OMITIDO') "
                 + "ORDER BY created_at DESC, id DESC LIMIT ?", contactId, limit);
         List<Map<String, Object>> ordered = new ArrayList<>(rows);
@@ -308,6 +312,19 @@ public class WaStore {
                                String metaId, String error) {
         long id = enqueue(Draft.builder().contactId(contactId).phone(phone).channel(channel).purpose(purpose)
                 .msgType(T_LIST).body(summary).build());
+        if (metaId != null) {
+            markSent(id, metaId);
+        } else {
+            markFailed(id, error);
+        }
+        return id;
+    }
+
+    /** Menú con fotos (T_MENU) o catálogo nativo (T_CATALOG) ya enviado. */
+    public long insertSentMenu(String msgType, long contactId, String phone, String channel, String purpose, String caption,
+                               String specJson, String metaId, String error) {
+        long id = enqueue(Draft.builder().contactId(contactId).phone(phone).channel(channel).purpose(purpose)
+                .msgType(msgType).templateParams(specJson).body(caption == null ? "" : caption).build());
         if (metaId != null) {
             markSent(id, metaId);
         } else {

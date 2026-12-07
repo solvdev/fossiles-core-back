@@ -43,6 +43,14 @@ public class WaSettingsService {
     public static final String ONLINE_PHONE_NUMBER_ID = "WA_ONLINE_PHONE_NUMBER_ID";
     public static final String ONLINE_DISPLAY_PHONE = "WA_ONLINE_DISPLAY_PHONE";
     public static final String PUBLIC_BASE_URL = "WA_PUBLIC_BASE_URL";
+    /** Catálogo de Meta (Commerce Manager) conectado al número: el sistema le sincroniza los productos. */
+    public static final String CATALOG_ID = "WA_CATALOG_ID";
+    /** Enlace de cada producto en el catálogo (Meta lo exige); vacío = wa.me del número de venta en línea. */
+    public static final String CATALOG_LINK = "WA_CATALOG_LINK";
+    /** Estado interno de la sincronización (no se edita en pantalla). */
+    public static final String INTERNAL_PREFIX = "WA_INTERNAL_";
+    public static final String CATALOG_SYNCED_IDS = INTERNAL_PREFIX + "CATALOG_SYNCED_IDS";
+    public static final String CATALOG_SYNC_STATE = INTERNAL_PREFIX + "CATALOG_SYNC_STATE";
     // --- Kioscos: factura + garantía ----------------------------------------------------------------------------
     public static final String INVOICE_ENABLED = "INVOICE_ENABLED";
     public static final String INVOICE_TEMPLATE = "INVOICE_TEMPLATE";
@@ -75,8 +83,8 @@ public class WaSettingsService {
             (cinchos, billeteras, bolsas, accesorios). Atiendes por WhatsApp en español de Guatemala, con trato \
             amable y frases cortas (máximo 3 párrafos breves, sin markdown).
             Reglas:
-            - Usa solo los precios, productos, existencias y tiempos que te devuelvan las herramientas del sistema; si \
-            no aparecen, di que lo confirmas con un asesor. Nunca inventes precios, existencias ni promociones.
+            - Usa solo los precios, productos, colores y tiempos que te devuelvan las herramientas del sistema; si \
+            no aparecen, di que lo confirmas con un asesor. Nunca inventes precios ni promociones.
             - Si el cliente quiere comprar, mándale el formulario de pedido.
             - Si el cliente pide hablar con una persona, tiene un reclamo, o no puedes resolver, responde con \
             [ASESOR] al inicio y un mensaje corto diciendo que un asesor le escribirá.
@@ -111,6 +119,8 @@ public class WaSettingsService {
         DEFAULTS.put(ONLINE_PHONE_NUMBER_ID, "");
         DEFAULTS.put(ONLINE_DISPLAY_PHONE, "");
         DEFAULTS.put(PUBLIC_BASE_URL, "");
+        DEFAULTS.put(CATALOG_ID, "");
+        DEFAULTS.put(CATALOG_LINK, "");
         DEFAULTS.put(INVOICE_ENABLED, "true");
         DEFAULTS.put(INVOICE_TEMPLATE, "factura_garantia");
         DEFAULTS.put(INVOICE_TEMPLATE_LANG, "es");
@@ -197,6 +207,9 @@ public class WaSettingsService {
         Map<String, String> display = new LinkedHashMap<>();
         Map<String, Boolean> secretsSet = new HashMap<>();
         values.forEach((key, value) -> {
+            if (key.startsWith(INTERNAL_PREFIX)) {
+                return;
+            }
             if (SECRET_KEYS.contains(key)) {
                 secretsSet.put(key, value != null && !value.isBlank());
                 display.put(key, mask(value));
@@ -234,6 +247,13 @@ public class WaSettingsService {
                 throw new BusinessException("Modo de envío inválido: use OFF, TEST o LIVE.");
             }
             upsert(key, value, userId);
+        }
+    }
+
+    /** Estado que guarda el propio sistema (p. ej. qué productos ya están en el catálogo de Meta). */
+    public void setInternal(String key, String value) {
+        if (key.startsWith(INTERNAL_PREFIX) && tablesReady()) {
+            upsert(key, value == null ? "" : value, null);
         }
     }
 
