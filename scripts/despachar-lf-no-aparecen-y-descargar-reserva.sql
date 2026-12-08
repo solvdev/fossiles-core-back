@@ -13,7 +13,7 @@
 --   orden). Se crea su envío histórico SENT con ese número, el cargo por despacho (precio por cantidad de las
 --   líneas de la orden, igual que lo calcula la app) y el ajuste de envío de Q 30.00.
 --   OJO: por líneas da Q 3,665.00; la nota de la orden dice «Total envio Q3395.00». Revisar antes de aplicar.
---   La fecha del cargo es la variable fecha_envp_179 (por defecto la fecha de la orden).
+--   La fecha del cargo está en la tabla temporal lf_param, al inicio (por defecto la fecha de la orden).
 --
 -- PARTE 3. Descarga de RESERVA_LF, pieza por pieza, solo de lo ya despachado:
 --   a) piezas recibidas de las órdenes de la parte 1 (OPV-66: 27, OPV-70: 28), que quedan ligadas a su envío;
@@ -28,10 +28,13 @@
 --
 -- Respaldo en bk_lf_despacho_20261208_*. Termina en ROLLBACK: revisar la salida y cambiar a COMMIT.
 
-\set ON_ERROR_STOP on
-\set fecha_envp_179 '2026-10-21'
+-- Sin comandos de psql: corre igual en DataGrip, DBeaver o psql.
 
 BEGIN;
+
+-- Fecha en que salió ENVP-00179 (OPV-83): cambiarla aquí si no fue la fecha de la orden.
+CREATE TEMP TABLE lf_param ON COMMIT DROP AS
+SELECT DATE '2026-10-21' AS fecha_envp_179;
 
 -- =============================================================================
 -- 0. Antes
@@ -106,7 +109,7 @@ INSERT INTO product_shipment (production_order_id, shipment_number, status, note
 SELECT po.id, 'ENVP-00179', 'SENT',
        'ENVIO HISTORICO: la mercaderia salio con el documento ENVP-00179 impreso desde la orden; se registra para cuentas por cobrar.',
        30.00, false,
-       (:'fecha_envp_179'::date + time '12:00'), (:'fecha_envp_179'::date + time '12:00'), now()
+       (SELECT fecha_envp_179 + time '12:00' FROM lf_param), (SELECT fecha_envp_179 + time '12:00' FROM lf_param), now()
 FROM production_order po
 WHERE po.code = 'OPV-83'
   AND po.vendor_shipment_number = 'ENVP-00179'
@@ -121,7 +124,7 @@ INSERT INTO customer_account_entry (customer_id, entry_type, entry_date, amount,
                                     production_order_id, product_shipment_id, vendor_shipment_number,
                                     order_kind, status, invoice_number, document_number,
                                     created_at, updated_at)
-SELECT po.customer_id, 'CHARGE', :'fecha_envp_179'::date,
+SELECT po.customer_id, 'CHARGE', (SELECT fecha_envp_179 FROM lf_param),
        (SELECT ROUND(SUM(i.quantity * i.unit_price), 2) FROM production_order_item i WHERE i.production_order_id = po.id),
        'Despacho ENVP-00179',
        po.id, s.id, 'ENVP-00179', 'OPV', 'ACTIVE', 'ENVP-00179', po.code, now(), now()
