@@ -48,6 +48,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -134,6 +135,7 @@ public class ProductDistributionService {
     private final CustomerAccountService customerAccountService;
     private final ObjectMapper objectMapper;
     private final EmployeeChargeService employeeChargeService;
+    private final LfOrderShipmentEditService lfOrderShipmentEditService;
 
     // ========== DISTRIBUTION ==========
 
@@ -1999,6 +2001,25 @@ public class ProductDistributionService {
         boolean dispatchInventory = shipmentDispatchesFromPtWarehouses(shipment);
         boolean sentStatus = "SENT".equals(status);
 
+        // Envío de una OPV/OPC de Luis Felipe: sus piezas salen de la reserva y se cobran con los precios de la
+        // orden, así que solo puede llevar productos de la orden y hasta lo que la orden tiene sin enviar.
+        List<ProductShipmentDetailEntity> detailsBeforeEdit = shipmentDetailRepository.findByShipmentId(shipmentId);
+        boolean quantitiesChanged = lfOrderShipmentEditService.quantitiesChanged(detailsBeforeEdit, normalized);
+        Optional<ProductionOrderEntity> lfReserveOrder = shipment.getProductionOrderId() == null
+                ? Optional.empty()
+                : productionOrderRepository.findById(shipment.getProductionOrderId())
+                        .filter(po -> isVendorReserveShipment(shipment, Optional.of(po)));
+        if (lfReserveOrder.isPresent() && quantitiesChanged) {
+            if (sentStatus) {
+                // Al enviarlo sus piezas ya salieron de la reserva, una por una: cambiar cantidades aquí dejaría
+                // la reserva y el cargo sin cuadrar con lo que de verdad salió.
+                throw new BusinessException("El envío " + shipment.getShipmentNumber()
+                        + " ya fue enviado. Para cambiar sus productos regréselo a confirmado («Regresar»), "
+                        + "edítelo y envíelo de nuevo.");
+            }
+            lfOrderShipmentEditService.assertLinesFitOrder(lfReserveOrder.get(), detailsBeforeEdit, normalized);
+        }
+
         DispatchPlan editPlan = null;
         boolean editUsesFallback = false;
         if (sentStatus && dispatchInventory) {
@@ -2081,6 +2102,22 @@ public class ProductDistributionService {
 
         if (sentStatus && dispatchInventory) {
             redispatchShipmentProducts(shipment, editPlan, editUsesFallback);
+        }
+
+        if (quantitiesChanged && "CONFIRMED".equals(status) && shipment.getProductionOrderId() != null) {
+            // Al confirmar se ligaron piezas de bodega a este envío según sus líneas de entonces. Se vuelven a
+            // ligar con las líneas nuevas: si no, al enviar saldrían de la reserva piezas que ya no van (o
+            // faltarían las que se agregaron).
+            productionOrderWarehouseUnitService.clearUnitsShippedForProductShipment(
+                    shipment.getProductionOrderId(), shipmentId);
+            productionOrderWarehouseUnitService.markUnitsShippedForProductShipment(
+                    shipment.getProductionOrderId(), shipmentId, securityUtil.getCurrentUserId());
+            // Las líneas agregadas después de confirmar también quedan con su precio congelado.
+            freezeMissingShipmentDetailUnitPrices(shipment, shipmentDetailRepository.findByShipmentId(shipmentId));
+        }
+        if (lfReserveOrder.isPresent() && quantitiesChanged) {
+            lfOrderShipmentEditService.syncReleaseLines(
+                    shipment.getPartialReleaseId(), shipment.getProductionOrderId(), normalized);
         }
 
         shipment.setUpdatedBy(securityUtil.getCurrentUserId());
@@ -2523,6 +2560,9 @@ public class ProductDistributionService {
         if (shipmentDispatchesFromPtWarehouses(shipment)) {
             reverseSentShipmentDispatchInventory(shipment);
         }
+        if (isDirectSaleShipment(shipment)) {
+            productInventoryService.reverseDirectSaleThroughReserve(shipmentId, shipment.getShipmentNumber());
+        }
         if (shipment.getLocationId() == null) {
             // Envío de Luis Felipe: lo que salió de la reserva al despachar vuelve a ella.
             productionOrderWarehouseUnitService.restoreReserveForProductShipment(
@@ -2577,6 +2617,9 @@ public class ProductDistributionService {
         boolean wasConfirmedOrSent = "CONFIRMED".equals(currentStatus) || "SENT".equals(currentStatus);
         if ("SENT".equals(currentStatus) && shipmentDispatchesFromPtWarehouses(shipment)) {
             reverseSentShipmentDispatchInventory(shipment);
+        }
+        if ("SENT".equals(currentStatus) && isDirectSaleShipment(shipment)) {
+            productInventoryService.reverseDirectSaleThroughReserve(shipmentId, shipment.getShipmentNumber());
         }
         if ("SENT".equals(currentStatus) && shipment.getLocationId() == null) {
             // Envío de Luis Felipe: lo que salió de la reserva al despachar vuelve a ella (antes de soltar las piezas).
@@ -2895,6 +2938,7 @@ public class ProductDistributionService {
             try {
                 customerAccountService.createChargeForDispatchedShipment(shipmentId);
             } catch (BusinessException ex) {
+                rethrowIfLedgerBrokeTransaction(historical.getShipmentNumber(), ex);
                 log.warn("Envío histórico {} sin cargo de cuentas por cobrar: {}", historical.getShipmentNumber(), ex.getMessage());
             }
             return toShipmentResponse(historical);
@@ -3050,6 +3094,13 @@ public class ProductDistributionService {
                 description += wholeFallbackNote(linePlan, authorizedBy);
             }
             dispatchShipmentLine(shipment, detail, qtyToSend, description, linePlan, useFallback, authorizedBy);
+            if (isDirectSaleShipment(shipment)) {
+                // Todo lo que vende Luis Felipe pasa por su bodega: lo que salió de PT/Devoluciones entra a ella
+                // y sale hacia el cliente.
+                productInventoryService.passDirectSaleLineThroughReserve(
+                        shipment.getId(), shipment.getShipmentNumber(), detail.getId(), detail.getProductId(),
+                        detail.getColorId(), detail.getSizeLabel(), qtyToSend, destinationLabel);
+            }
             creditShipmentLineInTransit(shipment, detail, qtyToSend, destinationLabel);
         }
 
@@ -3096,10 +3147,23 @@ public class ProductDistributionService {
         try {
             customerAccountService.createChargeForDispatchedShipment(shipmentId);
         } catch (BusinessException ex) {
+            rethrowIfLedgerBrokeTransaction(saved.getShipmentNumber(), ex);
             log.warn("Envío {} despachado sin cargo de cuentas por cobrar: {}", saved.getShipmentNumber(), ex.getMessage());
         }
 
         return toShipmentResponse(saved);
+    }
+
+    /**
+     * Si la base rechazó el cargo, la transacción ya quedó marcada para deshacerse y el despacho no se va a guardar:
+     * se informa el motivo en vez de seguir y terminar en un «error interno» sin explicación.
+     */
+    private static void rethrowIfLedgerBrokeTransaction(String shipmentNumber, BusinessException ex)
+            throws BusinessException {
+        if (TransactionAspectSupport.currentTransactionStatus().isRollbackOnly()) {
+            throw new BusinessException("No se pudo enviar " + shipmentNumber
+                    + ": falló el registro en cuentas por cobrar. " + ex.getMessage());
+        }
     }
 
     private void markDistributionDispatchedIfAllSent(Long distributionId) {
