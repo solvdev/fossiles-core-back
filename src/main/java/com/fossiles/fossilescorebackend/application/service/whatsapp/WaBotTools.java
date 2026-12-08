@@ -1305,9 +1305,19 @@ public class WaBotTools {
         appendSuggestions(sb, "Más económicos", cheaper);
 
         List<Map<String, Object>> rules = jdbc.queryForList("SELECT DISTINCT " + pname() + " AS name, " + eff + " AS min_price, " + eff + " AS max_price, "
-                + "p.image_url LIKE 'http%' AS photo, r.offer_text FROM wa_cross_sell_rule r JOIN product p ON p.id = r.target_product_id "
-                + "WHERE r.active AND " + active() + " AND (r.source_product_id = ? OR r.source_category_id = ?) LIMIT 4",
+                + "p.image_url LIKE 'http%' AS photo, r.offer_text, p.audience_category AS target_audience, "
+                + "COALESCE(p.cincho_for_kids, false) AS target_kids, to_jsonb(r) ->> 'source_audience' AS source_audience "
+                + "FROM wa_cross_sell_rule r JOIN product p ON p.id = r.target_product_id "
+                + "WHERE r.active AND " + active() + " AND (r.source_product_id = ? OR r.source_category_id = ?) LIMIT 20",
                 baseId, categoryId == null ? -1L : categoryId);
+        // Igual que la oferta por WhatsApp: no se cruza el público (dama/caballero/niño) del producto de referencia.
+        String baseAudience = WaAudience.of(audience, Boolean.TRUE.equals(base.get("cincho_for_kids")));
+        rules = rules.stream().filter(r -> {
+            String target = WaAudience.of((String) r.get("target_audience"), Boolean.TRUE.equals(r.get("target_kids")));
+            String ruleAudience = (String) r.get("source_audience");
+            return WaAudience.compatible(baseAudience, target) && WaAudience.compatible(ruleAudience, baseAudience)
+                    && WaAudience.compatible(ruleAudience, target);
+        }).limit(4).toList();
         if (rules.isEmpty()) {
             rules = bestSellerRows(null, audience, categoryId, 3);
         }

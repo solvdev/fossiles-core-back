@@ -460,7 +460,8 @@ public class WaAdminService {
     public List<Map<String, Object>> rules() throws BusinessException {
         guard.assertCanView();
         return jdbc.queryForList("SELECT r.*, sp.name AS source_product_name, sc.name AS source_category_name, "
-                + "tp.name AS target_product_name, tp.code AS target_product_code, tp.sale_price AS target_price "
+                + "tp.name AS target_product_name, tp.code AS target_product_code, tp.sale_price AS target_price, "
+                + "tp.audience_category AS target_audience, COALESCE(tp.cincho_for_kids, false) AS target_kids "
                 + "FROM wa_cross_sell_rule r LEFT JOIN product sp ON sp.id = r.source_product_id "
                 + "LEFT JOIN product_category sc ON sc.id = r.source_category_id "
                 + "LEFT JOIN product tp ON tp.id = r.target_product_id ORDER BY r.priority, r.id");
@@ -475,6 +476,18 @@ public class WaAdminService {
         }
         Long srcProduct = asLong(body.get("sourceProductId"));
         Long srcCategory = srcProduct != null ? null : asLong(body.get("sourceCategoryId"));
+        // Público de origen (solo con categoría o cualquier producto). El producto que compró ya trae su público.
+        String sourceAudience = srcProduct != null ? null : audienceInput(str(body.get("sourceAudience")));
+        String targetAudience = audienceOfProduct(target);
+        if (sourceAudience != null && !WaAudience.compatible(sourceAudience, targetAudience)) {
+            throw new BusinessException("La regla es para " + WaAudience.label(sourceAudience) + " y el producto a ofrecer es de "
+                    + WaAudience.label(targetAudience) + ".");
+        }
+        String sourceProductAudience = audienceOfProduct(srcProduct);
+        if (!WaAudience.compatible(sourceProductAudience, targetAudience)) {
+            throw new BusinessException("El producto que compró es de " + WaAudience.label(sourceProductAudience)
+                    + " y el que se ofrece es de " + WaAudience.label(targetAudience) + ".");
+        }
         Integer delay = body.get("delayDays") == null || str(body.get("delayDays")) == null ? null
                 : Integer.valueOf(str(body.get("delayDays")));
         String unit = str(body.get("delayUnit")) == null ? "DIAS" : str(body.get("delayUnit")).toUpperCase(Locale.ROOT);
@@ -496,16 +509,41 @@ public class WaAdminService {
         Timestamp now = Timestamp.valueOf(LocalDateTime.now());
         if (id == null) {
             jdbc.update("INSERT INTO wa_cross_sell_rule (name, source_category_id, source_product_id, target_product_id, "
-                            + "delay_days, delay_unit, offer_text, template_name, active, priority, created_at, updated_at) "
-                            + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                    name, srcCategory, srcProduct, target, delay, unit, offer, template, active, priority, now, now);
+                            + "delay_days, delay_unit, offer_text, template_name, active, priority, created_at, updated_at, source_audience) "
+                            + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    name, srcCategory, srcProduct, target, delay, unit, offer, template, active, priority, now, now, sourceAudience);
         } else {
             jdbc.update("UPDATE wa_cross_sell_rule SET name = ?, source_category_id = ?, source_product_id = ?, "
                             + "target_product_id = ?, delay_days = ?, delay_unit = ?, offer_text = ?, template_name = ?, "
-                            + "active = ?, priority = ?, updated_at = ? WHERE id = ?",
-                    name, srcCategory, srcProduct, target, delay, unit, offer, template, active, priority, now, id);
+                            + "active = ?, priority = ?, updated_at = ?, source_audience = ? WHERE id = ?",
+                    name, srcCategory, srcProduct, target, delay, unit, offer, template, active, priority, now, sourceAudience, id);
         }
         return rules();
+    }
+
+    /** «Para quién» de la regla: vacío = cualquiera (null). Solo se aceptan los públicos de la lista. */
+    private static String audienceInput(String raw) throws BusinessException {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String v = raw.trim().toUpperCase(java.util.Locale.ROOT);
+        if (!WaAudience.RULE_VALUES.contains(v)) {
+            throw new BusinessException("Público no válido: usa Dama, Caballero, Niño o Niña.");
+        }
+        return v;
+    }
+
+    /** Público efectivo de un producto (con cincho de niño); null si no hay producto o no está clasificado. */
+    private String audienceOfProduct(Long productId) {
+        if (productId == null) {
+            return null;
+        }
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT audience_category, COALESCE(cincho_for_kids, false) AS kids "
+                + "FROM product WHERE id = ?", productId);
+        if (rows.isEmpty()) {
+            return null;
+        }
+        return WaAudience.of((String) rows.get(0).get("audience_category"), Boolean.TRUE.equals(rows.get(0).get("kids")));
     }
 
     public List<Map<String, Object>> deleteRule(long id) throws BusinessException {
@@ -539,7 +577,8 @@ public class WaAdminService {
     public List<Map<String, Object>> lookupProducts(String q) throws BusinessException {
         guard.assertCanView();
         String s = "%" + (q == null ? "" : q.trim().toUpperCase()) + "%";
-        return jdbc.queryForList("SELECT p.id, p.code, p.name, p.sale_price, p.category_id FROM product p "
+        return jdbc.queryForList("SELECT p.id, p.code, p.name, p.sale_price, p.category_id, p.audience_category, "
+                + "COALESCE(p.cincho_for_kids, false) AS cincho_for_kids FROM product p "
                 + "WHERE (UPPER(p.name) LIKE ? OR UPPER(p.code) LIKE ?) AND COALESCE(p.sale_price,0) > 0 "
                 + "ORDER BY p.name LIMIT 30", s, s);
     }

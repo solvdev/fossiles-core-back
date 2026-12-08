@@ -229,7 +229,8 @@ public class WaKioskRemarketingService {
             boughtProducts.add(((Number) item.get("product_id")).longValue());
         }
         List<Map<String, Object>> rules = jdbc.queryForList(
-                "SELECT r.*, p.name AS target_name, p.sale_price AS target_price "
+                "SELECT r.*, p.name AS target_name, p.sale_price AS target_price, p.audience_category AS target_audience, "
+                        + "COALESCE(p.cincho_for_kids, false) AS target_kids "
                         + "FROM wa_cross_sell_rule r JOIN product p ON p.id = r.target_product_id "
                         + "WHERE r.active = TRUE ORDER BY r.priority, r.id");
         for (Map<String, Object> rule : rules) {
@@ -237,9 +238,10 @@ public class WaKioskRemarketingService {
             if (boughtProducts.contains(target)) {
                 continue;
             }
+            String targetAudience = WaAudience.of((String) rule.get("target_audience"), Boolean.TRUE.equals(rule.get("target_kids")));
             Map<String, Object> matched = null;
             for (Map<String, Object> item : items) {
-                if (ruleMatches(rule, item)) {
+                if (ruleMatches(rule, item) && audienceOk(rule, item, targetAudience)) {
                     matched = item;
                     break;
                 }
@@ -317,6 +319,18 @@ public class WaKioskRemarketingService {
         return guatemala.atZone(GuatemalaDateTime.ZONE).withZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime();
     }
 
+    /**
+     * El público no se mezcla: la oferta sigue al público de lo que compró (una billetera de dama no lleva a un cincho de
+     * caballero, aunque la categoría diga «CABALLERO Y DAMA»), al público de la regla si tiene uno y al del producto ofrecido.
+     */
+    private static boolean audienceOk(Map<String, Object> rule, Map<String, Object> item, String targetAudience) {
+        String itemAudience = WaAudience.of((String) item.get("audience_category"), Boolean.TRUE.equals(item.get("cincho_for_kids")));
+        String ruleAudience = (String) rule.get("source_audience");
+        return WaAudience.compatible(itemAudience, targetAudience)
+                && WaAudience.compatible(ruleAudience, itemAudience)
+                && WaAudience.compatible(ruleAudience, targetAudience);
+    }
+
     private static boolean ruleMatches(Map<String, Object> rule, Map<String, Object> item) {
         Object srcProduct = rule.get("source_product_id");
         Object srcCategory = rule.get("source_category_id");
@@ -344,6 +358,7 @@ public class WaKioskRemarketingService {
     List<Map<String, Object>> saleItems(Long saleId) {
         return jdbc.queryForList(
                 "SELECT i.product_id, i.product_name, i.color_name, i.quantity, i.line_total, p.category_id, "
+                        + "p.audience_category, COALESCE(p.cincho_for_kids, false) AS cincho_for_kids, "
                         + "c.code AS category_code, c.name AS category_name "
                         + "FROM kiosk_sale_item i LEFT JOIN product p ON p.id = i.product_id "
                         + "LEFT JOIN product_category c ON c.id = p.category_id WHERE i.kiosk_sale_id = ? ORDER BY i.id",
