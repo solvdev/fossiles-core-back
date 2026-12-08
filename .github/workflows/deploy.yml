@@ -47,7 +47,7 @@ jobs:
           RDS_HOST="fossiles-gt.czaiugi22fpp.us-east-2.rds.amazonaws.com"
           if [ "${{ github.ref_name }}" = "develop" ]; then
             DB_NAME="fosstest"
-            # Solo pruebas: los kioscos en modo prueba arman una factura de ejemplo sin pasar por INFILE.
+            # Solo pruebas: nada va a INFILE; toda factura es de ejemplo (kiosco, venta en línea o manual).
             FEL_DEMO="true"
           else
             DB_NAME="fossilesgt"

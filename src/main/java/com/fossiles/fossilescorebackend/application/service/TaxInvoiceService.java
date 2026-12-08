@@ -64,8 +64,9 @@ public class TaxInvoiceService {
     private static final ZoneId GUATEMALA = ZoneId.of("America/Guatemala");
 
     /**
-     * Factura de ejemplo en kioscos de prueba. Apagado por defecto; solo lo enciende el despliegue de coretest
-     * (variable FEL_DEMO_INVOICE_ENABLED, ver deploy.yml). En producción las ventas siempre van a INFILE.
+     * Ambiente de pruebas sin INFILE: toda factura (kiosco, venta en línea o manual) es de ejemplo y las anulaciones
+     * son solo locales. Apagado por defecto; solo lo enciende el despliegue de coretest (variable
+     * FEL_DEMO_INVOICE_ENABLED, ver deploy.yml). En producción las ventas siempre van a INFILE.
      */
     @org.springframework.beans.factory.annotation.Value("${fel.demo-invoice.enabled:false}")
     private boolean demoInvoiceEnabled;
@@ -383,7 +384,7 @@ public class TaxInvoiceService {
         }
 
         String trimmedReason = reason.trim();
-        if (!properties.isEnabled() || isDemoUuid(invoice.getFelUuid())) {
+        if (!properties.isEnabled() || demoInvoiceEnabled || isDemoUuid(invoice.getFelUuid())) {
             markInvoiceVoidLocal(invoice, trimmedReason, null);
             taxInvoiceRepository.save(invoice);
             syncSourceFelFields(invoice);
@@ -1621,7 +1622,7 @@ public class TaxInvoiceService {
             recordCertificationAttempt(invoice, document, action);
             return;
         }
-        if (demoInvoiceEnabled && isDemoInvoice(invoice)) {
+        if (demoInvoiceEnabled) {
             certifyDemo(invoice, document, action);
             return;
         }
@@ -1691,26 +1692,7 @@ public class TaxInvoiceService {
         return uuid != null && uuid.startsWith(DEMO_UUID_PREFIX);
     }
 
-    /**
-     * Venta de un kiosco en modo prueba (locations.pos_test_mode): no se manda a INFILE. Se arma una factura de ejemplo
-     * para poder demostrar el POS y el WhatsApp de factura + garantía sin emitir nada ante la SAT.
-     * Notas de crédito/débito de una factura de ejemplo también son de ejemplo.
-     */
-    private boolean isDemoInvoice(TaxInvoiceEntity invoice) {
-        if (invoice.getOriginInvoiceId() != null) {
-            return taxInvoiceRepository.findById(invoice.getOriginInvoiceId())
-                    .map(origin -> isDemoUuid(origin.getFelUuid())
-                            || ("VOID".equals(origin.getStatus()) && isDemoInvoice(origin)))
-                    .orElse(false);
-        }
-        if ("KIOSK_SALE".equals(invoice.getSourceType()) && invoice.getSourceId() != null) {
-            return kioskSaleRepository.findById(invoice.getSourceId())
-                    .map(sale -> Boolean.TRUE.equals(sale.getTestSale()))
-                    .orElse(false);
-        }
-        return false;
-    }
-
+    /** En pruebas no se manda nada a INFILE: se arma una factura de ejemplo con la forma de la real. */
     private void certifyDemo(TaxInvoiceEntity invoice, TaxInvoiceDocument document, String action) {
         try {
             assignInternalNumber(invoice, document, resolveLocationIdForInvoice(invoice));
@@ -1726,7 +1708,7 @@ public class TaxInvoiceService {
                 .status("CERTIFIED").uuid(uuid).serie("PRUEBA").numero(numero).build());
         taxInvoiceRepository.save(invoice);
         recordCertificationAttempt(invoice, document, action);
-        log.info("Factura de ejemplo (kiosco de prueba) {} {}: no se envió a INFILE", invoice.getId(), uuid);
+        log.info("Factura de ejemplo {} {}: no se envió a INFILE", invoice.getId(), uuid);
     }
 
     private void recordCertificationAttempt(
