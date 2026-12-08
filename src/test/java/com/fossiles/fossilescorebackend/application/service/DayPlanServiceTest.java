@@ -448,6 +448,18 @@ class DayPlanServiceTest {
     }
 
     @Test
+    @DisplayName("Lo fijo (OPL/OPCK) no bloquea por el tope del día; las demás órdenes sí cuando ya no caben")
+    void capacityOnlyBlocksOptionalHours() {
+        java.time.LocalDate day = java.time.LocalDate.of(2026, 12, 9);
+        // 2 mesas × 5 h = 10 h; ya hay 8 h y lo fijo pide 6 h: se pasa 4 h pero no bloquea.
+        assertThat(DayPlanService.capacityOf(day, 2, java.util.Map.of(1, 8.0), java.util.Map.of(2, 6.0), 0.0)
+                .getExcessHours()).isZero();
+        // Con 1 h de otra orden dentro de esas 6 h, el exceso sí cuenta.
+        assertThat(DayPlanService.capacityOf(day, 2, java.util.Map.of(1, 8.0), java.util.Map.of(2, 6.0), 1.0)
+                .getExcessHours()).isEqualTo(4.0);
+    }
+
+    @Test
     @DisplayName("Superar mesas × 5 h marca la vista previa como bloqueada y confirmar responde CAPACITY_EXCEEDED")
     void capacidadExcedida() throws Exception {
         numDesks = 1;
