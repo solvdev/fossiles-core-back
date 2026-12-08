@@ -111,7 +111,8 @@ CREATE TABLE IF NOT EXISTS wa_cross_sell_rule (
     source_category_id BIGINT,
     source_product_id  BIGINT,
     target_product_id  BIGINT       NOT NULL,
-    delay_days         INT,
+    delay_days         INT,                      -- cantidad a esperar, en la unidad de delay_unit
+    delay_unit         VARCHAR(10)  NOT NULL DEFAULT 'DIAS',   -- SEGUNDOS | MINUTOS | HORAS | DIAS
     offer_text         TEXT,
     template_name      VARCHAR(120),
     active             BOOLEAN      NOT NULL DEFAULT TRUE,
@@ -119,6 +120,8 @@ CREATE TABLE IF NOT EXISTS wa_cross_sell_rule (
     created_at         TIMESTAMP    NOT NULL DEFAULT NOW(),
     updated_at         TIMESTAMP    NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE wa_cross_sell_rule ADD COLUMN IF NOT EXISTS delay_unit VARCHAR(10) NOT NULL DEFAULT 'DIAS';
 
 -- Arranca APAGADO: nada sale hasta que alguien cambie el modo a TEST (solo números de prueba) o LIVE.
 INSERT INTO wa_setting (setting_key, setting_value, updated_at)
