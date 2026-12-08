@@ -133,6 +133,8 @@ jobs:
             200)
               REM=$(printf '%s' "$BODY" | jq -r '(((.expiresAtEpochMs // 0) - (.serverNowEpochMs // 0)) / 1000) | floor')
               echo "AVISO_ACTIVO=true" >> "$GITHUB_ENV"
+              # Hora en que vence: si la compilación tarda más que el aviso, no se confunde con una cancelación.
+              echo "AVISO_FIN=$(( $(date +%s) + REM ))" >> "$GITHUB_ENV"
               echo "Aviso activo: $(printf '%s' "$BODY" | jq -r '.title') — faltan ${REM}s" | tee -a /tmp/deploy.log ;;
             204) echo "Sin aviso (AVISO_MIN=${AVISO_MIN})" | tee -a /tmp/deploy.log ;;
             000) echo "Sin aviso: falta el secret DEPLOY_HOOK_TOKEN o el back no contesta" | tee -a /tmp/deploy.log ;;
@@ -172,7 +174,7 @@ jobs:
         run: |
           set -uo pipefail
           LIMITE=$(( $(date +%s) + 130 * 60 ))
-          FIN=0
+          FIN=${AVISO_FIN:-0}
           while [ "$(date +%s)" -lt "$LIMITE" ]; do
             OUT=$(bash .github/scripts/deploy-hook.sh STATUS)
             CODE=$(printf '%s\n' "$OUT" | head -1)
