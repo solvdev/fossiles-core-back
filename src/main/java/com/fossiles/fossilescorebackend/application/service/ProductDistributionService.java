@@ -5957,10 +5957,34 @@ public class ProductDistributionService {
         }
     }
 
-    /** ENVP-nnnnn en el envío. En la OP solo se copia el primero, nunca se pisa. */
+    /**
+     * ENVP-nnnnn del envío; la OP guarda el de su envío vigente.
+     * <ul>
+     *   <li>Si la OP ya trae un ENVP apartado que ningún envío usa (órdenes anteriores al correlativo por envío, o un
+     *       borrador que se volvió a generar), el envío lo toma en vez de gastar otro número: así el documento
+     *       impreso, la orden y el cargo de cartera llevan el mismo.</li>
+     *   <li>Si ese número ya lo tiene un envío vigente de la OP (un parcial anterior), este toma el siguiente y la OP
+     *       conserva el del primero.</li>
+     *   <li>Si el número de la OP quedó en un envío anulado, en un documento anulado o en otra orden, la OP pasa a
+     *       mostrar el del envío nuevo.</li>
+     * </ul>
+     */
     private String allocateLfEnvpShipmentNumber(ProductionOrderEntity order) throws BusinessException {
+        String reserved = safeTrim(order.getVendorShipmentNumber()).toUpperCase(Locale.ROOT);
+        boolean documentVoided = order.getVendorShipmentVoidedAt() != null;
+        if (!documentVoided && reserved.matches("ENVP-[0-9]+") && !shipmentRepository.existsByShipmentNumber(reserved)) {
+            return reserved;
+        }
         String number = opvVendorShipmentNumberService.nextNumber();
-        ensureLfEnvpOnOrderIfMissing(order, number);
+        boolean reservedIsLive = !documentVoided && !reserved.isEmpty()
+                && shipmentRepository.findByProductionOrderId(order.getId()).stream()
+                        .filter(s -> isActivePreparedShipment(s.getStatus()))
+                        .anyMatch(s -> reserved.equalsIgnoreCase(safeTrim(s.getShipmentNumber())));
+        if (!reservedIsLive) {
+            order.setVendorShipmentNumber(number);
+            order.setUpdatedBy(securityUtil.getCurrentUserId());
+            productionOrderRepository.save(order);
+        }
         return number;
     }
 

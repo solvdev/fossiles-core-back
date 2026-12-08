@@ -618,6 +618,7 @@ public class CustomerAccountService {
         Long userId = securityUtil.getCurrentUserId();
         LocalDate date = entryDate != null ? entryDate : LocalDate.now();
         String shipmentNumber = trimToNull(shipment.getShipmentNumber());
+        String documentEnvp = dispatchDocumentEnvp(order, shipment);
         CustomerAccountEntryEntity charge = saveLedgerEntry(CustomerAccountEntryEntity.builder()
                 .customerId(customer.getId())
                 .entryType(TYPE_CHARGE)
@@ -626,12 +627,12 @@ public class CustomerAccountService {
                 .reference(trimToNull(reference))
                 .description(trimToNull(firstNonBlank(description,
                         shipmentNumber != null ? "Despacho " + shipmentNumber : null)))
-                .invoiceNumber(trimToNull(firstNonBlank(invoiceNumber, order.getVendorShipmentNumber(), shipmentNumber)))
+                .invoiceNumber(trimToNull(firstNonBlank(invoiceNumber, documentEnvp, shipmentNumber)))
                 .documentNumber(trimToNull(firstNonBlank(documentNumber, order.getCode())))
                 .productionOrderId(order.getId())
                 .partialReleaseId(shipment.getPartialReleaseId())
                 .productShipmentId(shipment.getId())
-                .vendorShipmentNumber(trimToNull(order.getVendorShipmentNumber()))
+                .vendorShipmentNumber(trimToNull(documentEnvp))
                 .orderKind(resolveOrderKind(order))
                 .status(STATUS_ACTIVE)
                 .createdBy(userId)
@@ -642,6 +643,20 @@ public class CustomerAccountService {
             saveShippingAdjustment(charge, order, shipment, shipping, date, reference, description);
         }
         return charge;
+    }
+
+    /**
+     * ENVP con el que se cobra un despacho: el del envío que salió, que es el impreso en el documento que recibe el
+     * cliente. El ENVP guardado en la orden es solo el de su primer envío y puede ser otro (número apartado antes del
+     * correlativo por envío, un parcial posterior, un envío vuelto a generar tras anular). Los envíos de cinchos se
+     * numeran OPC-n-ENV-n y su documento sigue siendo el ENVP de la orden.
+     */
+    static String dispatchDocumentEnvp(ProductionOrderEntity order, ProductShipmentEntity shipment) {
+        String shipmentNumber = shipment != null ? trimToNull(shipment.getShipmentNumber()) : null;
+        if (shipmentNumber != null && shipmentNumber.toUpperCase(Locale.ROOT).matches("ENVP-[0-9]+")) {
+            return shipmentNumber;
+        }
+        return order != null ? trimToNull(order.getVendorShipmentNumber()) : null;
     }
 
     private CustomerAccountEntryEntity saveShippingAdjustment(
