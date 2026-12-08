@@ -46,6 +46,7 @@ class TaxInvoiceServiceFelCfRulesTest {
     @Mock private FelAnulacionXmlBuilder anulacionXmlBuilder;
     @Mock private FelSignerService signerService;
     @Mock private FelCertificationService certificationService;
+    @Mock private com.fossiles.fossilescorebackend.application.service.whatsapp.WaKioskRemarketingService waKioskRemarketingService;
     @Mock private FelReceptorLookupService receptorLookupService;
     @Mock private SecurityUtil securityUtil;
     @Mock private TaxInvoiceAttemptService taxInvoiceAttemptService;

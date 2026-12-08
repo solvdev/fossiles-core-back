@@ -63,6 +63,14 @@ public class TaxInvoiceService {
     private static final Set<String> VALID_DOCUMENT_TYPES = Set.of("FACT", "FCAM");
     private static final ZoneId GUATEMALA = ZoneId.of("America/Guatemala");
 
+    /**
+     * Ambiente de pruebas sin INFILE: toda factura (kiosco, venta en línea o manual) es de ejemplo y las anulaciones
+     * son solo locales. Apagado por defecto; solo lo enciende el despliegue de coretest (variable
+     * FEL_DEMO_INVOICE_ENABLED, ver deploy.yml). En producción las ventas siempre van a INFILE.
+     */
+    @org.springframework.beans.factory.annotation.Value("${fel.demo-invoice.enabled:false}")
+    private boolean demoInvoiceEnabled;
+
     private final TaxInvoiceRepository taxInvoiceRepository;
     private final KioskSaleRepository kioskSaleRepository;
     private final OnlineSaleRepository onlineSaleRepository;
@@ -81,6 +89,7 @@ public class TaxInvoiceService {
     private final TaxInvoiceAttemptService taxInvoiceAttemptService;
     private final TaxInvoiceAccessGuard taxInvoiceAccessGuard;
     private final KioscoSaleExitReclassifier kioscoSaleExitReclassifier;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaKioskRemarketingService waKioskRemarketingService;
 
     @Transactional
     public TaxInvoiceResponse issueFromKioskSale(KioskSaleEntity sale, boolean requestInvoice)
@@ -375,7 +384,7 @@ public class TaxInvoiceService {
         }
 
         String trimmedReason = reason.trim();
-        if (!properties.isEnabled()) {
+        if (!properties.isEnabled() || demoInvoiceEnabled || isDemoUuid(invoice.getFelUuid())) {
             markInvoiceVoidLocal(invoice, trimmedReason, null);
             taxInvoiceRepository.save(invoice);
             syncSourceFelFields(invoice);
@@ -1613,6 +1622,10 @@ public class TaxInvoiceService {
             recordCertificationAttempt(invoice, document, action);
             return;
         }
+        if (demoInvoiceEnabled) {
+            certifyDemo(invoice, document, action);
+            return;
+        }
 
         try {
             FelCredentials credentials = properties.resolveCredentials(resolveSandboxMode(invoice));
@@ -1672,6 +1685,32 @@ public class TaxInvoiceService {
         recordCertificationAttempt(invoice, document, action);
     }
 
+    /** Prefijo del UUID de las facturas de ejemplo del kiosco de prueba (nunca pasan por INFILE). */
+    public static final String DEMO_UUID_PREFIX = "DEMO-";
+
+    public static boolean isDemoUuid(String uuid) {
+        return uuid != null && uuid.startsWith(DEMO_UUID_PREFIX);
+    }
+
+    /** En pruebas no se manda nada a INFILE: se arma una factura de ejemplo con la forma de la real. */
+    private void certifyDemo(TaxInvoiceEntity invoice, TaxInvoiceDocument document, String action) {
+        try {
+            assignInternalNumber(invoice, document, resolveLocationIdForInvoice(invoice));
+        } catch (Exception ex) {
+            log.debug("Factura de ejemplo {} sin número interno: {}", invoice.getId(), ex.getMessage());
+        }
+        String uuid = DEMO_UUID_PREFIX + java.util.UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
+        String numero = String.valueOf(100_000_000L + java.util.concurrent.ThreadLocalRandom.current().nextLong(899_999_999L));
+        if (invoice.getFelTransactionId() == null) {
+            invoice.setFelTransactionId("DEMO-" + invoice.getId());
+        }
+        applyResult(invoice, FelCertificationResult.builder()
+                .status("CERTIFIED").uuid(uuid).serie("PRUEBA").numero(numero).build());
+        taxInvoiceRepository.save(invoice);
+        recordCertificationAttempt(invoice, document, action);
+        log.info("Factura de ejemplo {} {}: no se envió a INFILE", invoice.getId(), uuid);
+    }
+
     private void recordCertificationAttempt(
             TaxInvoiceEntity invoice,
             TaxInvoiceDocument document,
@@ -1713,9 +1752,12 @@ public class TaxInvoiceService {
             sale.setFelCertifiedAt(invoice.getFelCertifiedAt());
             // Una venta que quedó sin factura (salida) y luego se factura vuelve a ser venta en el inventario.
             restoreSaleMovementsQuietly(sale);
+            // WhatsApp: factura + garantía al cliente (después del commit; no afecta la certificación).
+            waKioskRemarketingService.onInvoiceCertified(sale.getId());
         } else if ("DRAFT".equals(invoice.getStatus())) {
             clearKioskSaleFelFields(sale);
         } else if ("VOID".equals(invoice.getStatus())) {
+            waKioskRemarketingService.onSaleVoided(sale.getId());
             sale.setFelStatus("VOID");
             sale.setFelUuid(null);
             sale.setFelSerie(null);

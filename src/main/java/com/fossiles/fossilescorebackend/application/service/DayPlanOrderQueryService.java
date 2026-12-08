@@ -119,6 +119,8 @@ public class DayPlanOrderQueryService {
                     .id(po.getId()).code(po.getCode()).orderType(po.getOrderType())
                     .family(planFamily(po))
                     .onlineSale(isOnline(po)).status(po.getStatus()).customerName(po.getCustomerName())
+                    .kioskClient(ProductionOrderPlanPriority.isKioskClient(po.getOrderType(), po.getCode()))
+                    .createdAt(po.getCreatedAt())
                     .luisFelipe(ProductionPlanningConstants.isLuisFelipeVendorOrder(
                             po.getSellerName(), po.getOrderType(), po.getCode()))
                     .deliveryDate(po.getDeliveryDate())

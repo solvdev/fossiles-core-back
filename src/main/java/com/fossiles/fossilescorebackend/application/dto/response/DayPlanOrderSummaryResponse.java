@@ -19,6 +19,10 @@ public class DayPlanOrderSummaryResponse {
     private String orderType;
     private String family;
     private boolean onlineSale;
+    /** OPCK: va en la sección de prioridad junto a las OPL, después de ellas. */
+    private boolean kioskClient;
+    /** Para marcar las OPCK recién metidas. */
+    private java.time.LocalDateTime createdAt;
     private String status;
     private String customerName;
     /** OPV de Luis Felipe: se puede juntar con otras en una OP consolidada. */

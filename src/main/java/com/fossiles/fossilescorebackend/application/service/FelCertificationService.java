@@ -29,6 +29,9 @@ public class FelCertificationService {
     private final ObjectMapper objectMapper;
     private final RestClient restClient = RestClient.create();
 
+    @org.springframework.beans.factory.annotation.Value("${fel.demo-invoice.enabled:false}")
+    private boolean infileBlocked;
+
     public FelCertificationResult certifySignedXml(String signedXml, String transactionId, FelCredentials credentials)
             throws BusinessException {
         return postCertification(signedXml, transactionId, properties.getCertifyUrl(), credentials);
@@ -45,6 +48,10 @@ public class FelCertificationService {
 
     private FelCertificationResult postCertification(
             String signedXml, String transactionId, String url, FelCredentials credentials) throws BusinessException {
+        // Segundo candado: en pruebas no sale ninguna certificación ni anulación, venga del flujo que venga.
+        if (infileBlocked) {
+            throw new BusinessException("INFILE está bloqueado en este ambiente de pruebas.");
+        }
         validateCertConfig(credentials);
 
         String xmlBase64 = Base64.getEncoder().encodeToString(signedXml.getBytes(StandardCharsets.UTF_8));
