@@ -55,6 +55,7 @@ public class WaKioskRemarketingService {
     private final ObjectMapper objectMapper;
     private final PlatformTransactionManager transactionManager;
     private final WaCustomerCodeService codes;
+    private final WaBotRuleService botRules;
 
     // ------------------------------------------------------------------ ganchos (llamados desde POS / FEL)
 
@@ -231,17 +232,32 @@ public class WaKioskRemarketingService {
         List<Map<String, Object>> rules = jdbc.queryForList(
                 "SELECT r.*, p.name AS target_name, p.sale_price AS target_price, p.audience_category AS target_audience, "
                         + "COALESCE(p.cincho_for_kids, false) AS target_kids "
-                        + "FROM wa_cross_sell_rule r JOIN product p ON p.id = r.target_product_id "
+                        + "FROM wa_cross_sell_rule r LEFT JOIN product p ON p.id = r.target_product_id "
                         + "WHERE r.active = TRUE ORDER BY r.priority, r.id");
         for (Map<String, Object> rule : rules) {
-            Long target = ((Number) rule.get("target_product_id")).longValue();
-            if (boughtProducts.contains(target)) {
+            Long target = rule.get("target_product_id") instanceof Number n ? n.longValue() : null;
+            Long targetCategory = rule.get("target_category_id") instanceof Number n ? n.longValue() : null;
+            if ((target == null && targetCategory == null) || (target != null && boughtProducts.contains(target))) {
                 continue;
             }
             String targetAudience = WaAudience.of((String) rule.get("target_audience"), Boolean.TRUE.equals(rule.get("target_kids")));
             Map<String, Object> matched = null;
             for (Map<String, Object> item : items) {
-                if (ruleMatches(rule, item) && audienceOk(rule, item, targetAudience)) {
+                if (!ruleMatches(rule, item)) {
+                    continue;
+                }
+                if (target != null) {
+                    if (audienceOk(rule, item, targetAudience)) {
+                        matched = item;
+                        break;
+                    }
+                    continue;
+                }
+                // Regla que ofrece una categoría: el sistema elige el más vendido que combine con lo que compró.
+                Map<String, Object> pick = pickFromCategory(targetCategory, rule, item, boughtProducts);
+                if (pick != null) {
+                    rule.put("target_name", pick.get("name"));
+                    rule.put("target_price", pick.get("sale_price"));
                     matched = item;
                     break;
                 }
@@ -329,6 +345,42 @@ public class WaKioskRemarketingService {
         return WaAudience.compatible(itemAudience, targetAudience)
                 && WaAudience.compatible(ruleAudience, itemAudience)
                 && WaAudience.compatible(ruleAudience, targetAudience);
+    }
+
+    /**
+     * Producto de la categoría para ofrecer: de lo que el bot puede ofrecer, que no haya comprado ya y que combine con el
+     * público de lo comprado y de la regla. Primero el del mismo público, luego el más vendido en kioscos (90 días).
+     */
+    private Map<String, Object> pickFromCategory(Long categoryId, Map<String, Object> rule, Map<String, Object> item,
+                                                 Set<Long> boughtProducts) {
+        String itemAudience = WaAudience.of((String) item.get("audience_category"), Boolean.TRUE.equals(item.get("cincho_for_kids")));
+        String ruleAudience = (String) rule.get("source_audience");
+        if (!WaAudience.compatible(ruleAudience, itemAudience)) {
+            return null;
+        }
+        String wanted = itemAudience != null && !"UNISEX".equals(itemAudience) ? itemAudience : ruleAudience;
+        List<Map<String, Object>> candidates = jdbc.queryForList(
+                "SELECT p.id, p.name, p.sale_price, p.audience_category, COALESCE(p.cincho_for_kids, false) AS kids "
+                        + "FROM product p WHERE p.category_id = ? AND " + botRules.compiled().active() + " "
+                        + "ORDER BY COALESCE((SELECT SUM(i.quantity) FROM kiosk_sale_item i JOIN kiosk_sale s ON s.id = i.kiosk_sale_id "
+                        + "WHERE i.product_id = p.id AND s.sale_date >= CURRENT_DATE - 90), 0) DESC, p.name LIMIT 500", categoryId);
+        Map<String, Object> fallback = null;
+        for (Map<String, Object> c : candidates) {
+            if (boughtProducts.contains(((Number) c.get("id")).longValue())) {
+                continue;
+            }
+            String audience = WaAudience.of((String) c.get("audience_category"), Boolean.TRUE.equals(c.get("kids")));
+            if (!WaAudience.compatible(itemAudience, audience) || !WaAudience.compatible(ruleAudience, audience)) {
+                continue;
+            }
+            if (wanted == null || wanted.equals(audience)) {
+                return c;
+            }
+            if (fallback == null) {
+                fallback = c;
+            }
+        }
+        return fallback;
     }
 
     private static boolean ruleMatches(Map<String, Object> rule, Map<String, Object> item) {

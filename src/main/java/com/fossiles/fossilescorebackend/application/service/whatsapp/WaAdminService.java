@@ -459,20 +459,25 @@ public class WaAdminService {
 
     public List<Map<String, Object>> rules() throws BusinessException {
         guard.assertCanView();
-        return jdbc.queryForList("SELECT r.*, sp.name AS source_product_name, sc.name AS source_category_name, "
+        return jdbc.queryForList("SELECT r.*, sp.name AS source_product_name, sp.category_id AS source_product_category_id, "
+                + "sc.name AS source_category_name, "
                 + "tp.name AS target_product_name, tp.code AS target_product_code, tp.sale_price AS target_price, "
-                + "tp.audience_category AS target_audience, COALESCE(tp.cincho_for_kids, false) AS target_kids "
+                + "tp.audience_category AS target_audience, COALESCE(tp.cincho_for_kids, false) AS target_kids, "
+                + "tp.category_id AS target_product_category_id, tc.name AS target_category_name "
                 + "FROM wa_cross_sell_rule r LEFT JOIN product sp ON sp.id = r.source_product_id "
                 + "LEFT JOIN product_category sc ON sc.id = r.source_category_id "
-                + "LEFT JOIN product tp ON tp.id = r.target_product_id ORDER BY r.priority, r.id");
+                + "LEFT JOIN product tp ON tp.id = r.target_product_id "
+                + "LEFT JOIN product_category tc ON tc.id = r.target_category_id ORDER BY r.priority, r.id");
     }
 
     @Transactional(rollbackFor = Exception.class)
     public List<Map<String, Object>> saveRule(Long id, Map<String, Object> body) throws BusinessException {
         guard.assertCanEdit();
         Long target = asLong(body.get("targetProductId"));
-        if (target == null) {
-            throw new BusinessException("Elija el producto a ofrecer.");
+        // Sin producto fijo se ofrece una categoría: el sistema elige el más vendido que combine con lo que compró.
+        Long targetCategory = target != null ? null : asLong(body.get("targetCategoryId"));
+        if (target == null && targetCategory == null) {
+            throw new BusinessException("Elija qué ofrecer: una categoría o un producto.");
         }
         Long srcProduct = asLong(body.get("sourceProductId"));
         Long srcCategory = srcProduct != null ? null : asLong(body.get("sourceCategoryId"));
@@ -509,14 +514,16 @@ public class WaAdminService {
         Timestamp now = Timestamp.valueOf(LocalDateTime.now());
         if (id == null) {
             jdbc.update("INSERT INTO wa_cross_sell_rule (name, source_category_id, source_product_id, target_product_id, "
-                            + "delay_days, delay_unit, offer_text, template_name, active, priority, created_at, updated_at, source_audience) "
-                            + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    name, srcCategory, srcProduct, target, delay, unit, offer, template, active, priority, now, now, sourceAudience);
+                            + "delay_days, delay_unit, offer_text, template_name, active, priority, created_at, updated_at, source_audience, "
+                            + "target_category_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    name, srcCategory, srcProduct, target, delay, unit, offer, template, active, priority, now, now, sourceAudience,
+                    targetCategory);
         } else {
             jdbc.update("UPDATE wa_cross_sell_rule SET name = ?, source_category_id = ?, source_product_id = ?, "
                             + "target_product_id = ?, delay_days = ?, delay_unit = ?, offer_text = ?, template_name = ?, "
-                            + "active = ?, priority = ?, updated_at = ?, source_audience = ? WHERE id = ?",
-                    name, srcCategory, srcProduct, target, delay, unit, offer, template, active, priority, now, sourceAudience, id);
+                            + "active = ?, priority = ?, updated_at = ?, source_audience = ?, target_category_id = ? WHERE id = ?",
+                    name, srcCategory, srcProduct, target, delay, unit, offer, template, active, priority, now, sourceAudience,
+                    targetCategory, id);
         }
         return rules();
     }
@@ -574,13 +581,18 @@ public class WaAdminService {
     }
 
     /** Búsquedas para armar reglas (productos y categorías). */
-    public List<Map<String, Object>> lookupProducts(String q) throws BusinessException {
+    public List<Map<String, Object>> lookupProducts(String q, Long categoryId) throws BusinessException {
         guard.assertCanView();
         String s = "%" + (q == null ? "" : q.trim().toUpperCase()) + "%";
-        return jdbc.queryForList("SELECT p.id, p.code, p.name, p.sale_price, p.category_id, p.audience_category, "
+        String select = "SELECT p.id, p.code, p.name, p.sale_price, p.category_id, p.audience_category, "
                 + "COALESCE(p.cincho_for_kids, false) AS cincho_for_kids FROM product p "
                 + "WHERE (UPPER(p.name) LIKE ? OR UPPER(p.code) LIKE ?) AND COALESCE(p.sale_price,0) > 0 "
-                + "ORDER BY p.name LIMIT 30", s, s);
+                + "AND COALESCE(UPPER(p.status), 'ACTIVE') NOT IN ('INACTIVE','INACTIVO','INACTIVA','DISCONTINUED','DESCONTINUADO') ";
+        if (categoryId != null) {
+            // Lista completa de la categoría para el selector de la regla.
+            return jdbc.queryForList(select + "AND p.category_id = ? ORDER BY p.name LIMIT 500", s, s, categoryId);
+        }
+        return jdbc.queryForList(select + "ORDER BY p.name LIMIT 30", s, s);
     }
 
     public List<Map<String, Object>> lookupCategories() throws BusinessException {
