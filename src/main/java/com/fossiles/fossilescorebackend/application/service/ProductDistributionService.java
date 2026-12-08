@@ -1006,6 +1006,20 @@ public class ProductDistributionService {
             throws ResourceNotFoundException, BusinessException {
         ProductShipmentEntity shipment = shipmentRepository.findById(shipmentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Shipment", shipmentId));
+        if (!shipmentDispatchesFromPtWarehouses(shipment)) {
+            // Envío que no sale de Devoluciones/Bodega PT (reserva de Luis Felipe, documento OPI): no hay
+            // faltante que preguntar al despachar.
+            return ShipmentDispatchStockCheckResponse.builder()
+                    .shipmentId(shipment.getId())
+                    .shipmentNumber(shipment.getShipmentNumber())
+                    .directKioskShipment(false)
+                    .distributionShipment(false)
+                    .fallbackAvailable(false)
+                    .hasShortage(false)
+                    .canSendWithFallback(false)
+                    .lines(new ArrayList<>())
+                    .build();
+        }
         DispatchPlan plan = resolveDispatchPlan(shipment);
         LocationEntity returnsLoc = productInventoryService
                 .getDispatchSourceWarehouses(ProductInventoryService.DispatchSource.RETURNS_ONLY).get(0);
@@ -2402,8 +2416,8 @@ public class ProductDistributionService {
 
     /**
      * Envío de una OP de Luis Felipe sin kiosko destino. Esas piezas ya están vendidas: viven en la
-     * reserva desde que se reciben y salen de ella al cerrar la recepción en bodega, así que el envío
-     * no vuelve a mover inventario.
+     * reserva desde que se reciben y salen de ella al despachar el envío (o al cerrar la recepción en
+     * bodega, lo que pase primero), así que el envío no descarga Bodega PT ni Devoluciones.
      */
     private boolean isVendorReserveShipment(ProductShipmentEntity shipment, Optional<ProductionOrderEntity> linkedPoOpt) {
         return shipment.getLocationId() == null
@@ -2509,6 +2523,11 @@ public class ProductDistributionService {
         if (shipmentDispatchesFromPtWarehouses(shipment)) {
             reverseSentShipmentDispatchInventory(shipment);
         }
+        if (shipment.getLocationId() == null) {
+            // Envío de Luis Felipe: lo que salió de la reserva al despachar vuelve a ella.
+            productionOrderWarehouseUnitService.restoreReserveForProductShipment(
+                    shipment.getProductionOrderId(), shipmentId, shipment.getShipmentNumber());
+        }
 
         shipment.setStatus("CONFIRMED");
         shipment.setSentAt(null);
@@ -2558,6 +2577,11 @@ public class ProductDistributionService {
         boolean wasConfirmedOrSent = "CONFIRMED".equals(currentStatus) || "SENT".equals(currentStatus);
         if ("SENT".equals(currentStatus) && shipmentDispatchesFromPtWarehouses(shipment)) {
             reverseSentShipmentDispatchInventory(shipment);
+        }
+        if ("SENT".equals(currentStatus) && shipment.getLocationId() == null) {
+            // Envío de Luis Felipe: lo que salió de la reserva al despachar vuelve a ella (antes de soltar las piezas).
+            productionOrderWarehouseUnitService.restoreReserveForProductShipment(
+                    shipment.getProductionOrderId(), shipmentId, shipment.getShipmentNumber());
         }
 
         shipment.setStatus("CANCELLED");
@@ -2865,6 +2889,9 @@ public class ProductDistributionService {
             shipment.setSentBy(securityUtil.getCurrentUserId());
             shipment.setUpdatedBy(securityUtil.getCurrentUserId());
             ProductShipmentEntity historical = shipmentRepository.save(shipment);
+            // Es el documento de toda la orden: si es de Luis Felipe, sus piezas recibidas salen de la reserva.
+            productionOrderWarehouseUnitService.releaseReserveForProductShipment(
+                    historical.getProductionOrderId(), shipmentId, historical.getShipmentNumber(), true);
             try {
                 customerAccountService.createChargeForDispatchedShipment(shipmentId);
             } catch (BusinessException ex) {
@@ -2914,6 +2941,10 @@ public class ProductDistributionService {
             return transitionConfirmedShipmentToSent(shipmentId, shipment);
         }
         if (vendorReserveShipment) {
+            // Las piezas ya están vendidas y se entregan con este envío: salen de la reserva ahora, no al cerrar
+            // la recepción en bodega (que casi nunca se cierra y dejaba la reserva inflada).
+            productionOrderWarehouseUnitService.releaseReserveForProductShipment(
+                    shipment.getProductionOrderId(), shipmentId, shipment.getShipmentNumber(), false);
             return transitionConfirmedShipmentToSent(shipmentId, shipment);
         }
 
@@ -5957,10 +5988,34 @@ public class ProductDistributionService {
         }
     }
 
-    /** ENVP-nnnnn en el envío. En la OP solo se copia el primero, nunca se pisa. */
+    /**
+     * ENVP-nnnnn del envío; la OP guarda el de su envío vigente.
+     * <ul>
+     *   <li>Si la OP ya trae un ENVP apartado que ningún envío usa (órdenes anteriores al correlativo por envío, o un
+     *       borrador que se volvió a generar), el envío lo toma en vez de gastar otro número: así el documento
+     *       impreso, la orden y el cargo de cartera llevan el mismo.</li>
+     *   <li>Si ese número ya lo tiene un envío vigente de la OP (un parcial anterior), este toma el siguiente y la OP
+     *       conserva el del primero.</li>
+     *   <li>Si el número de la OP quedó en un envío anulado, en un documento anulado o en otra orden, la OP pasa a
+     *       mostrar el del envío nuevo.</li>
+     * </ul>
+     */
     private String allocateLfEnvpShipmentNumber(ProductionOrderEntity order) throws BusinessException {
+        String reserved = safeTrim(order.getVendorShipmentNumber()).toUpperCase(Locale.ROOT);
+        boolean documentVoided = order.getVendorShipmentVoidedAt() != null;
+        if (!documentVoided && reserved.matches("ENVP-[0-9]+") && !shipmentRepository.existsByShipmentNumber(reserved)) {
+            return reserved;
+        }
         String number = opvVendorShipmentNumberService.nextNumber();
-        ensureLfEnvpOnOrderIfMissing(order, number);
+        boolean reservedIsLive = !documentVoided && !reserved.isEmpty()
+                && shipmentRepository.findByProductionOrderId(order.getId()).stream()
+                        .filter(s -> isActivePreparedShipment(s.getStatus()))
+                        .anyMatch(s -> reserved.equalsIgnoreCase(safeTrim(s.getShipmentNumber())));
+        if (!reservedIsLive) {
+            order.setVendorShipmentNumber(number);
+            order.setUpdatedBy(securityUtil.getCurrentUserId());
+            productionOrderRepository.save(order);
+        }
         return number;
     }
 
