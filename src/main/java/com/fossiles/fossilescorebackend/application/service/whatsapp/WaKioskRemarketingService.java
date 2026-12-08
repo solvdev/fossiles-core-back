@@ -57,13 +57,14 @@ public class WaKioskRemarketingService {
 
     /**
      * POS: la venta se guardó (o se le agregó el celular después). Automático: toda venta con un celular válido recibe
-     * su factura + garantía por WhatsApp; no hay casilla en el POS.
+     * su factura + garantía por WhatsApp. Las ofertas son aparte: solo con permiso ({@code offersAccepted}, la casilla
+     * del cobro).
      */
-    public void onSaleCreated(Long saleId, String phone, String name) {
+    public void onSaleCreated(Long saleId, String phone, String name, boolean offersAccepted) {
         if (saleId == null || WaPhone.normalize(phone) == null) {
             return;
         }
-        afterCommit("venta " + saleId, () -> registerSale(saleId, phone, name));
+        afterCommit("venta " + saleId, () -> registerSale(saleId, phone, name, offersAccepted));
     }
 
     /** FEL: la factura de una venta de kiosco quedó certificada. */
@@ -114,14 +115,14 @@ public class WaKioskRemarketingService {
 
     // ------------------------------------------------------------------ lógica
 
-    void registerSale(Long saleId, String rawPhone, String name) {
+    void registerSale(Long saleId, String rawPhone, String name, boolean offersAccepted) {
         String phone = WaPhone.normalize(rawPhone);
         Map<String, Object> sale = saleHeader(saleId);
         if (sale == null || phone == null) {
             return;
         }
-        // Las ventas del kiosco de prueba también mandan factura (de ejemplo) + garantía, para demostrarlo; el modo de
-        // envío PRUEBA limita a qué números sale. El contacto queda con la etiqueta PRUEBA para distinguirlo.
+        // Las ventas del kiosco de prueba también mandan factura (la del ambiente de pruebas FEL) + garantía; el modo
+        // de envío PRUEBA limita a qué números sale. El contacto queda con la etiqueta PRUEBA para distinguirlo.
         List<String> tags = new ArrayList<>();
         tags.add(WaStore.CH_KIOSCO);
         if (Boolean.TRUE.equals(sale.get("test_sale"))) {
@@ -138,9 +139,9 @@ public class WaKioskRemarketingService {
             }
         }
         String contactName = cleanName(name, (String) sale.get("customer_name"));
-        // Dio su celular en la venta: queda con permiso; puede darse de baja respondiendo BAJA.
-        long contactId = store.upsertContact(phone, contactName, tags, true,
-                "POS: dio su celular en la venta " + sale.get("sale_number"));
+        // Dar el celular solo sirve para la factura y la garantía; el permiso de ofertas es la casilla del cobro.
+        long contactId = store.upsertContact(phone, contactName, tags, offersAccepted ? Boolean.TRUE : null,
+                offersAccepted ? "POS: aceptó ofertas en la venta " + sale.get("sale_number") : null);
         Integer exists = jdbc.queryForObject("SELECT COUNT(*) FROM wa_warranty WHERE kiosk_sale_id = ?", Integer.class, saleId);
         if (exists == null || exists == 0) {
             jdbc.update("INSERT INTO wa_warranty (kiosk_sale_id, contact_id, token, code, customer_name, phone, sale_number, "
@@ -160,7 +161,7 @@ public class WaKioskRemarketingService {
             // Venta sin registro previo (p. ej. certificada desde Reportes): si tiene celular, registrarla ahora.
             Map<String, Object> sale = saleHeader(saleId);
             if (sale != null && WaPhone.normalize((String) sale.get("phone")) != null) {
-                registerSale(saleId, (String) sale.get("phone"), null); // registra y activa (ya está certificada)
+                registerSale(saleId, (String) sale.get("phone"), null, false); // registra y activa (ya certificada)
             }
             return;
         }
@@ -184,7 +185,10 @@ public class WaKioskRemarketingService {
         String phone = (String) warranty.get("phone");
         String name = greetingName((String) warranty.get("customer_name"));
 
-        if (settings.getBool(WaSettingsService.INVOICE_ENABLED) && !store.existsForSource(SOURCE, saleId, WaStore.P_INVOICE)) {
+        // Con el envío apagado no se encola nada: la garantía queda registrada y al encender no sale una avalancha.
+        boolean sending = !"OFF".equals(settings.sendMode());
+        if (sending && settings.getBool(WaSettingsService.INVOICE_ENABLED)
+                && !store.existsForSource(SOURCE, saleId, WaStore.P_INVOICE)) {
             String code = warranty.get("code") == null ? "" : warranty.get("code").toString();
             List<String> params = List.of(
                     name,
@@ -205,7 +209,8 @@ public class WaKioskRemarketingService {
                     .sourceType(SOURCE).sourceId(saleId)
                     .build());
         }
-        if (settings.getBool(WaSettingsService.CROSS_SELL_ENABLED) && !store.existsForSource(SOURCE, saleId, WaStore.P_CROSS_SELL)) {
+        if (sending && settings.getBool(WaSettingsService.CROSS_SELL_ENABLED)
+                && !store.existsForSource(SOURCE, saleId, WaStore.P_CROSS_SELL)) {
             scheduleCrossSell(saleId, contactId, phone, name);
         }
     }

@@ -62,10 +62,7 @@ public class WaPublicPageService {
                     .append("</td></tr>");
         }
         String uuid = w.get("sale_uuid") == null ? null : w.get("sale_uuid").toString();
-        String satLink = uuid == null ? "" : com.fossiles.fossilescorebackend.application.service.TaxInvoiceService.isDemoUuid(uuid)
-                ? "<a class=\"btn\" target=\"_blank\" rel=\"noopener\" href=\"" + "../factura-prueba/"
-                + enc(uuid) + "\">Ver factura (de prueba)</a>"
-                + "<p class=\"n\" style=\"text-align:center\">Venta del kiosco de prueba: la factura es de ejemplo y no se envió a la SAT.</p>"
+        String satLink = uuid == null ? ""
                 : "<a class=\"btn\" target=\"_blank\" rel=\"noopener\" style=\"margin-bottom:10px\" "
                 + "href=\"https://report.feel.com.gt/ingfacereport/ingfacereport_documento?uuid=" + enc(uuid) + "\">Ver factura</a>"
                 + "<a class=\"btn\" target=\"_blank\" rel=\"noopener\" href=\""
