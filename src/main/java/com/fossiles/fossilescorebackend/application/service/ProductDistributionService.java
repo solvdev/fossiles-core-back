@@ -2402,8 +2402,8 @@ public class ProductDistributionService {
 
     /**
      * Envío de una OP de Luis Felipe sin kiosko destino. Esas piezas ya están vendidas: viven en la
-     * reserva desde que se reciben y salen de ella al cerrar la recepción en bodega, así que el envío
-     * no vuelve a mover inventario.
+     * reserva desde que se reciben y salen de ella al despachar el envío (o al cerrar la recepción en
+     * bodega, lo que pase primero), así que el envío no descarga Bodega PT ni Devoluciones.
      */
     private boolean isVendorReserveShipment(ProductShipmentEntity shipment, Optional<ProductionOrderEntity> linkedPoOpt) {
         return shipment.getLocationId() == null
@@ -2509,6 +2509,11 @@ public class ProductDistributionService {
         if (shipmentDispatchesFromPtWarehouses(shipment)) {
             reverseSentShipmentDispatchInventory(shipment);
         }
+        if (shipment.getLocationId() == null) {
+            // Envío de Luis Felipe: lo que salió de la reserva al despachar vuelve a ella.
+            productionOrderWarehouseUnitService.restoreReserveForProductShipment(
+                    shipment.getProductionOrderId(), shipmentId, shipment.getShipmentNumber());
+        }
 
         shipment.setStatus("CONFIRMED");
         shipment.setSentAt(null);
@@ -2558,6 +2563,11 @@ public class ProductDistributionService {
         boolean wasConfirmedOrSent = "CONFIRMED".equals(currentStatus) || "SENT".equals(currentStatus);
         if ("SENT".equals(currentStatus) && shipmentDispatchesFromPtWarehouses(shipment)) {
             reverseSentShipmentDispatchInventory(shipment);
+        }
+        if ("SENT".equals(currentStatus) && shipment.getLocationId() == null) {
+            // Envío de Luis Felipe: lo que salió de la reserva al despachar vuelve a ella (antes de soltar las piezas).
+            productionOrderWarehouseUnitService.restoreReserveForProductShipment(
+                    shipment.getProductionOrderId(), shipmentId, shipment.getShipmentNumber());
         }
 
         shipment.setStatus("CANCELLED");
@@ -2865,6 +2875,9 @@ public class ProductDistributionService {
             shipment.setSentBy(securityUtil.getCurrentUserId());
             shipment.setUpdatedBy(securityUtil.getCurrentUserId());
             ProductShipmentEntity historical = shipmentRepository.save(shipment);
+            // Es el documento de toda la orden: si es de Luis Felipe, sus piezas recibidas salen de la reserva.
+            productionOrderWarehouseUnitService.releaseReserveForProductShipment(
+                    historical.getProductionOrderId(), shipmentId, historical.getShipmentNumber(), true);
             try {
                 customerAccountService.createChargeForDispatchedShipment(shipmentId);
             } catch (BusinessException ex) {
@@ -2914,6 +2927,10 @@ public class ProductDistributionService {
             return transitionConfirmedShipmentToSent(shipmentId, shipment);
         }
         if (vendorReserveShipment) {
+            // Las piezas ya están vendidas y se entregan con este envío: salen de la reserva ahora, no al cerrar
+            // la recepción en bodega (que casi nunca se cierra y dejaba la reserva inflada).
+            productionOrderWarehouseUnitService.releaseReserveForProductShipment(
+                    shipment.getProductionOrderId(), shipmentId, shipment.getShipmentNumber(), false);
             return transitionConfirmedShipmentToSent(shipmentId, shipment);
         }
 
