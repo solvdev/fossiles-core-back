@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS wa_cross_sell_rule (
     target_product_id  BIGINT,                   -- producto fijo a ofrecer, o NULL si se ofrece una categoría
     target_category_id BIGINT,                   -- categoría a ofrecer: se elige el más vendido que combine
     delay_days         INT,                      -- cantidad a esperar, en la unidad de delay_unit
-    delay_unit         VARCHAR(10)  NOT NULL DEFAULT 'DIAS',   -- SEGUNDOS | MINUTOS | HORAS | DIAS
+    delay_unit         VARCHAR(10)  NOT NULL DEFAULT 'DIAS',   -- SEGUNDOS | MINUTOS | HORAS | DIAS | DIA_15 | DIA_30 | QUINCENA
     offer_text         TEXT,
     template_name      VARCHAR(120),
     active             BOOLEAN      NOT NULL DEFAULT TRUE,

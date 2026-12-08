@@ -496,13 +496,14 @@ public class WaAdminService {
         Integer delay = body.get("delayDays") == null || str(body.get("delayDays")) == null ? null
                 : Integer.valueOf(str(body.get("delayDays")));
         String unit = str(body.get("delayUnit")) == null ? "DIAS" : str(body.get("delayUnit")).toUpperCase(Locale.ROOT);
-        if (!List.of("SEGUNDOS", "MINUTOS", "HORAS", "DIAS").contains(unit)) {
+        boolean byMonthDay = WaKioskRemarketingService.monthDaysOf(unit) != null;
+        if (!byMonthDay && !List.of("SEGUNDOS", "MINUTOS", "HORAS", "DIAS").contains(unit)) {
             throw new BusinessException("Unidad de espera inválida.");
         }
         if (delay != null && delay < 0) {
             throw new BusinessException("La espera no puede ser negativa.");
         }
-        if (delay == null && !"DIAS".equals(unit)) {
+        if (delay == null && !"DIAS".equals(unit) && !byMonthDay) {
             throw new BusinessException("Escriba cuántos " + unit.toLowerCase(Locale.ROOT) + " esperar.");
         }
         Integer priority = body.get("priority") == null || str(body.get("priority")) == null ? 100
