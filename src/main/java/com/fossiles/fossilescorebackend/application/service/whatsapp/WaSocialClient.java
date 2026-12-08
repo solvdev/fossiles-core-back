@@ -175,6 +175,29 @@ public class WaSocialClient {
         return page.isEmpty() ? "me" : page;
     }
 
+    /** Bloquea o desbloquea en Messenger / Instagram (Moderate Conversations API). null = Meta lo hizo. */
+    public String setBlocked(String to, boolean blocked) {
+        String token = pageToken();
+        if (token.isBlank()) {
+            return "Falta el token de la página de Facebook (Configuración > Facebook e Instagram).";
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("user_ids", List.of(Map.of("id", userId(to))));
+        body.put("actions", List.of(blocked ? "block_user" : "unblock_user"));
+        try {
+            String response = http.post().uri(GRAPH + version() + "/" + sender(to) + "/moderate_conversations")
+                    .header("Authorization", "Bearer " + token)
+                    .contentType(MediaType.APPLICATION_JSON).body(body).retrieve().body(String.class);
+            boolean ok = objectMapper.readTree(response == null ? "{}" : response).path("success").asBoolean(false);
+            return ok ? null : "Meta no lo aceptó: " + response;
+        } catch (RestClientResponseException ex) {
+            return metaError(ex.getResponseBodyAsString(), ex.getStatusCode().value());
+        } catch (Exception ex) {
+            log.warn("Messenger/Instagram: error al bloquear en Meta: {}", ex.getMessage());
+            return "Error de conexión con Meta: " + ex.getMessage();
+        }
+    }
+
     /** Nombre del perfil (solo para mostrar en Conversaciones); null si Meta no lo da. */
     public String profileName(String address) {
         String token = pageToken();

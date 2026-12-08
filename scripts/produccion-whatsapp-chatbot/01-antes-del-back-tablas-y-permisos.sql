@@ -199,6 +199,8 @@ CREATE INDEX IF NOT EXISTS idx_wa_order_status ON wa_order (status, created_at);
 -- Cuando una asesora contesta (desde la app de WhatsApp Business o desde el sistema), el bot se calla en ese chat
 -- hasta esta hora (setting ADVISOR_PAUSE_MINUTES). bot_paused sigue siendo la pausa indefinida (pide asesor).
 ALTER TABLE wa_contact ADD COLUMN IF NOT EXISTS bot_paused_until TIMESTAMP;
+-- Contacto bloqueado desde Conversaciones (el bot no contesta y no se le manda nada).
+ALTER TABLE wa_contact ADD COLUMN IF NOT EXISTS blocked_at TIMESTAMP;
 
 -- Meta puede mandar el mismo mensaje dos veces al mismo tiempo: el índice único impide guardarlo doble (el back
 -- inserta con ON CONFLICT DO NOTHING). Antes se borran repetidos que hubieran entrado (se queda el primero).
