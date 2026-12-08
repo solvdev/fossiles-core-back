@@ -14,6 +14,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /** Operaciones de las pantallas del módulo WhatsApp / Chatbot. Cada método valida permisos. */
@@ -451,6 +452,16 @@ public class WaAdminService {
         Long srcCategory = srcProduct != null ? null : asLong(body.get("sourceCategoryId"));
         Integer delay = body.get("delayDays") == null || str(body.get("delayDays")) == null ? null
                 : Integer.valueOf(str(body.get("delayDays")));
+        String unit = str(body.get("delayUnit")) == null ? "DIAS" : str(body.get("delayUnit")).toUpperCase(Locale.ROOT);
+        if (!List.of("SEGUNDOS", "MINUTOS", "HORAS", "DIAS").contains(unit)) {
+            throw new BusinessException("Unidad de espera inválida.");
+        }
+        if (delay != null && delay < 0) {
+            throw new BusinessException("La espera no puede ser negativa.");
+        }
+        if (delay == null && !"DIAS".equals(unit)) {
+            throw new BusinessException("Escriba cuántos " + unit.toLowerCase(Locale.ROOT) + " esperar.");
+        }
         Integer priority = body.get("priority") == null || str(body.get("priority")) == null ? 100
                 : Integer.valueOf(str(body.get("priority")));
         boolean active = !(body.get("active") instanceof Boolean b) || b;
@@ -460,14 +471,14 @@ public class WaAdminService {
         Timestamp now = Timestamp.valueOf(LocalDateTime.now());
         if (id == null) {
             jdbc.update("INSERT INTO wa_cross_sell_rule (name, source_category_id, source_product_id, target_product_id, "
-                            + "delay_days, offer_text, template_name, active, priority, created_at, updated_at) "
-                            + "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                    name, srcCategory, srcProduct, target, delay, offer, template, active, priority, now, now);
+                            + "delay_days, delay_unit, offer_text, template_name, active, priority, created_at, updated_at) "
+                            + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    name, srcCategory, srcProduct, target, delay, unit, offer, template, active, priority, now, now);
         } else {
             jdbc.update("UPDATE wa_cross_sell_rule SET name = ?, source_category_id = ?, source_product_id = ?, "
-                            + "target_product_id = ?, delay_days = ?, offer_text = ?, template_name = ?, active = ?, priority = ?, "
-                            + "updated_at = ? WHERE id = ?",
-                    name, srcCategory, srcProduct, target, delay, offer, template, active, priority, now, id);
+                            + "target_product_id = ?, delay_days = ?, delay_unit = ?, offer_text = ?, template_name = ?, "
+                            + "active = ?, priority = ?, updated_at = ? WHERE id = ?",
+                    name, srcCategory, srcProduct, target, delay, unit, offer, template, active, priority, now, id);
         }
         return rules();
     }

@@ -1,5 +1,6 @@
 package com.fossiles.fossilescorebackend.application.service.whatsapp;
 
+import com.fossiles.fossilescorebackend.infrastructure.util.GuatemalaDateTime;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -16,7 +17,9 @@ import java.math.RoundingMode;
 import java.security.SecureRandom;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.HashSet;
@@ -244,11 +247,7 @@ public class WaKioskRemarketingService {
             if (matched == null) {
                 continue;
             }
-            int delay = rule.get("delay_days") instanceof Number n
-                    ? n.intValue()
-                    : settings.getInt(WaSettingsService.CROSS_SELL_DELAY_DAYS, 7);
-            int hour = Math.min(20, Math.max(8, settings.getInt(WaSettingsService.CROSS_SELL_SEND_HOUR, 11)));
-            LocalDateTime when = LocalDate.now().plusDays(Math.max(0, delay)).atTime(hour, 0);
+            LocalDateTime when = offerTime(rule);
             String offer = rule.get("offer_text") != null && !rule.get("offer_text").toString().isBlank()
                     ? rule.get("offer_text").toString()
                     : money((BigDecimal) rule.get("target_price"));
@@ -281,6 +280,41 @@ public class WaKioskRemarketingService {
                     .build());
             return; // una sola oferta por venta
         }
+    }
+
+    /**
+     * Cuándo sale la oferta, en hora del servidor (es la que compara la cola). La espera de la regla va en
+     * {@code delay_days} medida en {@code delay_unit}:
+     * <ul>
+     *   <li>DIAS: ese día a la hora de envío, en hora de Guatemala.</li>
+     *   <li>SEGUNDOS, MINUTOS u HORAS: desde que se certifica la factura. En modo LIVE no se escribe de noche: lo que
+     *   caiga fuera de 8:00–21:00 de Guatemala pasa a la siguiente hora de envío.</li>
+     * </ul>
+     */
+    private LocalDateTime offerTime(Map<String, Object> rule) {
+        int amount = Math.max(0, rule.get("delay_days") instanceof Number n
+                ? n.intValue()
+                : settings.getInt(WaSettingsService.CROSS_SELL_DELAY_DAYS, 7));
+        int hour = Math.min(20, Math.max(8, settings.getInt(WaSettingsService.CROSS_SELL_SEND_HOUR, 11)));
+        ChronoUnit unit = switch (String.valueOf(rule.get("delay_unit"))) {
+            case "SEGUNDOS" -> ChronoUnit.SECONDS;
+            case "MINUTOS" -> ChronoUnit.MINUTES;
+            case "HORAS" -> ChronoUnit.HOURS;
+            default -> ChronoUnit.DAYS;
+        };
+        if (unit == ChronoUnit.DAYS) {
+            return toServerTime(GuatemalaDateTime.today().plusDays(amount).atTime(hour, 0));
+        }
+        LocalDateTime local = GuatemalaDateTime.now().plus(amount, unit);
+        if ("LIVE".equals(settings.sendMode()) && (local.getHour() < 8 || local.getHour() >= 21)) {
+            LocalDate day = local.getHour() < 8 ? local.toLocalDate() : local.toLocalDate().plusDays(1);
+            local = day.atTime(hour, 0);
+        }
+        return toServerTime(local);
+    }
+
+    private static LocalDateTime toServerTime(LocalDateTime guatemala) {
+        return guatemala.atZone(GuatemalaDateTime.ZONE).withZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime();
     }
 
     private static boolean ruleMatches(Map<String, Object> rule, Map<String, Object> item) {
