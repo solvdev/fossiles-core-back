@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotTools;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaChatbotService;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaDemoInvoiceService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaPublicPageService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaSettingsService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaSocialInboundService;
@@ -28,6 +29,7 @@ import org.springframework.web.bind.annotation.RestController;
  * <ul>
  *   <li>Webhook de Meta: verificación (GET) y mensajes/estados (POST, firmado con X-Hub-Signature-256).</li>
  *   <li>Página de factura + garantía que se manda por WhatsApp (token aleatorio, no adivinable).</li>
+ *   <li>Factura de ejemplo del kiosco de prueba (UUID DEMO-… aleatorio; nunca pasó por la SAT).</li>
  * </ul>
  */
 @Slf4j
@@ -41,6 +43,7 @@ public class WhatsAppWebhookController {
     private final WaChatbotService chatbot;
     private final WaStore store;
     private final WaPublicPageService publicPage;
+    private final WaDemoInvoiceService demoInvoice;
     private final ObjectMapper objectMapper;
     private final WaBotTools botTools;
     private final WaSocialInboundService socialInbound;
@@ -122,6 +125,16 @@ public class WhatsAppWebhookController {
         if (html == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).contentType(MediaType.TEXT_HTML)
                     .body("<html><body style=\"font-family:sans-serif;padding:40px\">Enlace no válido.</body></html>");
+        }
+        return ResponseEntity.ok().contentType(new MediaType("text", "html", java.nio.charset.StandardCharsets.UTF_8)).body(html);
+    }
+
+    @GetMapping(value = "/factura-prueba/{uuid}", produces = MediaType.TEXT_HTML_VALUE + ";charset=UTF-8")
+    public ResponseEntity<String> demoInvoice(@PathVariable String uuid) {
+        String html = demoInvoice.html(uuid);
+        if (html == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).contentType(MediaType.TEXT_HTML)
+                    .body("<html><body style=\"font-family:sans-serif;padding:40px\">Factura no encontrada.</body></html>");
         }
         return ResponseEntity.ok().contentType(new MediaType("text", "html", java.nio.charset.StandardCharsets.UTF_8)).body(html);
     }
