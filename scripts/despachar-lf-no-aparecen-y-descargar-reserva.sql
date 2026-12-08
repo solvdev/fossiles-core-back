@@ -10,10 +10,11 @@
 --   cargo quedaba oculto. No se usa «Enviar» de la app para no mover Bodega PT.
 --
 -- PARTE 2. OPV-83 ENVP-00179: no tenía envío ni cargo (la mercadería salió con el documento impreso desde la
---   orden). Se crea su envío histórico SENT con ese número, el cargo por despacho (precio por cantidad de las
---   líneas de la orden, igual que lo calcula la app) y el ajuste de envío de Q 30.00.
---   OJO: por líneas da Q 3,665.00; la nota de la orden dice «Total envio Q3395.00». Revisar antes de aplicar.
---   La fecha del cargo está en la tabla temporal lf_param, al inicio (por defecto la fecha de la orden).
+--   orden). Se crea su envío histórico SENT con ese número, el cargo por despacho y el ajuste de envío de Q 30.00.
+--   El documento es por Q 3,395.00 en total (confirmado por el usuario el 2026-12-08; es el «Total envio» de la
+--   nota de la orden, que ya incluye los Q 30.00 de envío): cargo Q 3,365.00 + envío Q 30.00. Las líneas de la
+--   orden suman Q 3,665.00 a precio de lista, por eso el cargo no se calcula de ellas.
+--   Fecha y total están en la tabla temporal lf_param, al inicio.
 --
 -- PARTE 3. Descarga de RESERVA_LF, pieza por pieza, solo de lo ya despachado:
 --   a) piezas recibidas de las órdenes de la parte 1 (OPV-66: 27, OPV-70: 28), que quedan ligadas a su envío;
@@ -32,9 +33,11 @@
 
 BEGIN;
 
--- Fecha en que salió ENVP-00179 (OPV-83): cambiarla aquí si no fue la fecha de la orden.
+-- ENVP-00179 (OPV-83): fecha en que salió, total del documento (con envío) y su costo de envío.
 CREATE TEMP TABLE lf_param ON COMMIT DROP AS
-SELECT DATE '2026-10-21' AS fecha_envp_179;
+SELECT DATE '2026-10-21' AS fecha_envp_179,
+       3395.00::numeric AS total_envp_179,
+       30.00::numeric AS envio_envp_179;
 
 -- =============================================================================
 -- 0. Antes
@@ -108,7 +111,7 @@ INSERT INTO product_shipment (production_order_id, shipment_number, status, note
                               without_distribution, created_at, sent_at, updated_at)
 SELECT po.id, 'ENVP-00179', 'SENT',
        'ENVIO HISTORICO: la mercaderia salio con el documento ENVP-00179 impreso desde la orden; se registra para cuentas por cobrar.',
-       30.00, false,
+       (SELECT envio_envp_179 FROM lf_param), false,
        (SELECT fecha_envp_179 + time '12:00' FROM lf_param), (SELECT fecha_envp_179 + time '12:00' FROM lf_param), now()
 FROM production_order po
 WHERE po.code = 'OPV-83'
@@ -125,7 +128,7 @@ INSERT INTO customer_account_entry (customer_id, entry_type, entry_date, amount,
                                     order_kind, status, invoice_number, document_number,
                                     created_at, updated_at)
 SELECT po.customer_id, 'CHARGE', (SELECT fecha_envp_179 FROM lf_param),
-       (SELECT ROUND(SUM(i.quantity * i.unit_price), 2) FROM production_order_item i WHERE i.production_order_id = po.id),
+       (SELECT total_envp_179 - envio_envp_179 FROM lf_param),
        'Despacho ENVP-00179',
        po.id, s.id, 'ENVP-00179', 'OPV', 'ACTIVE', 'ENVP-00179', po.code, now(), now()
 FROM production_order po
@@ -133,12 +136,8 @@ JOIN product_shipment s ON s.production_order_id = po.id AND s.shipment_number =
 WHERE po.code = 'OPV-83'
   AND po.customer_id IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM customer_account_entry e
-                  WHERE e.production_order_id = po.id AND e.entry_type = 'CHARGE' AND e.status = 'ACTIVE')
-  -- todas las líneas tienen precio: el cargo es el total de la orden
-  AND NOT EXISTS (SELECT 1 FROM production_order_item i
-                  WHERE i.production_order_id = po.id AND COALESCE(i.quantity, 0) > 0
-                    AND COALESCE(i.unit_price, 0) <= 0);
--- Esperado: INSERT 0 1 (Q 3,665.00)
+                  WHERE e.production_order_id = po.id AND e.entry_type = 'CHARGE' AND e.status = 'ACTIVE');
+-- Esperado: INSERT 0 1 (Q 3,365.00)
 
 INSERT INTO customer_account_entry (customer_id, entry_type, entry_date, amount, applied_to_entry_id,
                                     production_order_id, product_shipment_id, vendor_shipment_number,
