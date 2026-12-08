@@ -110,7 +110,8 @@ CREATE TABLE IF NOT EXISTS wa_cross_sell_rule (
     name               VARCHAR(160),
     source_category_id BIGINT,
     source_product_id  BIGINT,
-    target_product_id  BIGINT       NOT NULL,
+    target_product_id  BIGINT,                   -- producto fijo a ofrecer, o NULL si se ofrece una categoría
+    target_category_id BIGINT,                   -- categoría a ofrecer: se elige el más vendido que combine
     delay_days         INT,                      -- cantidad a esperar, en la unidad de delay_unit
     delay_unit         VARCHAR(10)  NOT NULL DEFAULT 'DIAS',   -- SEGUNDOS | MINUTOS | HORAS | DIAS
     offer_text         TEXT,
@@ -122,6 +123,9 @@ CREATE TABLE IF NOT EXISTS wa_cross_sell_rule (
 );
 -- «Para quién» de la regla (DAMA, CABALLERO, NIÑO, NIÑA; NULL = cualquiera). Si ya existía la tabla, también se agrega.
 ALTER TABLE wa_cross_sell_rule ADD COLUMN IF NOT EXISTS source_audience VARCHAR(20);
+-- Ofrecer una categoría en vez de un producto fijo.
+ALTER TABLE wa_cross_sell_rule ADD COLUMN IF NOT EXISTS target_category_id BIGINT;
+ALTER TABLE wa_cross_sell_rule ALTER COLUMN target_product_id DROP NOT NULL;
 
 ALTER TABLE wa_cross_sell_rule ADD COLUMN IF NOT EXISTS delay_unit VARCHAR(10) NOT NULL DEFAULT 'DIAS';
 

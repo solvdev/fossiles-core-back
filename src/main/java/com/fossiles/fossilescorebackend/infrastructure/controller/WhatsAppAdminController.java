@@ -346,9 +346,10 @@ public class WhatsAppAdminController {
     }
 
     @GetMapping("/lookup/products")
-    public ResponseEntity<List<Map<String, Object>>> lookupProducts(@RequestParam(required = false) String q)
+    public ResponseEntity<List<Map<String, Object>>> lookupProducts(@RequestParam(required = false) String q,
+                                                                    @RequestParam(required = false) Long categoryId)
             throws BusinessException {
-        return ResponseEntity.ok(admin.lookupProducts(q));
+        return ResponseEntity.ok(admin.lookupProducts(q, categoryId));
     }
 
     @GetMapping("/lookup/categories")
