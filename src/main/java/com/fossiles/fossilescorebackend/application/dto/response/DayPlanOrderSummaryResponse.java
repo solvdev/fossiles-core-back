@@ -39,6 +39,8 @@ public class DayPlanOrderSummaryResponse {
     private int itemCount;
     /** Ítems con cantidad restante. */
     private int remainingItemCount;
+    /** Ítems con restante; solo cuando se piden con {@code withItems} (si no, null). */
+    private List<DayPlanOrderItemsResponse.Item> items;
 
     @Data
     @Builder
