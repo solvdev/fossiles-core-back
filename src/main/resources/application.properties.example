@@ -31,6 +31,9 @@ spring.jpa.properties.hibernate.use_sql_comments=true
 # ============================================
 server.port=8080
 
+# Tareas programadas: un hilo por tarea para que una lenta (p. ej. el chatbot esperando a la IA) no atrase a las demas
+spring.task.scheduling.pool.size=4
+
 # ============================================
 # JWT CONFIGURATION
 # ============================================

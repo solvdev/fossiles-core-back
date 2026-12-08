@@ -1,0 +1,433 @@
+package com.fossiles.fossilescorebackend.application.service.whatsapp;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.security.SecureRandom;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Kioscos → WhatsApp.
+ * <ol>
+ *   <li>Al registrar la venta (POS) con teléfono y permiso: crea/actualiza el contacto con etiquetas KIOSCO y
+ *   KIOSCO_&lt;código&gt;, y deja la garantía en PENDIENTE_FACTURA.</li>
+ *   <li>Cuando la factura FEL queda CERTIFIED: activa la garantía (N meses), encola la plantilla de factura con el
+ *   enlace público y programa la oferta de venta cruzada (reglas de «combina con») para dentro de N días.</li>
+ *   <li>Si la venta se anula: cancela lo pendiente y anula la garantía.</li>
+ * </ol>
+ * Todo corre DESPUÉS del commit de la venta/factura y en su propia transacción: un error aquí nunca deshace una venta
+ * ni una certificación FEL.
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class WaKioskRemarketingService {
+
+    static final String SOURCE = "KIOSK_SALE";
+    private static final DateTimeFormatter DATE = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    private final JdbcTemplate jdbc;
+    private final WaSettingsService settings;
+    private final WaStore store;
+    private final ObjectMapper objectMapper;
+    private final PlatformTransactionManager transactionManager;
+    private final WaCustomerCodeService codes;
+
+    // ------------------------------------------------------------------ ganchos (llamados desde POS / FEL)
+
+    /**
+     * POS: la venta se guardó (o se le agregó el celular después). Automático: toda venta con un celular válido recibe
+     * su factura + garantía por WhatsApp. Las ofertas son aparte: solo con permiso ({@code offersAccepted}, la casilla
+     * del cobro).
+     */
+    public void onSaleCreated(Long saleId, String phone, String name, boolean offersAccepted) {
+        if (saleId == null || WaPhone.normalize(phone) == null) {
+            return;
+        }
+        afterCommit("venta " + saleId, () -> registerSale(saleId, phone, name, offersAccepted));
+    }
+
+    /** FEL: la factura de una venta de kiosco quedó certificada. */
+    public void onInvoiceCertified(Long saleId) {
+        if (saleId == null) {
+            return;
+        }
+        afterCommit("factura venta " + saleId, () -> activate(saleId));
+    }
+
+    /** POS/FEL: la venta o su factura se anuló. */
+    public void onSaleVoided(Long saleId) {
+        if (saleId == null) {
+            return;
+        }
+        afterCommit("anulación venta " + saleId, () -> {
+            store.cancelForSource(SOURCE, saleId, "Venta anulada");
+            jdbc.update("UPDATE wa_warranty SET status = 'ANULADA' WHERE kiosk_sale_id = ?", saleId);
+            // Si en esta venta se usó un código de cliente, el uso se revierte y el código vuelve a servir.
+            codes.revertSale(WaCustomerCodeService.CH_KIOSCO, saleId, "Venta anulada");
+        });
+    }
+
+    private void afterCommit(String label, Runnable work) {
+        Runnable safe = () -> {
+            if (!settings.tablesReady()) {
+                return;
+            }
+            try {
+                TransactionTemplate tx = new TransactionTemplate(transactionManager);
+                tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+                tx.executeWithoutResult(status -> work.run());
+            } catch (Exception ex) {
+                log.warn("WhatsApp kioscos: no se pudo procesar {}: {}", label, ex.getMessage());
+            }
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    safe.run();
+                }
+            });
+        } else {
+            safe.run();
+        }
+    }
+
+    // ------------------------------------------------------------------ lógica
+
+    void registerSale(Long saleId, String rawPhone, String name, boolean offersAccepted) {
+        String phone = WaPhone.normalize(rawPhone);
+        Map<String, Object> sale = saleHeader(saleId);
+        if (sale == null || phone == null) {
+            return;
+        }
+        // Las ventas del kiosco de prueba también mandan factura (la del ambiente de pruebas FEL) + garantía; el modo
+        // de envío PRUEBA limita a qué números sale. El contacto queda con la etiqueta PRUEBA para distinguirlo.
+        List<String> tags = new ArrayList<>();
+        tags.add(WaStore.CH_KIOSCO);
+        if (Boolean.TRUE.equals(sale.get("test_sale"))) {
+            tags.add("PRUEBA");
+        }
+        Object kioskCode = sale.get("kiosk_code");
+        if (kioskCode != null) {
+            tags.add("KIOSCO_" + kioskCode);
+        }
+        for (Map<String, Object> item : saleItems(saleId)) {
+            Object cat = item.get("category_code");
+            if (cat != null) {
+                tags.add("COMPRO_" + cat);
+            }
+        }
+        String contactName = cleanName(name, (String) sale.get("customer_name"));
+        // Dar el celular solo sirve para la factura y la garantía; el permiso de ofertas es la casilla del cobro.
+        long contactId = store.upsertContact(phone, contactName, tags, offersAccepted ? Boolean.TRUE : null,
+                offersAccepted ? "POS: aceptó ofertas en la venta " + sale.get("sale_number") : null);
+        Integer exists = jdbc.queryForObject("SELECT COUNT(*) FROM wa_warranty WHERE kiosk_sale_id = ?", Integer.class, saleId);
+        if (exists == null || exists == 0) {
+            jdbc.update("INSERT INTO wa_warranty (kiosk_sale_id, contact_id, token, code, customer_name, phone, sale_number, "
+                            + "status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDIENTE_FACTURA', ?)",
+                    saleId, contactId, newToken(), codes.newCode(), contactName, phone, sale.get("sale_number"),
+                    LocalDateTime.now());
+        }
+        // Si la factura ya estaba certificada (p. ej. se reenvió el contacto después), activar de una vez.
+        if ("CERTIFIED".equals(sale.get("fel_status"))) {
+            activate(saleId);
+        }
+    }
+
+    void activate(Long saleId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM wa_warranty WHERE kiosk_sale_id = ?", saleId);
+        if (rows.isEmpty()) {
+            // Venta sin registro previo (p. ej. certificada desde Reportes): si tiene celular, registrarla ahora.
+            Map<String, Object> sale = saleHeader(saleId);
+            if (sale != null && WaPhone.normalize((String) sale.get("phone")) != null) {
+                registerSale(saleId, (String) sale.get("phone"), null, false); // registra y activa (ya certificada)
+            }
+            return;
+        }
+        Map<String, Object> warranty = rows.get(0);
+        if (!"PENDIENTE_FACTURA".equals(warranty.get("status"))) {
+            return; // ya activada: la recertificación no duplica mensajes
+        }
+        Map<String, Object> sale = saleHeader(saleId);
+        if (sale == null) {
+            return;
+        }
+        LocalDate start = sale.get("sale_date") instanceof java.sql.Date d ? d.toLocalDate() : LocalDate.now();
+        int months = Math.max(0, settings.getInt(WaSettingsService.WARRANTY_MONTHS, 3));
+        LocalDate end = start.plusMonths(months);
+        String invoiceLabel = invoiceLabel(sale);
+        jdbc.update("UPDATE wa_warranty SET status = 'ACTIVA', starts_on = ?, ends_on = ?, invoice_label = ?, "
+                        + "fel_uuid = ?, total_amount = ? WHERE id = ?",
+                start, end, invoiceLabel, sale.get("fel_uuid"), sale.get("total_amount"), warranty.get("id"));
+
+        long contactId = ((Number) warranty.get("contact_id")).longValue();
+        String phone = (String) warranty.get("phone");
+        String name = greetingName((String) warranty.get("customer_name"));
+
+        // Con el envío apagado no se encola nada: la garantía queda registrada y al encender no sale una avalancha.
+        boolean sending = !"OFF".equals(settings.sendMode());
+        if (sending && settings.getBool(WaSettingsService.INVOICE_ENABLED)
+                && !store.existsForSource(SOURCE, saleId, WaStore.P_INVOICE)) {
+            String code = warranty.get("code") == null ? "" : warranty.get("code").toString();
+            List<String> params = List.of(
+                    name,
+                    invoiceLabel,
+                    money((BigDecimal) sale.get("total_amount")),
+                    end.format(DATE),
+                    // {{5}}: código de cliente (reclama la garantía con él y, si está activo, es su descuento).
+                    code.isEmpty() ? "-" : code,
+                    // El enlace va en el botón «Ver Factura» de la plantilla, no en el texto.
+                    WhatsAppCloudClient.BUTTON_PREFIX + warrantyUrl((String) warranty.get("token")));
+            store.enqueue(WaStore.Draft.builder()
+                    .contactId(contactId).phone(phone).channel(WaStore.CH_KIOSCO).purpose(WaStore.P_INVOICE)
+                    .msgType("TEMPLATE")
+                    .templateName(settings.get(WaSettingsService.INVOICE_TEMPLATE))
+                    .templateLang(settings.get(WaSettingsService.INVOICE_TEMPLATE_LANG))
+                    .templateParams(json(params))
+                    .body(previewInvoice(params, months))
+                    .sourceType(SOURCE).sourceId(saleId)
+                    .build());
+        }
+        if (sending && settings.getBool(WaSettingsService.CROSS_SELL_ENABLED)
+                && !store.existsForSource(SOURCE, saleId, WaStore.P_CROSS_SELL)) {
+            scheduleCrossSell(saleId, contactId, phone, name);
+        }
+    }
+
+    /** Busca la primera regla activa que aplique a algo de lo comprado y que no ofrezca algo que ya compró. */
+    private void scheduleCrossSell(Long saleId, long contactId, String phone, String name) {
+        List<Map<String, Object>> items = saleItems(saleId);
+        if (items.isEmpty()) {
+            return;
+        }
+        Set<Long> boughtProducts = new HashSet<>();
+        for (Map<String, Object> item : items) {
+            boughtProducts.add(((Number) item.get("product_id")).longValue());
+        }
+        List<Map<String, Object>> rules = jdbc.queryForList(
+                "SELECT r.*, p.name AS target_name, p.sale_price AS target_price "
+                        + "FROM wa_cross_sell_rule r JOIN product p ON p.id = r.target_product_id "
+                        + "WHERE r.active = TRUE ORDER BY r.priority, r.id");
+        for (Map<String, Object> rule : rules) {
+            Long target = ((Number) rule.get("target_product_id")).longValue();
+            if (boughtProducts.contains(target)) {
+                continue;
+            }
+            Map<String, Object> matched = null;
+            for (Map<String, Object> item : items) {
+                if (ruleMatches(rule, item)) {
+                    matched = item;
+                    break;
+                }
+            }
+            if (matched == null) {
+                continue;
+            }
+            int delay = rule.get("delay_days") instanceof Number n
+                    ? n.intValue()
+                    : settings.getInt(WaSettingsService.CROSS_SELL_DELAY_DAYS, 7);
+            int hour = Math.min(20, Math.max(8, settings.getInt(WaSettingsService.CROSS_SELL_SEND_HOUR, 11)));
+            LocalDateTime when = LocalDate.now().plusDays(Math.max(0, delay)).atTime(hour, 0);
+            String offer = rule.get("offer_text") != null && !rule.get("offer_text").toString().isBlank()
+                    ? rule.get("offer_text").toString()
+                    : money((BigDecimal) rule.get("target_price"));
+            // Recordatorio del código: «usa tu código FOS-7K3P y llévate 10 % de descuento» (solo si está activo).
+            String code = codes.codeOfKioskSale(saleId);
+            if (code != null && codes.enabled()) {
+                offer = offer + " · usa tu código " + code + " en el kiosco y llévate " + codes.benefitText();
+            }
+            List<String> params = List.of(
+                    name,
+                    niceProduct((String) matched.get("product_name")),
+                    niceProduct((String) rule.get("target_name")),
+                    offer);
+            store.enqueue(WaStore.Draft.builder()
+                    .contactId(contactId).phone(phone).channel(WaStore.CH_KIOSCO).purpose(WaStore.P_CROSS_SELL)
+                    .msgType("TEMPLATE")
+                    .templateName(rule.get("template_name") != null && !rule.get("template_name").toString().isBlank()
+                            ? rule.get("template_name").toString()
+                            : settings.get(WaSettingsService.CROSS_SELL_TEMPLATE))
+                    .templateLang(settings.get(WaSettingsService.CROSS_SELL_TEMPLATE_LANG))
+                    .templateParams(json(params))
+                    .body("¡Hola " + params.get(0) + "! 👋\n"
+                            + "Esperamos que estés disfrutando tu " + params.get(1) + " 😊\n\n"
+                            + "Encontramos algo que combina perfecto con lo que te llevaste 👇\n"
+                            + "🛍️ *" + params.get(2) + "*\n"
+                            + "🎁 *Solo para ti:* " + params.get(3) + "\n\n"
+                            + "¿Te lo apartamos? Responde *SÍ* y te ayudamos, o pasa por cualquier kiosco Fossiles 💛")
+                    .sourceType(SOURCE).sourceId(saleId)
+                    .scheduledAt(when)
+                    .build());
+            return; // una sola oferta por venta
+        }
+    }
+
+    private static boolean ruleMatches(Map<String, Object> rule, Map<String, Object> item) {
+        Object srcProduct = rule.get("source_product_id");
+        Object srcCategory = rule.get("source_category_id");
+        long productId = ((Number) item.get("product_id")).longValue();
+        Object category = item.get("category_id");
+        if (srcProduct instanceof Number p) {
+            return p.longValue() == productId;
+        }
+        if (srcCategory instanceof Number c) {
+            return category instanceof Number ic && ic.longValue() == c.longValue();
+        }
+        return true; // regla sin origen = aplica a cualquier compra
+    }
+
+    // ------------------------------------------------------------------ consultas
+
+    private Map<String, Object> saleHeader(Long saleId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT s.id, s.sale_number, s.sale_date, s.customer_name, s.customer_tax_id, s.total_amount, s.phone, s.test_sale, "
+                        + "s.fel_status, s.fel_uuid, s.fel_serie, s.fel_numero, l.code AS kiosk_code, l.name AS kiosk_name "
+                        + "FROM kiosk_sale s LEFT JOIN locations l ON l.id = s.kiosk_location_id WHERE s.id = ?", saleId);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    List<Map<String, Object>> saleItems(Long saleId) {
+        return jdbc.queryForList(
+                "SELECT i.product_id, i.product_name, i.color_name, i.quantity, i.line_total, p.category_id, "
+                        + "c.code AS category_code, c.name AS category_name "
+                        + "FROM kiosk_sale_item i LEFT JOIN product p ON p.id = i.product_id "
+                        + "LEFT JOIN product_category c ON c.id = p.category_id WHERE i.kiosk_sale_id = ? ORDER BY i.id",
+                saleId);
+    }
+
+    // ------------------------------------------------------------------ formato
+
+    static String invoiceLabel(Map<String, Object> sale) {
+        Object serie = sale.get("fel_serie");
+        Object numero = sale.get("fel_numero");
+        if (serie != null && numero != null) {
+            return serie + "-" + numero;
+        }
+        return String.valueOf(sale.get("sale_number"));
+    }
+
+    private String warrantyUrl(String token) {
+        String base = settings.get(WaSettingsService.PUBLIC_BASE_URL).trim();
+        if (base.endsWith("/")) {
+            base = base.substring(0, base.length() - 1);
+        }
+        return (base.isEmpty() ? "" : base) + "/api/public/whatsapp/garantia/" + token;
+    }
+
+    /**
+     * Mismo texto que la plantilla factura_garantia (vista previa y respaldo en 24 h). El enlace no va en el texto: sale
+     * en el botón «Ver Factura» (en el respaldo, un botón igual).
+     */
+    private static String previewInvoice(List<String> p, int months) {
+        return "¡Hola " + p.get(0) + "! 😊\n"
+                + "Gracias por comprar en *Fossiles*.\n\n"
+                + "🧾 *Factura:* " + p.get(1) + "\n"
+                + "💰 *Total:* " + p.get(2) + "\n"
+                + "🛡️ *Garantía hasta:* " + p.get(3) + "\n"
+                + "🔑 *Tu código de cliente:* " + p.get(4) + "\n\n"
+                + "👉 Mira tu factura y tu garantía aquí. Con tu código reclamas la garantía sin la factura impresa.\n\n"
+                + "Guarda este mensaje por si lo necesitas. ¡Que lo disfrutes! 💛";
+    }
+
+    /**
+     * Nombre para el saludo de los mensajes de kioscos: el primer nombre, o un 👋 si la venta fue a CF sin nombre
+     * («¡Hola 👋!» suena mejor que «Hola cliente»).
+     */
+    static String greetingName(String name) {
+        return name == null || name.isBlank() ? "👋" : firstName(name);
+    }
+
+    static String cleanName(String preferred, String fallback) {
+        String name = preferred != null && !preferred.isBlank() ? preferred : fallback;
+        if (name == null || name.isBlank() || name.trim().equalsIgnoreCase("CONSUMIDOR FINAL")) {
+            return null;
+        }
+        return name.trim();
+    }
+
+    private static final Set<String> TITLES = Set.of("sr", "sra", "srta", "lic", "licda", "ing", "inga", "dr", "dra", "don", "doña");
+
+    /** Solo el primer nombre y en tipo oración: «MARÍA JOSÉ LÓPEZ» → «María» (salta «Sr.», «Lic.», etc.). */
+    static String firstName(String name) {
+        if (name == null || name.isBlank()) {
+            return "cliente";
+        }
+        for (String token : name.trim().split("\\s+")) {
+            String word = token.replaceAll("[^\\p{L}'-]", "").toLowerCase(Locale.ROOT);
+            if (word.isEmpty() || TITLES.contains(word)) {
+                continue;
+            }
+            return Character.toUpperCase(word.charAt(0)) + word.substring(1);
+        }
+        return "cliente";
+    }
+
+    private static final Set<String> SMALL_WORDS = Set.of("de", "del", "con", "y", "para", "en", "la", "el", "los", "las",
+            "a", "sin", "por");
+
+    /** Nombre de producto legible: «CINCHO DE NIÑO REVERSIBLE T.30» → «Cincho de Niño Reversible». */
+    static String niceProduct(String productName) {
+        if (productName == null || productName.isBlank()) {
+            return "tu producto";
+        }
+        String clean = productName.replaceAll("\\s+T\\.\\S+$", "").trim();
+        StringBuilder out = new StringBuilder();
+        for (String token : clean.split("\\s+")) {
+            String word = token.toLowerCase(Locale.ROOT);
+            boolean first = out.length() == 0;
+            if (!first) {
+                out.append(' ');
+            }
+            if (!first && SMALL_WORDS.contains(word)) {
+                out.append(word);
+            } else if (word.matches(".*\\d.*") || word.contains("-")) {
+                out.append(token); // códigos y medidas como vienen
+            } else {
+                out.append(Character.toUpperCase(word.charAt(0))).append(word.substring(1));
+            }
+        }
+        return out.toString();
+    }
+
+    static String money(BigDecimal value) {
+        if (value == null) {
+            return "Q 0.00";
+        }
+        return "Q " + String.format("%,.2f", value.setScale(2, RoundingMode.HALF_UP));
+    }
+
+    private String json(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (Exception ex) {
+            return "[]";
+        }
+    }
+
+    private static String newToken() {
+        byte[] bytes = new byte[18];
+        RANDOM.nextBytes(bytes);
+        return HexFormat.of().formatHex(bytes);
+    }
+}

@@ -1,0 +1,567 @@
+package com.fossiles.fossilescorebackend.application.service.whatsapp;
+
+import com.fossiles.fossilescorebackend.application.exception.BusinessException;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.sql.Timestamp;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Operaciones de las pantallas del módulo WhatsApp / Chatbot. Cada método valida permisos. */
+@Service
+@RequiredArgsConstructor
+public class WaAdminService {
+
+    private final JdbcTemplate jdbc;
+    private final WaAccessGuard guard;
+    private final WaSettingsService settings;
+    private final WaStore store;
+    private final WaDispatchService dispatch;
+    private final WaChatbotService chatbot;
+    private final WhatsAppCloudClient client;
+    private final PlatformTransactionManager transactionManager;
+
+    // ------------------------------------------------------------------ configuración
+
+    public Map<String, Object> getSettings() throws BusinessException {
+        guard.assertCanEdit();
+        Map<String, Object> out = settings.forDisplay();
+        out.put("webhookPath", "/api/public/whatsapp/webhook");
+        return out;
+    }
+
+    public Map<String, Object> updateSettings(Map<String, String> values) throws BusinessException {
+        guard.assertCanEdit();
+        settings.update(values, guard.currentUserId());
+        return getSettings();
+    }
+
+    public Map<String, Object> clearSecret(String key) throws BusinessException {
+        guard.assertCanEdit();
+        settings.clearSecret(key, guard.currentUserId());
+        return getSettings();
+    }
+
+    /** Resumen para el tablero del módulo. */
+    public Map<String, Object> overview() throws BusinessException {
+        guard.assertCanView();
+        Map<String, Object> out = new LinkedHashMap<>();
+        boolean ready = settings.tablesReady();
+        out.put("tablesReady", ready);
+        out.put("sendMode", settings.sendMode());
+        out.put("aiEnabled", settings.getBool(WaSettingsService.AI_ENABLED));
+        out.put("aiProvider", settings.get(WaSettingsService.AI_PROVIDER));
+        out.put("aiModel", settings.get(WaSettingsService.AI_MODEL));
+        out.put("metaConfigured", !settings.get(WaSettingsService.ACCESS_TOKEN).isBlank());
+        out.put("kioskNumber", settings.get(WaSettingsService.KIOSK_DISPLAY_PHONE));
+        out.put("onlineNumber", settings.get(WaSettingsService.ONLINE_DISPLAY_PHONE));
+        if (!ready) {
+            return out;
+        }
+        Timestamp since = Timestamp.valueOf(LocalDate.now().minusDays(30).atStartOfDay());
+        out.put("byPurposeStatus", jdbc.queryForList("SELECT purpose, status, COUNT(*) AS n FROM wa_message "
+                + "WHERE created_at >= ? GROUP BY purpose, status ORDER BY purpose, status", since));
+        out.put("contacts", jdbc.queryForMap("SELECT COUNT(*) AS total, "
+                + "COUNT(*) FILTER (WHERE opt_in AND opt_out_at IS NULL) AS opt_in, "
+                + "COUNT(*) FILTER (WHERE tags LIKE '%,KIOSCO,%') AS kiosco, "
+                + "COUNT(*) FILTER (WHERE tags LIKE '%,VENTA_LINEA,%') AS venta_linea, "
+                + "COUNT(*) FILTER (WHERE tags LIKE '%,REQUIERE_ASESOR,%') AS requiere_asesor FROM wa_contact"));
+        out.put("warranties", jdbc.queryForMap("SELECT COUNT(*) FILTER (WHERE status = 'ACTIVA' AND ends_on >= CURRENT_DATE) AS activas, "
+                + "COUNT(*) FILTER (WHERE status = 'PENDIENTE_FACTURA') AS pendientes FROM wa_warranty"));
+        out.put("queued", jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE status = 'EN_COLA'", Integer.class));
+        // Tarjetas del resumen: lo que salió en 30 días, quién contestó la oferta, conversaciones vivas y fallidos de la semana.
+        out.put("invoicesSent", jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE purpose = 'FACTURA' "
+                + "AND status IN ('ENVIADO', 'ENTREGADO', 'LEIDO') AND created_at >= ?", Integer.class, since));
+        out.put("crossSellSent", jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE purpose = 'REMARKETING' "
+                + "AND status IN ('ENVIADO', 'ENTREGADO', 'LEIDO') AND created_at >= ?", Integer.class, since));
+        out.put("crossSellReplied", jdbc.queryForObject("SELECT COUNT(DISTINCT m.contact_id) FROM wa_message m "
+                + "WHERE m.purpose = 'REMARKETING' AND m.status IN ('ENVIADO', 'ENTREGADO', 'LEIDO') AND m.created_at >= ? "
+                + "AND EXISTS (SELECT 1 FROM wa_message i WHERE i.contact_id = m.contact_id AND i.direction = 'IN' "
+                + "AND i.created_at > COALESCE(m.sent_at, m.created_at))", Integer.class, since));
+        out.put("openConversations", jdbc.queryForObject("SELECT COUNT(*) FROM wa_contact "
+                + "WHERE last_inbound_at >= ?", Integer.class, Timestamp.valueOf(LocalDateTime.now().minusHours(24))));
+        out.put("failedWeek", jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE status = 'FALLIDO' AND created_at >= ?",
+                Integer.class, Timestamp.valueOf(LocalDate.now().minusDays(7).atStartOfDay())));
+        return out;
+    }
+
+    // ------------------------------------------------------------------ bitácora y cola
+
+    public List<Map<String, Object>> messages(String purpose, String status, String channel, String phone, Integer days)
+            throws BusinessException {
+        guard.assertCanView();
+        StringBuilder sql = new StringBuilder("SELECT m.id, m.contact_id, m.phone, m.direction, m.channel, m.purpose, "
+                + "m.msg_type, m.template_name, m.body, m.status, m.error, m.source_type, m.source_id, m.campaign_id, "
+                + "m.scheduled_at, m.sent_at, m.created_at, c.name AS contact_name FROM wa_message m "
+                + "LEFT JOIN wa_contact c ON c.id = m.contact_id WHERE m.created_at >= ?");
+        List<Object> args = new ArrayList<>();
+        args.add(Timestamp.valueOf(LocalDate.now().minusDays(days == null || days <= 0 ? 30 : days).atStartOfDay()));
+        if (notBlank(purpose)) {
+            sql.append(" AND m.purpose = ?");
+            args.add(purpose);
+        }
+        if (notBlank(status)) {
+            sql.append(" AND m.status = ?");
+            args.add(status);
+        }
+        if (notBlank(channel)) {
+            sql.append(" AND m.channel = ?");
+            args.add(channel);
+        }
+        if (notBlank(phone)) {
+            sql.append(" AND m.phone LIKE ?");
+            args.add("%" + phone.replaceAll("\\D", "") + "%");
+        }
+        sql.append(" ORDER BY COALESCE(m.sent_at, m.scheduled_at, m.created_at) DESC, m.id DESC LIMIT 500");
+        return jdbc.queryForList(sql.toString(), args.toArray());
+    }
+
+    public void retryMessage(long id) throws BusinessException {
+        guard.assertCanEdit();
+        store.requeue(id);
+    }
+
+    public void cancelMessage(long id) throws BusinessException {
+        guard.assertCanEdit();
+        store.cancel(id);
+    }
+
+    /**
+     * «Enviar ahora»: un mensaje programado sale en este momento sin esperar su fecha (demostraciones y casos puntuales).
+     * Respeta el modo de envío, los números de prueba y el permiso del cliente igual que la cola normal.
+     */
+    public Map<String, Object> sendMessageNow(long id) throws BusinessException {
+        guard.assertCanEdit();
+        if ("OFF".equals(settings.sendMode())) {
+            throw new BusinessException("El envío está apagado (modo OFF). Cámbielo a TEST o LIVE en Configuración.");
+        }
+        if (!store.bringForward(id)) {
+            throw new BusinessException("Ese mensaje ya no está en cola.");
+        }
+        new TransactionTemplate(transactionManager).execute(s -> dispatch.dispatchBatch());
+        Map<String, Object> row = jdbc.queryForMap("SELECT status, error FROM wa_message WHERE id = ?", id);
+        Map<String, Object> result = new java.util.HashMap<>();
+        result.put("status", row.get("status"));
+        result.put("error", row.get("error"));
+        return result;
+    }
+
+    public Map<String, Object> processQueueNow() throws BusinessException {
+        guard.assertCanEdit();
+        if ("OFF".equals(settings.sendMode())) {
+            throw new BusinessException("El envío está apagado (modo OFF). Cámbielo a TEST o LIVE en Configuración.");
+        }
+        Integer taken = new TransactionTemplate(transactionManager).execute(s -> dispatch.dispatchBatch());
+        return Map.of("processed", taken == null ? 0 : taken);
+    }
+
+    /** Envío de prueba para validar la conexión con Meta. Solo a números de prueba salvo en LIVE. */
+    public Map<String, Object> testSend(Map<String, Object> body) throws BusinessException {
+        guard.assertCanEdit();
+        String phone = WaPhone.normalize(str(body.get("phone")));
+        if (phone == null) {
+            throw new BusinessException("Teléfono inválido.");
+        }
+        if (!"LIVE".equals(settings.sendMode()) && !dispatch.testPhones().contains(phone)) {
+            throw new BusinessException("Agregue el número a «Números de prueba» antes de enviarle.");
+        }
+        String channel = str(body.get("channel")) == null ? WaStore.CH_KIOSCO : str(body.get("channel"));
+        String template = str(body.get("templateName"));
+        WhatsAppCloudClient.SendResult r;
+        List<String> params = new ArrayList<>();
+        if (body.get("params") instanceof List<?> l) {
+            for (Object o : l) {
+                params.add(o == null ? "" : o.toString());
+            }
+        }
+        if (template != null) {
+            r = client.sendTemplate(dispatch.phoneNumberIdFor(channel), phone, template,
+                    str(body.get("templateLang")) == null ? "es" : str(body.get("templateLang")), params);
+        } else {
+            r = client.sendText(dispatch.phoneNumberIdFor(channel), phone,
+                    str(body.get("text")) == null ? "Prueba de conexión desde el sistema Fossiles." : str(body.get("text")));
+        }
+        long contactId = store.upsertContact(phone, null, List.of(), null, null);
+        store.insertSentText(contactId, phone, channel, WaStore.P_MANUAL,
+                template != null ? "[Plantilla " + template + "] " + String.join(" | ", params) : str(body.get("text")),
+                r.messageId(), r.error(), guard.currentUserId());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", r.ok());
+        out.put("messageId", r.messageId());
+        out.put("error", r.error());
+        return out;
+    }
+
+    // ------------------------------------------------------------------ conversaciones
+
+    public List<Map<String, Object>> conversations(String search, String tag, Boolean needsAdvisor) throws BusinessException {
+        guard.assertCanView();
+        StringBuilder sql = new StringBuilder("SELECT c.id, c.phone, c.name, c.tags, c.opt_in, c.bot_paused, c.bot_paused_until, c.last_channel, "
+                + "c.platform, c.customer_phone, "
+                + "c.last_inbound_at, lm.body AS last_body, lm.direction AS last_direction, lm.created_at AS last_at "
+                + "FROM wa_contact c JOIN LATERAL (SELECT body, direction, created_at FROM wa_message m "
+                + "WHERE m.contact_id = c.id AND m.status NOT IN ('CANCELADO') ORDER BY m.created_at DESC, m.id DESC LIMIT 1) lm ON TRUE "
+                + "WHERE EXISTS (SELECT 1 FROM wa_message i WHERE i.contact_id = c.id AND i.direction = 'IN')");
+        List<Object> args = new ArrayList<>();
+        appendContactFilters(sql, args, search, tag);
+        if (Boolean.TRUE.equals(needsAdvisor)) {
+            sql.append(" AND c.tags LIKE '%,REQUIERE_ASESOR,%'");
+        }
+        sql.append(" ORDER BY lm.created_at DESC LIMIT 300");
+        return jdbc.queryForList(sql.toString(), args.toArray());
+    }
+
+    /**
+     * Cola liviana para el aviso con sonido: quién espera asesor y cuándo escribió por última vez.
+     * La consulta cada pocos segundos el navegador de quien tiene activado el aviso en Marketing > WhatsApp.
+     */
+    public Map<String, Object> advisorQueue() throws BusinessException {
+        guard.assertCanView();
+        List<Map<String, Object>> items = jdbc.queryForList("SELECT c.id AS contact_id, c.name, c.phone, c.last_inbound_at, "
+                + "(SELECT m.body FROM wa_message m WHERE m.contact_id = c.id AND m.direction = 'IN' "
+                + "ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_text "
+                + "FROM wa_contact c WHERE c.tags LIKE '%,REQUIERE_ASESOR,%' "
+                + "ORDER BY c.last_inbound_at DESC NULLS LAST LIMIT 20");
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM wa_contact WHERE tags LIKE '%,REQUIERE_ASESOR,%'", Integer.class);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("count", count == null ? 0 : count);
+        out.put("items", items);
+        return out;
+    }
+
+    public Map<String, Object> thread(long contactId) throws BusinessException {
+        guard.assertCanView();
+        Map<String, Object> contact = store.contact(contactId);
+        if (contact == null) {
+            throw new BusinessException("Contacto no encontrado.");
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("contact", contact);
+        out.put("messages", jdbc.queryForList("SELECT id, direction, channel, purpose, msg_type, template_name, template_params, body, status, "
+                + "error, bot_state, scheduled_at, sent_at, created_at FROM wa_message WHERE contact_id = ? "
+                + "ORDER BY COALESCE(sent_at, created_at), id LIMIT 500", contactId));
+        out.put("warranties", jdbc.queryForList("SELECT * FROM wa_warranty WHERE contact_id = ? ORDER BY id DESC", contactId));
+        boolean social = WaSocialClient.isSocial(String.valueOf(contact.get("phone")));
+        // Messenger / Instagram: sus compras salen por el celular que dio en el chat (si lo dio).
+        Object purchasePhone = social ? contact.get("customer_phone") : contact.get("phone");
+        out.put("purchases", purchasePhone == null ? List.of() : kioskPurchases(String.valueOf(purchasePhone)));
+        Object last = contact.get("last_inbound_at");
+        out.put("windowOpen", last instanceof Timestamp t && t.toLocalDateTime().isAfter(LocalDateTime.now().minusHours(24)));
+        // Fuera de las 24 h una persona todavía puede contestar en Messenger / Instagram (etiqueta HUMAN_AGENT, 7 días).
+        out.put("humanWindowOpen", social && last instanceof Timestamp t2 && t2.toLocalDateTime().isAfter(LocalDateTime.now().minusDays(7)));
+        out.put("platform", social ? WaSocialClient.platformOf(String.valueOf(contact.get("phone"))) : "WHATSAPP");
+        // En modo TEST/OFF ni el bot ni el asesor pueden escribirle a este número: la pantalla lo avisa.
+        out.put("sendBlocked", dispatch.blockReason(String.valueOf(contact.get("phone"))));
+        out.put("botPausedNow", WaStore.botPaused(contact));
+        out.put("aiCost", aiCostOf(contactId));
+        return out;
+    }
+
+    /** Lo que ha costado la IA en esta conversación (tokens y US$ estimados); null si aún no hay tabla wa_ai_usage. */
+    private Map<String, Object> aiCostOf(long contactId) {
+        try {
+            return jdbc.queryForMap("SELECT COUNT(*) FILTER (WHERE purpose = 'BOT') AS replies, "
+                    + "COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens, "
+                    + "SUM(cost_usd) AS cost_usd FROM wa_ai_usage WHERE contact_id = ? AND purpose IN ('BOT', 'CORRECCION')",
+                    contactId);
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    /** Últimas compras en kiosco con ese celular (se compara por los últimos 8 dígitos), para el panel del contacto. */
+    private List<Map<String, Object>> kioskPurchases(String phone) {
+        String digits = phone == null ? "" : phone.replaceAll("\\D", "");
+        if (digits.length() < 8) {
+            return List.of();
+        }
+        String last8 = digits.substring(digits.length() - 8);
+        return jdbc.queryForList("SELECT s.id AS sale_id, s.sale_date, i.product_name, i.color_name "
+                + "FROM kiosk_sale s JOIN kiosk_sale_item i ON i.kiosk_sale_id = s.id "
+                + "WHERE s.phone IS NOT NULL AND REGEXP_REPLACE(s.phone, '\\D', '', 'g') LIKE ? "
+                + "AND COALESCE(s.status, '') <> 'VOID' ORDER BY s.sale_date DESC, s.id DESC LIMIT 8", "%" + last8);
+    }
+
+    /** Respuesta manual de un asesor (texto libre: solo dentro de las 24 h de la ventana de Meta). */
+    public Map<String, Object> reply(long contactId, String text) throws BusinessException {
+        guard.assertCanView();
+        if (text == null || text.isBlank()) {
+            throw new BusinessException("Escriba el mensaje.");
+        }
+        Map<String, Object> contact = store.contact(contactId);
+        if (contact == null) {
+            throw new BusinessException("Contacto no encontrado.");
+        }
+        Object last = contact.get("last_inbound_at");
+        String phone = (String) contact.get("phone");
+        boolean social = WaSocialClient.isSocial(phone);
+        // WhatsApp: 24 h. Messenger / Instagram: una persona puede contestar hasta 7 días (etiqueta HUMAN_AGENT).
+        LocalDateTime limit = social ? LocalDateTime.now().minusDays(7) : LocalDateTime.now().minusHours(24);
+        if (!(last instanceof Timestamp t) || t.toLocalDateTime().isBefore(limit)) {
+            throw new BusinessException(social
+                    ? "Pasaron más de 7 días desde el último mensaje del cliente: Meta ya no deja escribirle por esta red."
+                    : "Pasaron más de 24 h desde el último mensaje del cliente: Meta solo permite escribirle con una plantilla.");
+        }
+        String channel = contact.get("last_channel") == null ? WaStore.CH_VENTA_LINEA : contact.get("last_channel").toString();
+        String blocked = dispatch.blockReason(phone);
+        if (blocked != null) {
+            throw new BusinessException(blocked + ".");
+        }
+        WhatsAppCloudClient.SendResult r = client.sendText(dispatch.phoneNumberIdFor(channel), phone, text.trim());
+        store.insertSentText(contactId, phone, channel, WaStore.P_MANUAL, text.trim(), r.messageId(), r.error(), guard.currentUserId());
+        if (!r.ok()) {
+            throw new BusinessException(r.error());
+        }
+        // La asesora tomó el chat: el bot no le contesta encima durante ADVISOR_PAUSE_MINUTES.
+        int minutes = settings.getInt(WaSettingsService.ADVISOR_PAUSE_MINUTES, 120);
+        if (minutes > 0) {
+            store.pauseBotUntil(contactId, LocalDateTime.now().plusMinutes(minutes));
+        }
+        return thread(contactId);
+    }
+
+    /** Pausar / reanudar el bot para un cliente. Reanudar quita REQUIERE_ASESOR. */
+    public Map<String, Object> setBotPaused(long contactId, boolean paused) throws BusinessException {
+        guard.assertCanView();
+        store.setBotPaused(contactId, paused);
+        if (!paused) {
+            store.removeTag(contactId, "REQUIERE_ASESOR");
+        }
+        return thread(contactId);
+    }
+
+    // ------------------------------------------------------------------ contactos
+
+    public List<Map<String, Object>> contacts(String search, String tag, Boolean optInOnly) throws BusinessException {
+        guard.assertCanView();
+        StringBuilder sql = new StringBuilder("SELECT c.*, (SELECT COUNT(*) FROM wa_message m WHERE m.contact_id = c.id) AS messages "
+                + "FROM wa_contact c WHERE 1=1");
+        List<Object> args = new ArrayList<>();
+        appendContactFilters(sql, args, search, tag);
+        if (Boolean.TRUE.equals(optInOnly)) {
+            sql.append(" AND c.opt_in AND c.opt_out_at IS NULL");
+        }
+        sql.append(" ORDER BY c.updated_at DESC LIMIT 1000");
+        return jdbc.queryForList(sql.toString(), args.toArray());
+    }
+
+    public List<Map<String, Object>> tags() throws BusinessException {
+        guard.assertCanView();
+        return jdbc.queryForList("SELECT tag, COUNT(*) AS n FROM (SELECT UNNEST(STRING_TO_ARRAY(TRIM(BOTH ',' FROM tags), ',')) AS tag "
+                + "FROM wa_contact) t WHERE tag <> '' GROUP BY tag ORDER BY n DESC, tag");
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> updateContact(long contactId, Map<String, Object> body) throws BusinessException {
+        guard.assertCanEdit();
+        if (store.contact(contactId) == null) {
+            throw new BusinessException("Contacto no encontrado.");
+        }
+        if (body.containsKey("name")) {
+            jdbc.update("UPDATE wa_contact SET name = ?, updated_at = ? WHERE id = ?", str(body.get("name")),
+                    Timestamp.valueOf(LocalDateTime.now()), contactId);
+        }
+        if (body.containsKey("tags")) {
+            store.setTags(contactId, WaCampaignService.splitTags(str(body.get("tags"))));
+        }
+        if (body.get("optIn") instanceof Boolean optIn) {
+            if (optIn) {
+                jdbc.update("UPDATE wa_contact SET opt_in = TRUE, opt_in_at = COALESCE(opt_in_at, ?), "
+                                + "opt_in_source = COALESCE(opt_in_source, 'Marcado manual'), opt_out_at = NULL WHERE id = ?",
+                        Timestamp.valueOf(LocalDateTime.now()), contactId);
+            } else {
+                store.optOut(contactId);
+            }
+        }
+        return store.contact(contactId);
+    }
+
+    /**
+     * Trae a wa_contact los teléfonos de ventas de kioscos y ventas en línea con sus etiquetas (KIOSCO, KIOSCO_X,
+     * VENTA_LINEA, RED_WHATSAPP...). No da permiso de promociones salvo que se pida para clientes que escribieron por
+     * WhatsApp a venta en línea.
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> importContacts(Integer months, boolean optInOnlineWhatsapp) throws BusinessException {
+        guard.assertCanEdit();
+        LocalDate since = LocalDate.now().minusMonths(months == null || months <= 0 ? 12 : months);
+        int kiosk = 0;
+        int online = 0;
+        for (Map<String, Object> r : jdbc.queryForList("SELECT s.phone, s.customer_name, l.code FROM kiosk_sale s "
+                + "LEFT JOIN locations l ON l.id = s.kiosk_location_id WHERE s.phone IS NOT NULL AND s.phone <> '' "
+                + "AND s.sale_date >= ? AND COALESCE(s.test_sale, FALSE) = FALSE ORDER BY s.sale_date", since)) {
+            String phone = WaPhone.normalize((String) r.get("phone"));
+            if (phone == null) {
+                continue;
+            }
+            List<String> tags = new ArrayList<>(List.of(WaStore.CH_KIOSCO));
+            if (r.get("code") != null) {
+                tags.add("KIOSCO_" + r.get("code"));
+            }
+            store.upsertContact(phone, WaKioskRemarketingService.cleanName(null, (String) r.get("customer_name")), tags, null, null);
+            kiosk++;
+        }
+        for (Map<String, Object> r : jdbc.queryForList("SELECT phone, customer_name, social_network FROM online_sale "
+                + "WHERE phone IS NOT NULL AND phone <> '' AND sale_date >= ? ORDER BY sale_date", since)) {
+            String phone = WaPhone.normalize((String) r.get("phone"));
+            if (phone == null) {
+                continue;
+            }
+            String network = r.get("social_network") == null ? "" : r.get("social_network").toString().toUpperCase();
+            List<String> tags = new ArrayList<>(List.of(WaStore.CH_VENTA_LINEA));
+            if (!network.isBlank()) {
+                tags.add("RED_" + network);
+            }
+            boolean optIn = optInOnlineWhatsapp && network.startsWith("WHATSAPP");
+            store.upsertContact(phone, WaKioskRemarketingService.cleanName(null, (String) r.get("customer_name")), tags,
+                    optIn ? Boolean.TRUE : null, optIn ? "Importado: escribió por WhatsApp a venta en línea" : null);
+            online++;
+        }
+        return Map.of("kioskRows", kiosk, "onlineRows", online);
+    }
+
+    // ------------------------------------------------------------------ reglas de venta cruzada y garantías
+
+    public List<Map<String, Object>> rules() throws BusinessException {
+        guard.assertCanView();
+        return jdbc.queryForList("SELECT r.*, sp.name AS source_product_name, sc.name AS source_category_name, "
+                + "tp.name AS target_product_name, tp.code AS target_product_code, tp.sale_price AS target_price "
+                + "FROM wa_cross_sell_rule r LEFT JOIN product sp ON sp.id = r.source_product_id "
+                + "LEFT JOIN product_category sc ON sc.id = r.source_category_id "
+                + "LEFT JOIN product tp ON tp.id = r.target_product_id ORDER BY r.priority, r.id");
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public List<Map<String, Object>> saveRule(Long id, Map<String, Object> body) throws BusinessException {
+        guard.assertCanEdit();
+        Long target = asLong(body.get("targetProductId"));
+        if (target == null) {
+            throw new BusinessException("Elija el producto a ofrecer.");
+        }
+        Long srcProduct = asLong(body.get("sourceProductId"));
+        Long srcCategory = srcProduct != null ? null : asLong(body.get("sourceCategoryId"));
+        Integer delay = body.get("delayDays") == null || str(body.get("delayDays")) == null ? null
+                : Integer.valueOf(str(body.get("delayDays")));
+        Integer priority = body.get("priority") == null || str(body.get("priority")) == null ? 100
+                : Integer.valueOf(str(body.get("priority")));
+        boolean active = !(body.get("active") instanceof Boolean b) || b;
+        String name = str(body.get("name"));
+        String offer = str(body.get("offerText"));
+        String template = str(body.get("templateName"));
+        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
+        if (id == null) {
+            jdbc.update("INSERT INTO wa_cross_sell_rule (name, source_category_id, source_product_id, target_product_id, "
+                            + "delay_days, offer_text, template_name, active, priority, created_at, updated_at) "
+                            + "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    name, srcCategory, srcProduct, target, delay, offer, template, active, priority, now, now);
+        } else {
+            jdbc.update("UPDATE wa_cross_sell_rule SET name = ?, source_category_id = ?, source_product_id = ?, "
+                            + "target_product_id = ?, delay_days = ?, offer_text = ?, template_name = ?, active = ?, priority = ?, "
+                            + "updated_at = ? WHERE id = ?",
+                    name, srcCategory, srcProduct, target, delay, offer, template, active, priority, now, id);
+        }
+        return rules();
+    }
+
+    public List<Map<String, Object>> deleteRule(long id) throws BusinessException {
+        guard.assertCanEdit();
+        jdbc.update("DELETE FROM wa_cross_sell_rule WHERE id = ?", id);
+        return rules();
+    }
+
+    public List<Map<String, Object>> warranties(String search) throws BusinessException {
+        guard.assertCanView();
+        StringBuilder sql = new StringBuilder("SELECT w.*, l.name AS kiosk_name, (SELECT COUNT(*) FROM wa_code_redemption r "
+                + "WHERE r.warranty_id = w.id AND r.reverted_at IS NULL) AS code_uses FROM wa_warranty w "
+                + "LEFT JOIN kiosk_sale s ON s.id = w.kiosk_sale_id LEFT JOIN locations l ON l.id = s.kiosk_location_id WHERE 1=1");
+        List<Object> args = new ArrayList<>();
+        if (notBlank(search)) {
+            sql.append(" AND (w.phone LIKE ? OR UPPER(COALESCE(w.customer_name,'')) LIKE ? OR w.sale_number LIKE ? "
+                    + "OR COALESCE(w.invoice_label,'') LIKE ? OR REPLACE(UPPER(COALESCE(w.code,'')), '-', '') LIKE ?)");
+            String s = "%" + search.trim().toUpperCase() + "%";
+            String digits = search.replaceAll("\\D", "");
+            args.add(digits.length() >= 3 ? "%" + digits + "%" : "-");
+            args.add(s);
+            args.add(s);
+            args.add(s);
+            args.add("%" + search.toUpperCase().replaceAll("[^A-Z0-9]", "") + "%");
+        }
+        sql.append(" ORDER BY w.id DESC LIMIT 500");
+        return jdbc.queryForList(sql.toString(), args.toArray());
+    }
+
+    /** Búsquedas para armar reglas (productos y categorías). */
+    public List<Map<String, Object>> lookupProducts(String q) throws BusinessException {
+        guard.assertCanView();
+        String s = "%" + (q == null ? "" : q.trim().toUpperCase()) + "%";
+        return jdbc.queryForList("SELECT p.id, p.code, p.name, p.sale_price, p.category_id FROM product p "
+                + "WHERE (UPPER(p.name) LIKE ? OR UPPER(p.code) LIKE ?) AND COALESCE(p.sale_price,0) > 0 "
+                + "ORDER BY p.name LIMIT 30", s, s);
+    }
+
+    public List<Map<String, Object>> lookupCategories() throws BusinessException {
+        guard.assertCanView();
+        return jdbc.queryForList("SELECT id, code, name FROM product_category ORDER BY name");
+    }
+
+    public Map<String, Object> testBot(Map<String, Object> body) throws BusinessException {
+        guard.assertCanEdit();
+        List<Map<String, String>> conversation = new ArrayList<>();
+        if (body.get("conversation") instanceof List<?> l) {
+            for (Object o : l) {
+                if (o instanceof Map<?, ?> m) {
+                    conversation.add(Map.of("role", String.valueOf(m.get("role")), "content", String.valueOf(m.get("content"))));
+                }
+            }
+        }
+        return chatbot.test(conversation, str(body.get("phone")));
+    }
+
+    // ------------------------------------------------------------------ utilidades
+
+    private static void appendContactFilters(StringBuilder sql, List<Object> args, String search, String tag) {
+        if (notBlank(search)) {
+            String digits = search.replaceAll("\\D", "");
+            if (digits.length() >= 3) {
+                sql.append(" AND (c.phone LIKE ? OR UPPER(COALESCE(c.name, '')) LIKE ?)");
+                args.add("%" + digits + "%");
+            } else {
+                sql.append(" AND UPPER(COALESCE(c.name, '')) LIKE ?");
+            }
+            args.add("%" + search.trim().toUpperCase() + "%");
+        }
+        if (notBlank(tag)) {
+            sql.append(" AND c.tags LIKE ?");
+            args.add("%," + WaStore.normalizeTag(tag) + ",%");
+        }
+    }
+
+    private static boolean notBlank(String v) {
+        return v != null && !v.isBlank();
+    }
+
+    private static String str(Object v) {
+        if (v == null) {
+            return null;
+        }
+        String s = v.toString().trim();
+        return s.isEmpty() ? null : s;
+    }
+
+    private static Long asLong(Object v) {
+        if (v instanceof Number n) {
+            return n.longValue();
+        }
+        String s = str(v);
+        return s == null ? null : Long.valueOf(s);
+    }
+}
