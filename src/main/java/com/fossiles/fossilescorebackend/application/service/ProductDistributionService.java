@@ -1006,6 +1006,20 @@ public class ProductDistributionService {
             throws ResourceNotFoundException, BusinessException {
         ProductShipmentEntity shipment = shipmentRepository.findById(shipmentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Shipment", shipmentId));
+        if (!shipmentDispatchesFromPtWarehouses(shipment)) {
+            // Envío que no sale de Devoluciones/Bodega PT (reserva de Luis Felipe, documento OPI): no hay
+            // faltante que preguntar al despachar.
+            return ShipmentDispatchStockCheckResponse.builder()
+                    .shipmentId(shipment.getId())
+                    .shipmentNumber(shipment.getShipmentNumber())
+                    .directKioskShipment(false)
+                    .distributionShipment(false)
+                    .fallbackAvailable(false)
+                    .hasShortage(false)
+                    .canSendWithFallback(false)
+                    .lines(new ArrayList<>())
+                    .build();
+        }
         DispatchPlan plan = resolveDispatchPlan(shipment);
         LocationEntity returnsLoc = productInventoryService
                 .getDispatchSourceWarehouses(ProductInventoryService.DispatchSource.RETURNS_ONLY).get(0);
