@@ -1,7 +1,7 @@
 -- =====================================================================================================
 -- WhatsApp y chatbot: verificación después de correr 01 (solo lectura, no cambia nada).
 -- Resultado esperado:
---   tablas_wa = 12, pausa_asesora = 1, indice_unico = 1, codigo_cliente = 1, reglas_bot >= 8, redes_sociales = 1, permisos = 2, roles_admin_con_permisos >= 1, modo_envio = OFF (o el que ya se haya puesto).
+--   tablas_wa = 12, pausa_asesora = 1, bloqueo = 1, indice_unico = 1, codigo_cliente = 1, reglas_bot >= 8, redes_sociales = 1, permisos = 2, roles_admin_con_permisos >= 1, modo_envio = OFF (o el que ya se haya puesto).
 -- =====================================================================================================
 
 SELECT
@@ -13,6 +13,8 @@ SELECT
                            'wa_code_redemption', 'wa_bot_rule')) AS tablas_wa,
     (SELECT count(*) FROM information_schema.columns
       WHERE table_schema = current_schema() AND table_name = 'wa_contact' AND column_name = 'bot_paused_until') AS pausa_asesora,
+    (SELECT count(*) FROM information_schema.columns
+      WHERE table_schema = current_schema() AND table_name = 'wa_contact' AND column_name = 'blocked_at') AS bloqueo,
     (SELECT count(*) FROM pg_indexes WHERE indexname = 'uq_wa_message_inbound_meta')    AS indice_unico,
     (SELECT count(*) FROM information_schema.columns
       WHERE table_schema = current_schema() AND table_name = 'wa_warranty' AND column_name = 'code') AS codigo_cliente,

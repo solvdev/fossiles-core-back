@@ -116,6 +116,29 @@ public class WaStore {
                 + "WHERE contact_id = ? AND status = 'EN_COLA' AND purpose IN (?, ?)", contactId, P_CROSS_SELL, P_CAMPAIGN);
     }
 
+    /**
+     * Bloquea (o desbloquea) un contacto en el sistema. Bloqueado: el bot no le contesta, no le sale nada de la cola ni
+     * de campañas y deja de esperar asesora.
+     */
+    public void setBlocked(long contactId, boolean blocked) {
+        if (!blocked) {
+            jdbc.update("UPDATE wa_contact SET blocked_at = NULL, updated_at = ? WHERE id = ?", now(), contactId);
+            return;
+        }
+        jdbc.update("UPDATE wa_contact SET blocked_at = ?, updated_at = ? WHERE id = ?", now(), now(), contactId);
+        jdbc.update("UPDATE wa_message SET status = 'CANCELADO', error = 'Contacto bloqueado' "
+                + "WHERE contact_id = ? AND status = 'EN_COLA'", contactId);
+        jdbc.update("UPDATE wa_message SET bot_state = 'OMITIDO' WHERE contact_id = ? AND direction = 'IN' "
+                + "AND bot_state IN ('PENDIENTE', 'PROCESANDO')", contactId);
+        removeTag(contactId, "REQUIERE_ASESOR");
+    }
+
+    public boolean isBlocked(String phone) {
+        Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM wa_contact WHERE phone = ? AND blocked_at IS NOT NULL",
+                Integer.class, phone);
+        return n != null && n > 0;
+    }
+
     /** Pausa indefinida (o la quita). Reanudar también borra la pausa con hora que dejó una asesora. */
     public void setBotPaused(long contactId, boolean paused) {
         if (paused) {

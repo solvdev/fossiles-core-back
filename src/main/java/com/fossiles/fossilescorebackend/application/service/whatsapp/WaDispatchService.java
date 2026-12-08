@@ -78,6 +78,10 @@ public class WaDispatchService {
             long id = ((Number) msg.get("id")).longValue();
             String phone = (String) msg.get("phone");
             String purpose = (String) msg.get("purpose");
+            if (store.isBlocked(phone)) {
+                store.markSkipped(id, "Contacto bloqueado");
+                continue;
+            }
             if ("TEST".equals(mode) && !testPhones.contains(phone)) {
                 store.markSkipped(id, "Modo prueba: " + WaPhone.pretty(phone) + " no está en los números de prueba");
                 continue;
@@ -151,6 +155,9 @@ public class WaDispatchService {
 
     /** ¿Puede salir un mensaje a este número con el modo actual? (para respuestas del bot y del asesor). */
     public String blockReason(String phone) {
+        if (store.isBlocked(phone)) {
+            return "Contacto bloqueado";
+        }
         String mode = settings.sendMode();
         if ("OFF".equals(mode)) {
             return "Envío apagado (modo OFF)";

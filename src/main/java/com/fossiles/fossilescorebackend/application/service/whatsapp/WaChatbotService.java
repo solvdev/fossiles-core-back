@@ -122,6 +122,11 @@ public class WaChatbotService {
     /** Lo común a WhatsApp, Messenger e Instagram después de guardar el contacto: baja, pausa y si el bot contesta. */
     private void afterInbound(long contactId, String phone, String channel, String text, String metaId, boolean botHere) {
         String upper = text == null ? "" : text.trim().toUpperCase(Locale.ROOT);
+        if (store.isBlocked(phone)) {
+            // Bloqueado en el sistema (Meta puede seguir entregando si no aceptó el bloqueo): se guarda y nada más.
+            store.insertInbound(contactId, phone, channel, text, metaId, "OMITIDO");
+            return;
+        }
         if (OPT_OUT_WORDS.contains(upper)) {
             if (store.insertInbound(contactId, phone, channel, text, metaId, "OMITIDO") == 0) {
                 return; // el mismo mensaje entró dos veces a la vez: el otro ya lo atendió

@@ -207,7 +207,7 @@ public class WaAdminService {
     public List<Map<String, Object>> conversations(String search, String tag, Boolean needsAdvisor) throws BusinessException {
         guard.assertCanView();
         StringBuilder sql = new StringBuilder("SELECT c.id, c.phone, c.name, c.tags, c.opt_in, c.bot_paused, c.bot_paused_until, c.last_channel, "
-                + "c.platform, c.customer_phone, "
+                + "c.platform, c.customer_phone, c.blocked_at, "
                 + "c.last_inbound_at, lm.body AS last_body, lm.direction AS last_direction, lm.created_at AS last_at "
                 + "FROM wa_contact c JOIN LATERAL (SELECT body, direction, created_at FROM wa_message m "
                 + "WHERE m.contact_id = c.id AND m.status NOT IN ('CANCELADO') ORDER BY m.created_at DESC, m.id DESC LIMIT 1) lm ON TRUE "
@@ -230,9 +230,10 @@ public class WaAdminService {
         List<Map<String, Object>> items = jdbc.queryForList("SELECT c.id AS contact_id, c.name, c.phone, c.last_inbound_at, "
                 + "(SELECT m.body FROM wa_message m WHERE m.contact_id = c.id AND m.direction = 'IN' "
                 + "ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_text "
-                + "FROM wa_contact c WHERE c.tags LIKE '%,REQUIERE_ASESOR,%' "
+                + "FROM wa_contact c WHERE c.tags LIKE '%,REQUIERE_ASESOR,%' AND c.blocked_at IS NULL "
                 + "ORDER BY c.last_inbound_at DESC NULLS LAST LIMIT 20");
-        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM wa_contact WHERE tags LIKE '%,REQUIERE_ASESOR,%'", Integer.class);
+        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM wa_contact WHERE tags LIKE '%,REQUIERE_ASESOR,%' "
+                + "AND blocked_at IS NULL", Integer.class);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("count", count == null ? 0 : count);
         out.put("items", items);
@@ -338,6 +339,30 @@ public class WaAdminService {
             store.removeTag(contactId, "REQUIERE_ASESOR");
         }
         return thread(contactId);
+    }
+
+    /**
+     * Bloquear / desbloquear. El bloqueo del sistema siempre queda; además se pide a Meta y, si no lo acepta (p. ej.
+     * WhatsApp fuera de las 24 h), «metaError» dice por qué. En modo TEST/OFF solo se toca Meta para números de prueba,
+     * para no bloquear de verdad a un cliente desde un ambiente de pruebas.
+     */
+    public Map<String, Object> setBlocked(long contactId, boolean blocked) throws BusinessException {
+        guard.assertCanEdit();
+        Map<String, Object> contact = store.contact(contactId);
+        if (contact == null) {
+            throw new BusinessException("Contacto no encontrado.");
+        }
+        String phone = (String) contact.get("phone");
+        String channel = contact.get("last_channel") == null ? WaStore.CH_VENTA_LINEA : contact.get("last_channel").toString();
+        store.setBlocked(contactId, blocked);
+        String mode = settings.sendMode();
+        boolean useMeta = "LIVE".equals(mode) || ("TEST".equals(mode) && dispatch.testPhones().contains(phone));
+        String metaError = useMeta
+                ? client.setBlocked(dispatch.phoneNumberIdFor(channel), phone, blocked)
+                : "No se avisó a Meta: el envío está en modo " + mode + " y este no es un número de prueba.";
+        Map<String, Object> out = thread(contactId);
+        out.put("metaError", metaError);
+        return out;
     }
 
     // ------------------------------------------------------------------ contactos
