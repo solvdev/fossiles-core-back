@@ -135,6 +135,7 @@ public class ProductDistributionService {
     private final CustomerAccountService customerAccountService;
     private final ObjectMapper objectMapper;
     private final EmployeeChargeService employeeChargeService;
+    private final LfOrderShipmentEditService lfOrderShipmentEditService;
 
     // ========== DISTRIBUTION ==========
 
@@ -2000,6 +2001,25 @@ public class ProductDistributionService {
         boolean dispatchInventory = shipmentDispatchesFromPtWarehouses(shipment);
         boolean sentStatus = "SENT".equals(status);
 
+        // Envío de una OPV/OPC de Luis Felipe: sus piezas salen de la reserva y se cobran con los precios de la
+        // orden, así que solo puede llevar productos de la orden y hasta lo que la orden tiene sin enviar.
+        List<ProductShipmentDetailEntity> detailsBeforeEdit = shipmentDetailRepository.findByShipmentId(shipmentId);
+        boolean quantitiesChanged = lfOrderShipmentEditService.quantitiesChanged(detailsBeforeEdit, normalized);
+        Optional<ProductionOrderEntity> lfReserveOrder = shipment.getProductionOrderId() == null
+                ? Optional.empty()
+                : productionOrderRepository.findById(shipment.getProductionOrderId())
+                        .filter(po -> isVendorReserveShipment(shipment, Optional.of(po)));
+        if (lfReserveOrder.isPresent() && quantitiesChanged) {
+            if (sentStatus) {
+                // Al enviarlo sus piezas ya salieron de la reserva, una por una: cambiar cantidades aquí dejaría
+                // la reserva y el cargo sin cuadrar con lo que de verdad salió.
+                throw new BusinessException("El envío " + shipment.getShipmentNumber()
+                        + " ya fue enviado. Para cambiar sus productos regréselo a confirmado («Regresar»), "
+                        + "edítelo y envíelo de nuevo.");
+            }
+            lfOrderShipmentEditService.assertLinesFitOrder(lfReserveOrder.get(), detailsBeforeEdit, normalized);
+        }
+
         DispatchPlan editPlan = null;
         boolean editUsesFallback = false;
         if (sentStatus && dispatchInventory) {
@@ -2082,6 +2102,22 @@ public class ProductDistributionService {
 
         if (sentStatus && dispatchInventory) {
             redispatchShipmentProducts(shipment, editPlan, editUsesFallback);
+        }
+
+        if (quantitiesChanged && "CONFIRMED".equals(status) && shipment.getProductionOrderId() != null) {
+            // Al confirmar se ligaron piezas de bodega a este envío según sus líneas de entonces. Se vuelven a
+            // ligar con las líneas nuevas: si no, al enviar saldrían de la reserva piezas que ya no van (o
+            // faltarían las que se agregaron).
+            productionOrderWarehouseUnitService.clearUnitsShippedForProductShipment(
+                    shipment.getProductionOrderId(), shipmentId);
+            productionOrderWarehouseUnitService.markUnitsShippedForProductShipment(
+                    shipment.getProductionOrderId(), shipmentId, securityUtil.getCurrentUserId());
+            // Las líneas agregadas después de confirmar también quedan con su precio congelado.
+            freezeMissingShipmentDetailUnitPrices(shipment, shipmentDetailRepository.findByShipmentId(shipmentId));
+        }
+        if (lfReserveOrder.isPresent() && quantitiesChanged) {
+            lfOrderShipmentEditService.syncReleaseLines(
+                    shipment.getPartialReleaseId(), shipment.getProductionOrderId(), normalized);
         }
 
         shipment.setUpdatedBy(securityUtil.getCurrentUserId());
