@@ -646,14 +646,16 @@ public class CustomerAccountService {
     }
 
     /**
-     * ENVP con el que se cobra un despacho: el del envío que salió, que es el impreso en el documento que recibe el
+     * Número con el que se cobra un despacho: el del envío que salió, que es el impreso en el documento que recibe el
      * cliente. El ENVP guardado en la orden es solo el de su primer envío y puede ser otro (número apartado antes del
-     * correlativo por envío, un parcial posterior, un envío vuelto a generar tras anular). Los envíos de cinchos se
-     * numeran OPC-n-ENV-n y su documento sigue siendo el ENVP de la orden.
+     * correlativo por envío, un parcial posterior, un envío vuelto a generar tras anular). Los envíos de cinchos de
+     * Luis Felipe se imprimen con su propio número (OPC-n-ENV-n) y así los busca cobranza; los numerados
+     * ENVP-n-ENV-k (formato anterior) se cobran con el ENVP de la orden.
      */
     static String dispatchDocumentEnvp(ProductionOrderEntity order, ProductShipmentEntity shipment) {
         String shipmentNumber = shipment != null ? trimToNull(shipment.getShipmentNumber()) : null;
-        if (shipmentNumber != null && shipmentNumber.toUpperCase(Locale.ROOT).matches("ENVP-[0-9]+")) {
+        if (shipmentNumber != null
+                && shipmentNumber.toUpperCase(Locale.ROOT).matches("ENVP-[0-9]+|OPC-[0-9]+-ENV-[0-9]+")) {
             return shipmentNumber;
         }
         return order != null ? trimToNull(order.getVendorShipmentNumber()) : null;
