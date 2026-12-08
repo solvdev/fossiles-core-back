@@ -2523,6 +2523,9 @@ public class ProductDistributionService {
         if (shipmentDispatchesFromPtWarehouses(shipment)) {
             reverseSentShipmentDispatchInventory(shipment);
         }
+        if (isDirectSaleShipment(shipment)) {
+            productInventoryService.reverseDirectSaleThroughReserve(shipmentId, shipment.getShipmentNumber());
+        }
         if (shipment.getLocationId() == null) {
             // Envío de Luis Felipe: lo que salió de la reserva al despachar vuelve a ella.
             productionOrderWarehouseUnitService.restoreReserveForProductShipment(
@@ -2577,6 +2580,9 @@ public class ProductDistributionService {
         boolean wasConfirmedOrSent = "CONFIRMED".equals(currentStatus) || "SENT".equals(currentStatus);
         if ("SENT".equals(currentStatus) && shipmentDispatchesFromPtWarehouses(shipment)) {
             reverseSentShipmentDispatchInventory(shipment);
+        }
+        if ("SENT".equals(currentStatus) && isDirectSaleShipment(shipment)) {
+            productInventoryService.reverseDirectSaleThroughReserve(shipmentId, shipment.getShipmentNumber());
         }
         if ("SENT".equals(currentStatus) && shipment.getLocationId() == null) {
             // Envío de Luis Felipe: lo que salió de la reserva al despachar vuelve a ella (antes de soltar las piezas).
@@ -3050,6 +3056,13 @@ public class ProductDistributionService {
                 description += wholeFallbackNote(linePlan, authorizedBy);
             }
             dispatchShipmentLine(shipment, detail, qtyToSend, description, linePlan, useFallback, authorizedBy);
+            if (isDirectSaleShipment(shipment)) {
+                // Todo lo que vende Luis Felipe pasa por su bodega: lo que salió de PT/Devoluciones entra a ella
+                // y sale hacia el cliente.
+                productInventoryService.passDirectSaleLineThroughReserve(
+                        shipment.getId(), shipment.getShipmentNumber(), detail.getId(), detail.getProductId(),
+                        detail.getColorId(), detail.getSizeLabel(), qtyToSend, destinationLabel);
+            }
             creditShipmentLineInTransit(shipment, detail, qtyToSend, destinationLabel);
         }
 
