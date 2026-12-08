@@ -307,9 +307,17 @@ public class WaKioskRemarketingService {
      *   <li>DIAS: ese día a la hora de envío, en hora de Guatemala.</li>
      *   <li>SEGUNDOS, MINUTOS u HORAS: desde que se certifica la factura. En modo LIVE no se escribe de noche: lo que
      *   caiga fuera de 8:00–21:00 de Guatemala pasa a la siguiente hora de envío.</li>
+     *   <li>DIA_15, DIA_30 o QUINCENA (15 o 30, el que llegue primero): el próximo de esos días del mes a la hora de
+     *   envío; {@code delay_days} son los días mínimos que deben pasar desde la compra (1 si no se indica).</li>
      * </ul>
      */
     private LocalDateTime offerTime(Map<String, Object> rule) {
+        int[] monthDays = monthDaysOf(String.valueOf(rule.get("delay_unit")));
+        if (monthDays != null) {
+            int minDays = rule.get("delay_days") instanceof Number n ? Math.max(0, n.intValue()) : 1;
+            int sendHour = Math.min(20, Math.max(8, settings.getInt(WaSettingsService.CROSS_SELL_SEND_HOUR, 11)));
+            return toServerTime(nextMonthDay(GuatemalaDateTime.today().plusDays(minDays), monthDays).atTime(sendHour, 0));
+        }
         int amount = Math.max(0, rule.get("delay_days") instanceof Number n
                 ? n.intValue()
                 : settings.getInt(WaSettingsService.CROSS_SELL_DELAY_DAYS, 7));
@@ -329,6 +337,27 @@ public class WaKioskRemarketingService {
             local = day.atTime(hour, 0);
         }
         return toServerTime(local);
+    }
+
+    /** Días del mes de las esperas por calendario; null si la unidad es de tiempo (segundos…días). */
+    static int[] monthDaysOf(String unit) {
+        return switch (unit) {
+            case "DIA_15" -> new int[]{15};
+            case "DIA_30" -> new int[]{30};
+            case "QUINCENA" -> new int[]{15, 30};
+            default -> null;
+        };
+    }
+
+    /** Primer día desde {@code from} que cae en alguno de esos días del mes; el 30 es el último día en febrero. */
+    static LocalDate nextMonthDay(LocalDate from, int... monthDays) {
+        for (LocalDate d = from; ; d = d.plusDays(1)) {
+            for (int day : monthDays) {
+                if (d.getDayOfMonth() == Math.min(day, d.lengthOfMonth())) {
+                    return d;
+                }
+            }
+        }
     }
 
     private static LocalDateTime toServerTime(LocalDateTime guatemala) {
