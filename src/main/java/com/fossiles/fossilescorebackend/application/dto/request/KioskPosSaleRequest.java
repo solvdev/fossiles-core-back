@@ -64,6 +64,8 @@ public class KioskPosSaleRequest {
     private String shippingSheetNumber;
     /** Nombre para saludar por WhatsApp (si la factura va a CF). */
     private String whatsappName;
+    /** El cliente aceptó recibir ofertas por WhatsApp (casilla del cobro). La factura y garantía no dependen de esto. */
+    private Boolean whatsappOffers;
     /** Código de cliente (FOS-7K3P) de una compra anterior: descuento si es del mismo celular ({@link #phone}). */
     private String customerCode;
 

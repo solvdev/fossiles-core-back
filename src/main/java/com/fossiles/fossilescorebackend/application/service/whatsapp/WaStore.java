@@ -57,7 +57,7 @@ public class WaStore {
 
     /**
      * Crea o actualiza el contacto por teléfono. Nunca quita etiquetas; solo agrega. optIn=true registra el permiso;
-     * optIn=null deja el permiso como estaba.
+     * optIn=null deja el permiso como estaba. Si el cliente pidió BAJA, aquí no se revierte: solo desde Contactos.
      */
     public long upsertContact(String phone, String name, Collection<String> tags, Boolean optIn, String optInSource) {
         Timestamp now = now();
@@ -89,7 +89,7 @@ public class WaStore {
         jdbc.update("UPDATE wa_contact SET name = ?, tags = ?, updated_at = ? WHERE id = ?", newName, tagText, now, id);
         if (Boolean.TRUE.equals(optIn)) {
             jdbc.update("UPDATE wa_contact SET opt_in = TRUE, opt_in_at = COALESCE(opt_in_at, ?), "
-                    + "opt_in_source = COALESCE(opt_in_source, ?), opt_out_at = NULL WHERE id = ?", now, optInSource, id);
+                    + "opt_in_source = COALESCE(opt_in_source, ?) WHERE id = ? AND opt_out_at IS NULL", now, optInSource, id);
         }
         return id;
     }

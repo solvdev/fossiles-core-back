@@ -261,11 +261,11 @@ public class WhatsAppCloudClient {
         }
     }
 
-    /** Valida la cabecera X-Hub-Signature-256 del webhook con el App Secret. Sin App Secret configurado: no valida. */
+    /** Valida la cabecera X-Hub-Signature-256 del webhook con el App Secret. Sin App Secret configurado se rechaza. */
     public boolean validSignature(String rawBody, String signatureHeader) {
         String secret = settings.get(WaSettingsService.APP_SECRET);
         if (secret == null || secret.isBlank()) {
-            return true;
+            return false;
         }
         if (signatureHeader == null || !signatureHeader.startsWith("sha256=")) {
             return false;

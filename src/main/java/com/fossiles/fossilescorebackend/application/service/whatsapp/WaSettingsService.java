@@ -194,11 +194,11 @@ public class WaSettingsService {
         DEFAULTS.put(PUBLIC_BASE_URL, "");
         DEFAULTS.put(CATALOG_ID, "");
         DEFAULTS.put(CATALOG_LINK, "");
-        DEFAULTS.put(INVOICE_ENABLED, "true");
+        DEFAULTS.put(INVOICE_ENABLED, "false");
         DEFAULTS.put(INVOICE_TEMPLATE, "factura_garantia");
         DEFAULTS.put(INVOICE_TEMPLATE_LANG, "es");
         DEFAULTS.put(WARRANTY_MONTHS, "3");
-        DEFAULTS.put(CROSS_SELL_ENABLED, "true");
+        DEFAULTS.put(CROSS_SELL_ENABLED, "false");
         DEFAULTS.put(CROSS_SELL_DELAY_DAYS, "7");
         DEFAULTS.put(CROSS_SELL_SEND_HOUR, "11");
         DEFAULTS.put(CROSS_SELL_TEMPLATE, "oferta_combina");

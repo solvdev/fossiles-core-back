@@ -111,6 +111,12 @@ public class WaCustomerCodeService {
 
     public Map<String, Object> rules() {
         Map<String, Object> r = new LinkedHashMap<>();
+        // Qué muestra el POS: sin tablas o con el envío apagado, el cobro queda como antes de WhatsApp.
+        boolean active = settings.tablesReady() && !"OFF".equals(settings.sendMode());
+        r.put("active", active);
+        r.put("invoiceActive", active && settings.getBool(WaSettingsService.INVOICE_ENABLED));
+        r.put("offersActive", active && settings.getBool(WaSettingsService.CROSS_SELL_ENABLED));
+        r.put("warrantyMonths", settings.getInt(WaSettingsService.WARRANTY_MONTHS, 3));
         r.put("enabled", settings.getBool(WaSettingsService.CODE_DISCOUNT_ENABLED));
         r.put("type", settings.get(WaSettingsService.CODE_DISCOUNT_TYPE));
         r.put("value", decimal(WaSettingsService.CODE_DISCOUNT_VALUE));
