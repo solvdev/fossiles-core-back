@@ -624,6 +624,29 @@ public class ProductDistributionService {
             List<ProductShipmentRequest.ProductShipmentDetailRequest> products,
             Map<String, ProductInventoryService.DispatchSource> chosenSources)
             throws BusinessException, ResourceNotFoundException {
+        return dispatchStandaloneInternal(recipientName, recipientPhone, recipientTaxId, notes, documentDate,
+                requestType, discountPercent, discountAmount, products, chosenSources, null);
+    }
+
+    /**
+     * {@code reservedShipmentNumber}: ENVI ya apartado (p. ej. el de la OPI de la solicitud al autorizar la
+     * producción). Se usa si es ENVI-nnnnn y ningún envío lo tiene; si no, se toma el siguiente del correlativo.
+     * Así cada solicitud gasta un solo número y no quedan huecos.
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public ProductShipmentResponse dispatchStandaloneInternal(
+            String recipientName,
+            String recipientPhone,
+            String recipientTaxId,
+            String notes,
+            String documentDate,
+            String requestType,
+            BigDecimal discountPercent,
+            BigDecimal discountAmount,
+            List<ProductShipmentRequest.ProductShipmentDetailRequest> products,
+            Map<String, ProductInventoryService.DispatchSource> chosenSources,
+            String reservedShipmentNumber)
+            throws BusinessException, ResourceNotFoundException {
         String recipient = recipientName == null ? "" : recipientName.trim();
         if (recipient.isBlank()) {
             throw new BusinessException("El nombre del colaborador es obligatorio.");
@@ -650,7 +673,7 @@ public class ProductDistributionService {
         String normalizedRequestType = normalizeInternalRequestType(requestType);
         ResolvedInternalDiscount discount = resolveInternalDiscount(
                 normalizedRequestType, discountPercent, discountAmount);
-        String shipmentNumber = opiVendorShipmentNumberService.nextNumber();
+        String shipmentNumber = resolveStandaloneInternalShipmentNumber(reservedShipmentNumber);
         String shipmentNotes = buildStandaloneInternalShipmentNotes(
                 recipient,
                 recipientPhone,
@@ -675,6 +698,16 @@ public class ProductDistributionService {
         updateShipmentProducts(saved.getId(), normalizedProducts);
         confirmShipmentDraft(saved.getId());
         return sendShipment(saved.getId(), false, chosenSources, Set.of());
+    }
+
+    private String resolveStandaloneInternalShipmentNumber(String reservedShipmentNumber) {
+        String reserved = safeTrim(reservedShipmentNumber);
+        if (!reserved.isEmpty()
+                && reserved.matches("(?i)^" + OpiVendorShipmentNumberService.SHIPMENT_PREFIX + "-[0-9]+$")
+                && !shipmentRepository.existsByShipmentNumber(reserved)) {
+            return reserved.toUpperCase(Locale.ROOT);
+        }
+        return opiVendorShipmentNumberService.nextNumber();
     }
 
     /** Clave producto + color + talla con la que se elige la bodega de salida de una línea. */
@@ -5588,6 +5621,8 @@ public class ProductDistributionService {
                     // Solo empaques SUM- no cuenta como envío directo: no descarga Devoluciones.
                     .directKioskShipment(isDirectKioskShipment(entity, distribution) && !details.isEmpty())
                     .withoutDistribution(entity.isWithoutDistribution())
+                    .directSaleCustomerId(entity.getDirectSaleCustomerId())
+                    .directSaleKind(entity.getDirectSaleKind())
                     .pendingProduction(isPendingProductionShipment(entity))
                     .productionOrderId(entity.getProductionOrderId())
                     .partialReleaseId(entity.getPartialReleaseId())

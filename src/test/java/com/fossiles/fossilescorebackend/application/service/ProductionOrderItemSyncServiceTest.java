@@ -286,7 +286,7 @@ class ProductionOrderItemSyncServiceTest {
         ProductionOrderItemEntity line = referencedLine();
         when(itemRepository.findByProductionOrderId(ORDER_ID)).thenReturn(List.of(line));
         givenNoReferences();
-        when(taskItemRepository.assignedQuantityMap(any())).thenReturn(Map.of());
+        when(taskItemRepository.productionAssignedQuantityMap(any())).thenReturn(Map.of());
 
         service.sync(ORDER_ID, "NORMAL", List.of(request(10L, 9L, 8L, "OTRA", 4)));
 
@@ -312,7 +312,7 @@ class ProductionOrderItemSyncServiceTest {
                 ProductEntity.builder().id(1L).code("B-7").build()));
         lenient().when(colorRepository.findAllById(any())).thenReturn(List.of(
                 ColorEntity.builder().id(3L).name("NEGRO").build()));
-        when(taskItemRepository.assignedQuantityMap(any())).thenReturn(Map.of());
+        when(taskItemRepository.productionAssignedQuantityMap(any())).thenReturn(Map.of());
 
         service.sync(ORDER_ID, "MARCAS", List.of(request(10L, 1L, 3L, "levis", 4)));
 
@@ -327,7 +327,7 @@ class ProductionOrderItemSyncServiceTest {
         ProductionOrderItemEntity line = referencedLine();
         line.setQuantity(10);
         when(itemRepository.findByProductionOrderId(ORDER_ID)).thenReturn(List.of(line));
-        when(taskItemRepository.assignedQuantityMap(any())).thenReturn(Map.of(10L, 8));
+        when(taskItemRepository.productionAssignedQuantityMap(any())).thenReturn(Map.of(10L, 8));
         givenLineLabels();
 
         assertThatThrownBy(() -> service.sync(ORDER_ID, "NORMAL", List.of(request(null, 1L, 3L, null, 7))))
@@ -344,7 +344,7 @@ class ProductionOrderItemSyncServiceTest {
         line.setQuantity(10);
         line.setWarehouseReceivedQty(7);
         when(itemRepository.findByProductionOrderId(ORDER_ID)).thenReturn(List.of(line));
-        when(taskItemRepository.assignedQuantityMap(any())).thenReturn(Map.of(10L, 2));
+        when(taskItemRepository.productionAssignedQuantityMap(any())).thenReturn(Map.of(10L, 2));
         givenLineLabels();
 
         assertThatThrownBy(() -> service.sync(ORDER_ID, "NORMAL", List.of(request(10L, 1L, 3L, null, 6))))
@@ -360,7 +360,7 @@ class ProductionOrderItemSyncServiceTest {
         ProductionOrderItemEntity line = referencedLine();
         line.setQuantity(10);
         when(itemRepository.findByProductionOrderId(ORDER_ID)).thenReturn(List.of(line));
-        when(taskItemRepository.assignedQuantityMap(any())).thenReturn(Map.of(10L, 8));
+        when(taskItemRepository.productionAssignedQuantityMap(any())).thenReturn(Map.of(10L, 8));
         givenLineLabels();
 
         List<String> adjustments = service.sync(ORDER_ID, "NORMAL",
@@ -385,7 +385,7 @@ class ProductionOrderItemSyncServiceTest {
         line.setQuantity(10);
         when(itemRepository.findByProductionOrderId(ORDER_ID)).thenReturn(List.of(line));
         givenReferences(List.of(line.getId()), List.of(), List.of());
-        lenient().when(taskItemRepository.assignedQuantityMap(any())).thenReturn(Map.of(10L, 8));
+        lenient().when(taskItemRepository.productionAssignedQuantityMap(any())).thenReturn(Map.of(10L, 8));
         givenLineLabels();
 
         assertThatThrownBy(() -> service.sync(ORDER_ID, "NORMAL",
@@ -400,7 +400,7 @@ class ProductionOrderItemSyncServiceTest {
         ProductionOrderItemEntity line = referencedLine();
         line.setQuantity(10);
         when(itemRepository.findByProductionOrderId(ORDER_ID)).thenReturn(List.of(line));
-        when(taskItemRepository.assignedQuantityMap(any())).thenReturn(Map.of(10L, 5));
+        when(taskItemRepository.productionAssignedQuantityMap(any())).thenReturn(Map.of(10L, 5));
 
         service.sync(ORDER_ID, "NORMAL", List.of(request(10L, 1L, 3L, null, 5)));
 
@@ -461,7 +461,7 @@ class ProductionOrderItemSyncServiceTest {
         when(taskRepository.findNonCancelledItemIds(any())).thenReturn(tasks);
         when(taskItemRepository.findNonCancelledItemIds(any())).thenReturn(taskItems);
         when(warehouseUnitRepository.findReferencedItemIds(any())).thenReturn(units);
-        when(taskItemRepository.assignedQuantityMap(any())).thenReturn(Map.of());
+        when(taskItemRepository.productionAssignedQuantityMap(any())).thenReturn(Map.of());
     }
 
     /** Línea B-7 / NEGRO con 4 piezas y 2 ya recibidas. */

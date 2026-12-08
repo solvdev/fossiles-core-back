@@ -372,10 +372,10 @@ class DayPlanServiceTest {
     }
 
     @Test
-    @DisplayName("Las IN_PROGRESS de días previos se pliegan al primer día hábil")
+    @DisplayName("Las IN_PROGRESS del día hábil anterior se pliegan al primer día hábil")
     void carryOverSePliegaAlPrimerDia() throws Exception {
         numDesks = 1;
-        carryOver.add(existingTask(7, "IN_PROGRESS", 1, JUEVES.minusDays(2), 4.0));
+        carryOver.add(existingTask(7, "IN_PROGRESS", 1, JUEVES.minusDays(1), 4.0));
 
         DayPlanPreviewResponse preview = service.preview(plan(JUEVES, draft("t", 1, line(100, 1))));
 
@@ -384,6 +384,17 @@ class DayPlanServiceTest {
             assertThat(l.getDate()).isEqualTo(JUEVES);
             assertThat(l.getCurrentHours()).isEqualTo(4.0);
         });
+    }
+
+    @Test
+    @DisplayName("Las IN_PROGRESS de hace más de un día hábil no ocupan mesa (igual que el tablero)")
+    void carryOverViejoNoOcupaMesa() throws Exception {
+        numDesks = 1;
+        carryOver.add(existingTask(7, "IN_PROGRESS", 1, JUEVES.minusDays(2), 4.0));
+
+        DayPlanPreviewResponse preview = service.preview(plan(JUEVES, draft("t", 1, line(100, 1))));
+
+        assertThat(task(preview, "t").getProposedDate()).isEqualTo(JUEVES);
     }
 
     @Test

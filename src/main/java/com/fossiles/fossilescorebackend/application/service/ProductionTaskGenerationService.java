@@ -225,7 +225,7 @@ public class ProductionTaskGenerationService {
                 .scheduledDate(scheduledDate)
                 .priority(5)
                 .status("PENDING")
-                .observations("Materiales cincho (bodega)")
+                .observations(TaskEntity.CINCHO_MATERIALS_TASK_NOTE)
                 .leatherDelivered(true)
                 .leatherDeliveredAt(GuatemalaDateTime.now())
                 .dieCutReady(true)

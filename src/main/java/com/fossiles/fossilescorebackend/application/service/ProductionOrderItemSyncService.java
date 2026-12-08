@@ -6,6 +6,8 @@ import com.fossiles.fossilescorebackend.application.exception.ProductionOrderIte
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ColorEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductionOrderItemEntity;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.TaskEntity;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.TaskItemEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ColorRepository;
 import com.fossiles.fossilescorebackend.infrastructure.util.CinchoProductUtils;
 import com.fossiles.fossilescorebackend.infrastructure.util.CinchoSizeKeys;
@@ -14,7 +16,9 @@ import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.Pr
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductionOrderWarehouseUnitRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.TaskItemRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.TaskRepository;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fossiles.fossilescorebackend.infrastructure.util.GuatemalaDateTime;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -40,6 +44,9 @@ import java.util.stream.Collectors;
  * si nadie lo cita. Una línea emparejada (por id o por ese respaldo) tampoco puede
  * cambiar producto, color o marca de MARCAS si está citada, ni bajar la cantidad
  * por debajo de lo ya asignado a tareas o recibido en bodega.
+ * La tarea de entrega de materiales de cinchos ({@link TaskEntity#CINCHO_MATERIALS_TASK_NOTE}) no
+ * es producción: no bloquea ni pone piso, aunque ya se hayan entregado materiales, y se ajusta a
+ * las líneas al guardar.
  */
 @Service
 @RequiredArgsConstructor
@@ -162,9 +169,14 @@ public class ProductionOrderItemSyncService {
         if (!toDelete.isEmpty()) {
             itemRepository.deleteAll(toDelete);
         }
+        List<ProductionOrderItemEntity> saved = toSave;
         if (!toSave.isEmpty()) {
-            itemRepository.saveAll(toSave);
+            List<ProductionOrderItemEntity> result = itemRepository.saveAll(toSave);
+            if (result != null && !result.isEmpty()) {
+                saved = result;
+            }
         }
+        syncCinchoMaterialsTask(productionOrderId, saved);
         return adjustments;
     }
 
@@ -208,7 +220,7 @@ public class ProductionOrderItemSyncService {
         Map<Long, ColorEntity> colors = loadColors(blocked);
         String message = blocked.stream()
                 .map(line -> "No se puede quitar la línea " + lineLabel(line, products, colors)
-                        + " " + because(refs.tasks.contains(line.getId()), refs.units.contains(line.getId())) + ".")
+                        + " " + refs.because(line.getId()) + ".")
                 .collect(Collectors.joining(" "));
         throw new ProductionOrderItemConflictException(message);
     }
@@ -251,13 +263,13 @@ public class ProductionOrderItemSyncService {
                 Map<Long, ColorEntity> colors = loadColors(blocked);
                 for (ProductionOrderItemEntity line : blocked) {
                     messages.add("No se puede cambiar la línea " + lineLabel(line, products, colors)
-                            + " " + because(refs.tasks.contains(line.getId()), refs.units.contains(line.getId())) + ".");
+                            + " " + refs.because(line.getId()) + ".");
                 }
             }
         }
 
         if (!matchedIds.isEmpty()) {
-            Map<Long, Integer> assigned = taskItemRepository.assignedQuantityMap(matchedIds);
+            Map<Long, Integer> assigned = taskItemRepository.productionAssignedQuantityMap(matchedIds);
             if (assigned == null) {
                 assigned = Map.of();
             }
@@ -298,7 +310,7 @@ public class ProductionOrderItemSyncService {
         return adjustments;
     }
 
-    /** Máximo entre lo asignado a tareas no canceladas y lo ya recibido en bodega. */
+    /** Máximo entre lo asignado a tareas de producción no canceladas y lo ya recibido en bodega. */
     private static int quantityFloor(ProductionOrderItemEntity line, Integer assigned) {
         int assignedQty = assigned == null ? 0 : assigned;
         int received = line.getWarehouseReceivedQty() == null ? 0 : line.getWarehouseReceivedQty();
@@ -340,19 +352,180 @@ public class ProductionOrderItemSyncService {
         return ids;
     }
 
-    private static String because(boolean hasTasks, boolean hasUnits) {
-        if (hasTasks && hasUnits) {
-            return "porque tiene tareas y unidades de bodega";
-        }
-        if (hasTasks) {
-            return "porque tiene tareas";
-        }
-        return "porque tiene unidades de bodega";
-    }
-
     private record LineRefs(Set<Long> tasks, Set<Long> units) {
         boolean blocks(Long id) {
             return id != null && (tasks.contains(id) || units.contains(id));
+        }
+
+        String because(Long id) {
+            boolean hasTasks = tasks.contains(id);
+            boolean hasUnits = units.contains(id);
+            if (hasTasks && hasUnits) {
+                return "porque tiene tareas y unidades de bodega";
+            }
+            if (hasTasks) {
+                return "porque tiene tareas";
+            }
+            return "porque tiene unidades de bodega";
+        }
+    }
+
+    /**
+     * Ajusta la tarea de entrega de materiales de una OP cincho a las líneas recién guardadas:
+     * las líneas nuevas entran pendientes de materiales, las que aún no recibieron materiales toman
+     * la cantidad, producto y color nuevos, y se quitan las de líneas que ya no existen (con lo que
+     * tuvieran marcado). Las que ya recibieron materiales toman el producto y color nuevos pero
+     * conservan la cantidad y la marca de entregado: son el registro de lo que salió de bodega.
+     */
+    private void syncCinchoMaterialsTask(Long productionOrderId, List<ProductionOrderItemEntity> lines) {
+        TaskEntity task = openCinchoMaterialsTask(productionOrderId);
+        if (task == null) {
+            return;
+        }
+        List<TaskItemEntity> taskLines = new ArrayList<>();
+        List<TaskItemEntity> loaded = taskItemRepository.findByTaskId(task.getId());
+        if (loaded != null) {
+            taskLines.addAll(loaded);
+        }
+        Map<Long, ProductionOrderItemEntity> linesById = new HashMap<>();
+        for (ProductionOrderItemEntity line : lines) {
+            if (line.getId() != null) {
+                linesById.putIfAbsent(line.getId(), line);
+            }
+        }
+        List<Long> taskLineIds = taskLines.stream()
+                .map(TaskItemEntity::getProductionOrderItemId)
+                .filter(Objects::nonNull)
+                .toList();
+        Set<Long> delivered = taskLineIds.isEmpty()
+                ? new HashSet<>()
+                : idsOf(taskItemRepository.findItemIdsWithDeliveredMaterials(taskLineIds));
+
+        List<TaskItemEntity> toRemove = new ArrayList<>();
+        List<TaskItemEntity> toSave = new ArrayList<>();
+        Set<Long> covered = new HashSet<>();
+        for (TaskItemEntity taskLine : taskLines) {
+            Long lineId = taskLine.getProductionOrderItemId();
+            ProductionOrderItemEntity line = lineId == null ? null : linesById.get(lineId);
+            if (line == null) {
+                if (lineId != null) {
+                    toRemove.add(taskLine);
+                }
+                continue;
+            }
+            covered.add(lineId);
+            if (delivered.contains(lineId)) {
+                if (!Objects.equals(taskLine.getProductId(), line.getProductId())
+                        || !Objects.equals(taskLine.getColorId(), line.getColorId())) {
+                    fillIdentityFromLine(taskLine, line);
+                    toSave.add(taskLine);
+                }
+                continue;
+            }
+            fillFromLine(taskLine, line);
+            toSave.add(taskLine);
+        }
+        List<TaskItemEntity> added = new ArrayList<>();
+        for (ProductionOrderItemEntity line : lines) {
+            if (line.getId() == null || covered.contains(line.getId())) {
+                continue;
+            }
+            TaskItemEntity taskLine = TaskItemEntity.builder()
+                    .taskId(task.getId())
+                    .productionOrderItemId(line.getId())
+                    .estimatedHours(0.1)
+                    .leatherDelivered(true)
+                    .leatherDeliveredAt(GuatemalaDateTime.now())
+                    .build();
+            fillFromLine(taskLine, line);
+            toSave.add(taskLine);
+            added.add(taskLine);
+            covered.add(line.getId());
+        }
+        if (toRemove.isEmpty() && toSave.isEmpty()) {
+            return;
+        }
+        if (!toRemove.isEmpty()) {
+            taskItemRepository.deleteAll(toRemove);
+        }
+        if (!toSave.isEmpty()) {
+            taskItemRepository.saveAll(toSave);
+        }
+        List<TaskItemEntity> kept = new ArrayList<>(taskLines);
+        kept.removeAll(toRemove);
+        kept.addAll(added);
+        task.setQuantity(kept.stream().map(TaskItemEntity::getQuantity).filter(Objects::nonNull)
+                .mapToInt(Integer::intValue).sum());
+        taskRepository.save(task);
+    }
+
+    /** La tarea de materiales cincho abierta de la orden (la más antigua si hubiera varias). */
+    private TaskEntity openCinchoMaterialsTask(Long productionOrderId) {
+        List<TaskEntity> tasks = taskRepository.findByProductionOrderId(productionOrderId);
+        if (tasks == null) {
+            return null;
+        }
+        TaskEntity found = null;
+        for (TaskEntity task : tasks) {
+            if (!TaskEntity.CINCHO_MATERIALS_TASK_NOTE.equals(task.getObservations())
+                    || "CANCELLED".equals(task.getStatus())
+                    || "COMPLETED".equals(task.getStatus())) {
+                continue;
+            }
+            if (found == null || (task.getId() != null && (found.getId() == null || task.getId() < found.getId()))) {
+                found = task;
+            }
+        }
+        return found;
+    }
+
+    /** Copia a la línea de la tarea de materiales el producto, color, cantidad y notas de la línea de la orden. */
+    private void fillFromLine(TaskItemEntity taskLine, ProductionOrderItemEntity line) {
+        ProductEntity product = fillIdentityFromLine(taskLine, line);
+        boolean requiresMaterials = product == null || !Boolean.FALSE.equals(product.getRequiresMaterials());
+        taskLine.setQuantity(lineQuantity(line));
+        taskLine.setObservations(line.getObservations());
+        taskLine.setMaterialsDelivered(!requiresMaterials);
+        taskLine.setMaterialsDeliveredAt(!requiresMaterials ? GuatemalaDateTime.now() : null);
+    }
+
+    /** Copia producto y color (con su código y nombre) de la línea de la orden; devuelve el producto. */
+    private ProductEntity fillIdentityFromLine(TaskItemEntity taskLine, ProductionOrderItemEntity line) {
+        ProductEntity product = findProduct(line.getProductId());
+        String colorName = null;
+        if (line.getColorId() != null) {
+            Optional<ColorEntity> color = colorRepository.findById(line.getColorId());
+            colorName = color == null ? null : color.map(ColorEntity::getName).orElse(null);
+        }
+        taskLine.setProductId(line.getProductId());
+        taskLine.setProductCode(product != null ? product.getCode() : null);
+        taskLine.setProductName(product != null ? product.getName() : null);
+        taskLine.setColorId(line.getColorId());
+        taskLine.setColorName(colorName);
+        return product;
+    }
+
+    /** Cantidad de la línea; si no la trae, la suma de sus tallas. */
+    private int lineQuantity(ProductionOrderItemEntity line) {
+        if (line.getQuantity() != null) {
+            return line.getQuantity();
+        }
+        if (line.getSizesData() == null || line.getSizesData().isBlank()) {
+            return 0;
+        }
+        try {
+            JsonNode sizes = objectMapper.readTree(line.getSizesData());
+            int total = 0;
+            if (sizes != null && sizes.isObject()) {
+                for (JsonNode value : sizes) {
+                    if (value.isNumber() && value.asInt() > 0) {
+                        total += value.asInt();
+                    }
+                }
+            }
+            return total;
+        } catch (Exception e) {
+            return 0;
         }
     }
 

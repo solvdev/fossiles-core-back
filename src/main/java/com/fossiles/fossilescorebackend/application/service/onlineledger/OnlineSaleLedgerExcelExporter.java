@@ -411,12 +411,13 @@ public final class OnlineSaleLedgerExcelExporter {
         return c.replace('_', ' ');
     }
 
-    /** Red social con su nombre (WHATSAPP → WhatsApp). */
-    static String socialLabel(String social) {
+    /** Red social con su nombre (WHATSAPP → WhatsApp 1, WHATSAPP_2 → WhatsApp 2). */
+    public static String socialLabel(String social) {
         String s = clean(social).toUpperCase(Locale.ROOT);
         return switch (s) {
             case "" -> "";
-            case "WHATSAPP" -> "WhatsApp";
+            case "WHATSAPP" -> "WhatsApp 1";
+            case "WHATSAPP_2" -> "WhatsApp 2";
             case "FACEBOOK" -> "Facebook";
             case "INSTAGRAM" -> "Instagram";
             case "TIKTOK" -> "TikTok";
@@ -456,7 +457,8 @@ public final class OnlineSaleLedgerExcelExporter {
         static Tone of(LedgerRow row) {
             if (isVoided(row.getStatus())) return VOID;
             if (isReturn(row.getStatus())) return RETURN;
-            if (clean(row.getObservations()).toUpperCase(Locale.ROOT).startsWith("CAMBIO")) return EXCHANGE;
+            if ("CAMBIO".equalsIgnoreCase(clean(row.getStatus()))
+                    || clean(row.getObservations()).toUpperCase(Locale.ROOT).startsWith("CAMBIO")) return EXCHANGE;
             String carrier = clean(row.getCarrier()).toUpperCase(Locale.ROOT);
             if (carrier.startsWith("MOTO")) return MOTO;
             if (carrier.startsWith("GUATEX")) return GUATEX;

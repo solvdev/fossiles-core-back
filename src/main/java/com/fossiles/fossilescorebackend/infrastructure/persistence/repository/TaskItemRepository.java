@@ -1,5 +1,6 @@
 package com.fossiles.fossilescorebackend.infrastructure.persistence.repository;
 
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.TaskEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.TaskItemEntity;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -128,17 +129,86 @@ public interface TaskItemRepository extends JpaRepository<TaskItemEntity, Long> 
     /**
      * Líneas de OP citadas por un {@code task_item} cuya tarea no está cancelada.
      * Si la tarea ya no existe, la cita sigue contando: borrar la línea la dejaría huérfana.
+     * No cuenta la tarea de entrega de materiales de cinchos: esa no es producción.
      */
+    default List<Long> findNonCancelledItemIds(Collection<Long> itemIds) {
+        return findNonCancelledItemIdsExceptNote(itemIds, CINCHO_MATERIALS_TASK_NOTE);
+    }
+
     @Query("""
             SELECT DISTINCT ti.productionOrderItemId
             FROM TaskItemEntity ti
             WHERE ti.productionOrderItemId IN :itemIds
               AND NOT EXISTS (
                 SELECT 1 FROM TaskEntity t
-                WHERE t.id = ti.taskId AND t.status = 'CANCELLED'
+                WHERE t.id = ti.taskId
+                  AND (t.status = 'CANCELLED' OR t.observations = :note)
               )
             """)
-    List<Long> findNonCancelledItemIds(@Param("itemIds") Collection<Long> itemIds);
+    List<Long> findNonCancelledItemIdsExceptNote(
+            @Param("itemIds") Collection<Long> itemIds, @Param("note") String note);
+
+    /**
+     * Igual que {@link #assignedQuantityMap}, pero sin la tarea de entrega de materiales de cinchos:
+     * lo que de verdad está asignado a producción.
+     */
+    default Map<Long, Integer> productionAssignedQuantityMap(Collection<Long> itemIds) {
+        Map<Long, Integer> out = new HashMap<>();
+        if (itemIds == null || itemIds.isEmpty()) {
+            return out;
+        }
+        for (Object[] row : sumAssignedQuantityByItemIdsExceptNote(itemIds, CINCHO_MATERIALS_TASK_NOTE)) {
+            Long itemId = (Long) row[0];
+            Number sum = (Number) row[1];
+            if (itemId != null && sum != null) {
+                out.put(itemId, sum.intValue());
+            }
+        }
+        return out;
+    }
+
+    @Query("""
+            SELECT ti.productionOrderItemId, COALESCE(SUM(ti.quantity), 0)
+            FROM TaskItemEntity ti, TaskEntity t
+            WHERE t.id = ti.taskId
+              AND ti.productionOrderItemId IN :itemIds
+              AND t.status <> 'CANCELLED'
+              AND (t.observations IS NULL OR t.observations <> :note)
+            GROUP BY ti.productionOrderItemId
+            """)
+    List<Object[]> sumAssignedQuantityByItemIdsExceptNote(
+            @Param("itemIds") Collection<Long> itemIds, @Param("note") String note);
+
+    /**
+     * Líneas de OP a las que ya se les entregaron materiales en una tarea no cancelada: el
+     * {@code task_item} está marcado como entregado (y su producto sí lleva materiales) o tiene
+     * al menos un material marcado.
+     */
+    @Query("""
+            SELECT DISTINCT ti.productionOrderItemId
+            FROM TaskItemEntity ti, TaskEntity t
+            WHERE t.id = ti.taskId
+              AND ti.productionOrderItemId IN :itemIds
+              AND t.status <> 'CANCELLED'
+              AND (
+                EXISTS (
+                  SELECT 1 FROM TaskItemMaterialPickEntity p
+                  WHERE p.taskItemId = ti.id AND p.picked = true
+                )
+                OR (
+                  ti.materialsDelivered = true
+                  AND NOT EXISTS (
+                    SELECT 1 FROM ProductEntity pr
+                    WHERE pr.id = ti.productId AND pr.requiresMaterials = false
+                  )
+                )
+              )
+            """)
+    List<Long> findItemIdsWithDeliveredMaterials(@Param("itemIds") Collection<Long> itemIds);
+
+    /** Tarea de entrega de materiales de una OP cincho. */
+    String CINCHO_MATERIALS_TASK_NOTE = TaskEntity.CINCHO_MATERIALS_TASK_NOTE;
+
     /** Productos de tarea que trabajan líneas propias de la orden, estén en la tarea que estén (consolidadas incluidas). */
     @Query("""
             SELECT ti

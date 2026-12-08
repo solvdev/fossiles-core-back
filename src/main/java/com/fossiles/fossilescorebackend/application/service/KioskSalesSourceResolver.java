@@ -30,9 +30,19 @@ public class KioskSalesSourceResolver {
     private final KioskPosSalesAggregateRepository posRepository;
     private final KioskDailySalesHistRepository histRepository;
 
-    /** Ventas resueltas de un sitio en un rango. */
+    /**
+     * Ventas resueltas de un sitio en un rango.
+     *
+     * @param cardDaily lo cobrado con tarjeta por día, solo en días del POS (0 si ese día no hubo tarjeta); los días
+     *                  del histórico no aparecen porque no se sabe la forma de pago.
+     */
     public record SiteSales(Long siteId, LocalDate goLive, NavigableMap<LocalDate, BigDecimal> daily,
-                            boolean hasPos, boolean hasHist) {
+                            NavigableMap<LocalDate, BigDecimal> cardDaily, boolean hasPos, boolean hasHist) {
+
+        public SiteSales(Long siteId, LocalDate goLive, NavigableMap<LocalDate, BigDecimal> daily,
+                         boolean hasPos, boolean hasHist) {
+            this(siteId, goLive, daily, new TreeMap<>(), hasPos, hasHist);
+        }
 
         public String source() {
             if (hasPos && hasHist) {
@@ -51,6 +61,21 @@ public class KioskSalesSourceResolver {
             for (Map.Entry<LocalDate, BigDecimal> e : daily.entrySet()) {
                 if ((from == null || !e.getKey().isBefore(from)) && (to == null || !e.getKey().isAfter(to))) {
                     sum = sum.add(e.getValue());
+                }
+            }
+            return sum;
+        }
+
+        /**
+         * Base de la comisión de tarjeta en [from, to] (inclusivo; null = sin límite): en días del POS, lo cobrado
+         * con tarjeta; en días del histórico (sin forma de pago), toda la venta del día, como en los Excel.
+         */
+        public BigDecimal cardBaseBetween(LocalDate from, LocalDate to) {
+            BigDecimal sum = BigDecimal.ZERO;
+            for (Map.Entry<LocalDate, BigDecimal> e : daily.entrySet()) {
+                if ((from == null || !e.getKey().isBefore(from)) && (to == null || !e.getKey().isAfter(to))) {
+                    BigDecimal card = cardDaily == null ? null : cardDaily.get(e.getKey());
+                    sum = sum.add(card != null ? card : e.getValue());
                 }
             }
             return sum;
@@ -127,6 +152,7 @@ public class KioskSalesSourceResolver {
         }
 
         Map<Long, NavigableMap<LocalDate, BigDecimal>> daily = new HashMap<>();
+        Map<Long, NavigableMap<LocalDate, BigDecimal>> cardDaily = new HashMap<>();
         Map<Long, Boolean> hasPos = new HashMap<>();
         Map<Long, Boolean> hasHist = new HashMap<>();
 
@@ -158,6 +184,10 @@ public class KioskSalesSourceResolver {
                     continue;
                 }
                 daily.computeIfAbsent(siteId, k -> new TreeMap<>()).merge(date, amount, BigDecimal::add);
+                if (row.length > 3) {
+                    BigDecimal card = row[3] == null ? BigDecimal.ZERO : new BigDecimal(row[3].toString());
+                    cardDaily.computeIfAbsent(siteId, k -> new TreeMap<>()).merge(date, card, BigDecimal::add);
+                }
                 hasPos.put(siteId, true);
             }
         }
@@ -167,6 +197,7 @@ public class KioskSalesSourceResolver {
                     site.getId(),
                     goLiveBySite.get(site.getId()),
                     daily.getOrDefault(site.getId(), new TreeMap<>()),
+                    cardDaily.getOrDefault(site.getId(), new TreeMap<>()),
                     hasPos.getOrDefault(site.getId(), false),
                     hasHist.getOrDefault(site.getId(), false)));
         }

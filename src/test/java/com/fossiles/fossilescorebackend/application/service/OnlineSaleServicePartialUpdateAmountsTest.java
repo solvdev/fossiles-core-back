@@ -50,6 +50,8 @@ class OnlineSaleServicePartialUpdateAmountsTest {
     @Mock private ProductionOrderItemRepository productionOrderItemRepository;
     @Mock private ProductionOrderRepository productionOrderRepository;
     @Mock private ProductionOrderWarehouseUnitService productionOrderWarehouseUnitService;
+    @Mock private com.fossiles.fossilescorebackend.infrastructure.persistence.repository.OnlineSaleAccountingRepository accountingRepository;
+    @Mock private com.fossiles.fossilescorebackend.application.service.onlineledger.OnlineLedgerPeriodService periodService;
 
     @InjectMocks
     private OnlineSaleService service;

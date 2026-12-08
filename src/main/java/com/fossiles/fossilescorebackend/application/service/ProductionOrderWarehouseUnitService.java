@@ -117,6 +117,193 @@ public class ProductionOrderWarehouseUnitService {
         return moved;
     }
 
+    /** Tareas cuyo trabajo de producción ya terminó (la que espera a bodega también ya está hecha). */
+    private static final Set<String> PRODUCED_TASK_STATUSES =
+            Set.of("COMPLETED", ProductionTaskLifecycleService.STATUS_AWAITING_WAREHOUSE);
+
+    /**
+     * Al anular una venta en línea, lo que producción ya terminó pero Bodega nunca recibió (la OPL quedó
+     * lista para despacho sin pasar por recepción) entra a Devoluciones: se recibe la pieza como lo haría
+     * Bodega y, por estar la venta cerrada, cae en Devoluciones. Lo que no se produjo no se toca.
+     * Llamar con la venta ya en ANULADA. Idempotente: solo recibe piezas aún pendientes.
+     *
+     * @return piezas ingresadas a Devoluciones en esta llamada
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int receiveProducedUnitsToReturns(Long onlineSaleId) throws BusinessException, ResourceNotFoundException {
+        return receiveProducedUnitsOfClosedSale(onlineSaleId, false);
+    }
+
+    /**
+     * Igual que {@link #receiveProducedUnitsToReturns}, pero quien anula elige la bodega: con
+     * {@code toFinishedGoods} las piezas entran a Bodega PT en lugar de Devoluciones.
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int receiveProducedUnitsOfClosedSale(Long onlineSaleId, boolean toFinishedGoods)
+            throws BusinessException, ResourceNotFoundException {
+        if (onlineSaleId == null || !isClosedOnlineSale(onlineSaleId)) {
+            return 0;
+        }
+        List<ProductionOrderItemEntity> saleItems = productionOrderItemRepository.findByOnlineSaleId(onlineSaleId);
+        if (saleItems == null || saleItems.isEmpty()) {
+            return 0;
+        }
+        LocationEntity bodega = getFinishedGoodsLocation();
+        LocationEntity forcedTarget = toFinishedGoods ? bodega : null;
+        Long userId = securityUtil.getCurrentUserId();
+        LocalDateTime now = LocalDateTime.now();
+        int receivedTotal = 0;
+
+        for (ProductionOrderItemEntity item : saleItems) {
+            if (item.getProductId() == null || item.getProductionOrderId() == null) {
+                continue;
+            }
+            int produced = producedQuantity(item);
+            if (produced <= 0) {
+                continue;
+            }
+            ProductionOrderEntity po = productionOrderRepository.findById(item.getProductionOrderId()).orElse(null);
+            if (po == null) {
+                continue;
+            }
+            // Solo las piezas de esta línea: crear las de toda la OP haría esperar a bodega a otras ventas.
+            reconcileUnitsForItem(po, item);
+            List<ProductionOrderWarehouseUnitEntity> units =
+                    unitRepository.findByProductionOrderItemIdOrderBySizeKeyAscUnitSeqAsc(item.getId());
+            long alreadyIn = units.stream()
+                    .filter(u -> u.getShippedAt() != null
+                            || STATUS_RECEIVED.equals(normalizeReceiptStatus(u.getReceiptStatus())))
+                    .count();
+            int toReceive = (int) Math.max(0, produced - alreadyIn);
+            if (toReceive == 0) {
+                continue;
+            }
+            ProductEntity product = productRepository.findById(item.getProductId()).orElse(null);
+            int receivedHere = 0;
+            for (ProductionOrderWarehouseUnitEntity unit : units) {
+                if (receivedHere >= toReceive) {
+                    break;
+                }
+                if (unit.getShippedAt() != null
+                        || !STATUS_PENDING.equals(normalizeReceiptStatus(unit.getReceiptStatus()))) {
+                    continue;
+                }
+                receiveSingleUnit(po, item, product, unit, bodega, userId, now, forcedTarget);
+                receivedHere++;
+            }
+            if (receivedHere > 0) {
+                syncItemReceivedQty(item);
+                productionOrderItemRepository.save(item);
+                productionTaskLifecycleService.tryCompleteTasksAfterWarehouseReceipt(po.getId(), item.getId(), now);
+                receivedTotal += receivedHere;
+            }
+        }
+        return receivedTotal;
+    }
+
+    /**
+     * Piezas de la línea que producción ya terminó: suma de sus tareas hechas, sin contar reprocesos
+     * (rehacen una pieza ya contada) y sin pasar de lo pedido.
+     */
+    private int producedQuantity(ProductionOrderItemEntity item) {
+        List<Long> taskIds = taskItemRepository.findDistinctTaskIdsByProductionOrderItemIdIn(List.of(item.getId()));
+        if (taskIds == null || taskIds.isEmpty()) {
+            return 0;
+        }
+        Set<Long> doneTaskIds = taskRepository.findAllById(taskIds).stream()
+                .filter(t -> t.getStatus() != null && PRODUCED_TASK_STATUSES.contains(t.getStatus().trim()))
+                .filter(t -> t.getObservations() == null || !t.getObservations().startsWith("REPROCESO"))
+                .map(TaskEntity::getId)
+                .collect(Collectors.toSet());
+        if (doneTaskIds.isEmpty()) {
+            return 0;
+        }
+        int produced = taskItemRepository.findByTaskIdIn(new ArrayList<>(doneTaskIds)).stream()
+                .filter(ti -> Objects.equals(ti.getProductionOrderItemId(), item.getId()))
+                .mapToInt(ti -> ti.getQuantity() != null ? Math.max(ti.getQuantity(), 0) : 0)
+                .sum();
+        int ordered = item.getQuantity() != null ? Math.max(item.getQuantity(), 0) : 0;
+        return Math.min(produced, ordered);
+    }
+
+    /** Cómo va cada línea de OPL de una venta: lo pedido, lo producido y dónde está físicamente. */
+    public record SaleProductionLine(
+            Long productionOrderItemId,
+            Long onlineSaleItemId,
+            String productionOrderCode,
+            Long productId,
+            Long colorId,
+            int ordered,
+            int produced,
+            /* Recibidas en Bodega PT y sin salir. */
+            int inFinishedGoods,
+            /* Recibidas directo en Devoluciones (venta ya cerrada al recibir). */
+            int inReturns,
+            /* Producidas que Bodega todavía no ha recibido. */
+            int producedNotReceived,
+            int shipped) {
+    }
+
+    /** Estado de producción y recepción de las líneas de OPL de una venta en línea (solo lectura). */
+    @Transactional(readOnly = true)
+    public List<SaleProductionLine> productionStatusForSale(Long onlineSaleId) throws BusinessException {
+        if (onlineSaleId == null) {
+            return List.of();
+        }
+        List<ProductionOrderItemEntity> items = productionOrderItemRepository.findByOnlineSaleId(onlineSaleId);
+        if (items == null || items.isEmpty()) {
+            return List.of();
+        }
+        LocationEntity bodega = getFinishedGoodsLocation();
+        Map<Long, String> codes = new HashMap<>();
+        List<SaleProductionLine> out = new ArrayList<>();
+        for (ProductionOrderItemEntity item : items) {
+            if (item.getProductId() == null) {
+                continue;
+            }
+            String code = item.getProductionOrderId() == null ? null
+                    : codes.computeIfAbsent(item.getProductionOrderId(), id -> productionOrderRepository.findById(id)
+                            .map(ProductionOrderEntity::getCode).orElse(null));
+            int inPt = 0;
+            int inReturns = 0;
+            int shipped = 0;
+            for (ProductionOrderWarehouseUnitEntity unit
+                    : unitRepository.findByProductionOrderItemIdOrderBySizeKeyAscUnitSeqAsc(item.getId())) {
+                if (unit.getShippedAt() != null) {
+                    shipped++;
+                    continue;
+                }
+                if (!STATUS_RECEIVED.equals(normalizeReceiptStatus(unit.getReceiptStatus()))) {
+                    continue;
+                }
+                boolean enteredPt = productInventoryService.hasProductKardexMovement(
+                        "PRODUCTION_ORDER_WH_UNIT", unit.getId(), "PRODUCTION_ENTRY",
+                        item.getProductId(), bodega.getId(), item.getColorId());
+                if (enteredPt) {
+                    inPt++;
+                } else {
+                    inReturns++;
+                }
+            }
+            int ordered = item.getQuantity() != null ? Math.max(item.getQuantity(), 0) : 0;
+            int received = inPt + inReturns + shipped;
+            int produced = Math.max(producedQuantity(item), Math.min(received, ordered));
+            out.add(new SaleProductionLine(
+                    item.getId(),
+                    item.getOnlineSaleItemId(),
+                    code,
+                    item.getProductId(),
+                    item.getColorId(),
+                    ordered,
+                    produced,
+                    inPt,
+                    inReturns,
+                    Math.max(0, produced - received),
+                    shipped));
+        }
+        return out;
+    }
+
     private static final int LF_RECEIPT_LIST_LIMIT = 60;
 
     /** La orden está completa cuando todas sus piezas ya se recibieron (las rechazadas no cuentan). */
@@ -691,6 +878,20 @@ public class ProductionOrderWarehouseUnitService {
             Long userId,
             LocalDateTime now
     ) throws BusinessException, ResourceNotFoundException {
+        receiveSingleUnit(po, item, product, unit, bodega, userId, now, null);
+    }
+
+    /** {@code forcedTarget}: bodega elegida al anular la venta; null = la que corresponde por regla. */
+    private void receiveSingleUnit(
+            ProductionOrderEntity po,
+            ProductionOrderItemEntity item,
+            ProductEntity product,
+            ProductionOrderWarehouseUnitEntity unit,
+            LocationEntity bodega,
+            Long userId,
+            LocalDateTime now,
+            LocationEntity forcedTarget
+    ) throws BusinessException, ResourceNotFoundException {
         if (item.getProductId() == null) {
             throw new BusinessException("La pieza no tiene producto válido para inventario.");
         }
@@ -712,9 +913,11 @@ public class ProductionOrderWarehouseUnitService {
         boolean closedSale = isClosedOnlineSale(item.getOnlineSaleId());
         // OPI (orden interna): la pieza se hizo para un colaborador y el ENVI interno sale solo de Devoluciones.
         boolean internalOpi = "INTERNA".equalsIgnoreCase(po.getOrderType() == null ? "" : po.getOrderType().trim());
-        LocationEntity target = isReserveOrder(po)
-                ? productInventoryService.getOrCreateReserveLocation()
-                : ((closedSale || internalOpi) ? returnsWarehouseLocator.find().orElse(bodega) : bodega);
+        LocationEntity target = forcedTarget != null ? forcedTarget
+                : (isReserveOrder(po)
+                        ? productInventoryService.getOrCreateReserveLocation()
+                        : ((closedSale || internalOpi) ? returnsWarehouseLocator.find().orElse(bodega) : bodega));
+        boolean toReturns = !Objects.equals(target.getId(), bodega.getId());
         boolean alreadyRecorded = productInventoryService.hasProductKardexMovement(
                 "PRODUCTION_ORDER_WH_UNIT",
                 unit.getId(),
@@ -737,7 +940,8 @@ public class ProductionOrderWarehouseUnitService {
                     "PRODUCTION_ORDER_WH_UNIT",
                     unit.getId(),
                     receiptRefNumber,
-                    closedSale ? "Ingreso pieza de venta anulada a Devoluciones"
+                    closedSale ? (toReturns ? "Ingreso pieza de venta anulada a Devoluciones"
+                                    : "Ingreso pieza de venta anulada a Bodega PT")
                             : (internalOpi ? "Ingreso pieza OPI a Devoluciones" : "Ingreso pieza bodega PT"),
                     sizeKey != null && !sizeKey.isBlank() ? sizeKey : null
             );
@@ -1130,10 +1334,83 @@ public class ProductionOrderWarehouseUnitService {
                 .anyMatch(u -> !STATUS_PENDING.equals(normalizeReceiptStatus(u.getReceiptStatus()))
                         || u.getShippedAt() != null);
         if (anyAccounted) {
+            adjustUnitsKeepingAccounted(po, item, existing, expected);
             return;
         }
         unitRepository.deleteAll(existing);
+        // El id es IDENTITY: cada INSERT sale en el acto y el DELETE espera al flush. Sin este flush las
+        // piezas nuevas chocan con las viejas en uq_po_wh_unit_item_size_seq (misma talla y correlativo)
+        // y la bodega da «restricciones de integridad de datos» al abrir o recibir la orden.
+        unitRepository.flush();
         generateUnitsForItem(po, item);
+    }
+
+    /**
+     * La orden cambió de cantidad o tallas después de recibir parte de las piezas: no se puede regenerar
+     * todo, así que se ajusta por talla. Faltan piezas → se agregan con el siguiente correlativo. Sobran →
+     * se quitan solo las pendientes sin enviar (las de correlativo más alto); las recibidas, rechazadas o
+     * enviadas no se tocan.
+     */
+    private void adjustUnitsKeepingAccounted(
+            ProductionOrderEntity po,
+            ProductionOrderItemEntity item,
+            List<ProductionOrderWarehouseUnitEntity> existing,
+            Map<String, Integer> expected) {
+        Map<String, List<ProductionOrderWarehouseUnitEntity>> bySize = new LinkedHashMap<>();
+        for (ProductionOrderWarehouseUnitEntity unit : existing) {
+            bySize.computeIfAbsent(normalizeUnitSizeKey(unit.getSizeKey()), k -> new ArrayList<>()).add(unit);
+        }
+        // Piezas viejas sin talla y la orden ya desglosa tallas: no hay forma segura de repartirlas.
+        if (bySize.containsKey("") && !expected.containsKey("")) {
+            return;
+        }
+        Set<String> sizes = new LinkedHashSet<>(expected.keySet());
+        sizes.addAll(bySize.keySet());
+
+        List<ProductionOrderWarehouseUnitEntity> toDelete = new ArrayList<>();
+        Map<String, Integer> toAdd = new LinkedHashMap<>();
+        for (String size : sizes) {
+            List<ProductionOrderWarehouseUnitEntity> units = bySize.getOrDefault(size, List.of());
+            int want = expected.getOrDefault(size, 0);
+            if (units.size() > want) {
+                units.stream()
+                        .filter(u -> STATUS_PENDING.equals(normalizeReceiptStatus(u.getReceiptStatus())))
+                        .filter(u -> u.getShippedAt() == null)
+                        .sorted(Comparator.comparing(
+                                (ProductionOrderWarehouseUnitEntity u) -> u.getUnitSeq() == null ? 0 : u.getUnitSeq())
+                                .reversed())
+                        .limit(units.size() - want)
+                        .forEach(toDelete::add);
+            } else if (units.size() < want) {
+                toAdd.put(size, want - units.size());
+            }
+        }
+        if (toDelete.isEmpty() && toAdd.isEmpty()) {
+            return;
+        }
+        if (!toDelete.isEmpty()) {
+            unitRepository.deleteAll(toDelete);
+            unitRepository.flush();
+        }
+        if (toAdd.isEmpty()) {
+            return;
+        }
+        String colorName = resolveColorName(item.getColorId());
+        int globalIndex = existing.size() - toDelete.size();
+        List<ProductionOrderWarehouseUnitEntity> toSave = new ArrayList<>();
+        for (Map.Entry<String, Integer> entry : toAdd.entrySet()) {
+            int maxSeq = bySize.getOrDefault(entry.getKey(), List.of()).stream()
+                    .map(ProductionOrderWarehouseUnitEntity::getUnitSeq)
+                    .filter(Objects::nonNull)
+                    .mapToInt(Integer::intValue)
+                    .max()
+                    .orElse(0);
+            for (int i = 1; i <= entry.getValue(); i++) {
+                globalIndex++;
+                toSave.add(buildUnit(po, item, globalIndex, colorName, entry.getKey(), maxSeq + i));
+            }
+        }
+        unitRepository.saveAll(toSave);
     }
 
     private boolean needsUnitResync(

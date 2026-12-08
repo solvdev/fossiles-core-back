@@ -7,9 +7,14 @@ import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.exception.ResourceNotFoundException;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.BomEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.BomItemEntity;
+import com.fossiles.fossilescorebackend.application.dto.request.BomItemRequest;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ColorEntity;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.BomItemColorVariantEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.MaterialEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductVariantLeatherEntity;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.BomItemColorVariantRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.BomItemRepository;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ColorRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.BomRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.MaterialRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductRepository;
@@ -40,6 +45,8 @@ public class BomController {
     private final ProductRepository productRepository;
     private final MaterialRepository materialRepository;
     private final ProductVariantLeatherRepository productVariantLeatherRepository;
+    private final BomItemColorVariantRepository variantRepository;
+    private final ColorRepository colorRepository;
 
     @GetMapping
     public ResponseEntity<List<BomResponse>> getAll() {
@@ -81,18 +88,28 @@ public class BomController {
         bomRepository.findById(sourceId)
                 .orElseThrow(() -> new ResourceNotFoundException("BOM", sourceId));
 
-        bomItemRepository.findByBomId(targetId).forEach(bomItemRepository::delete);
+        deleteItems(bomItemRepository.findByBomId(targetId));
 
         List<BomItemEntity> sourceItems = bomItemRepository.findByBomId(sourceId);
+        Map<Long, List<BomItemColorVariantEntity>> sourceVariants = variantRepository
+                .findByBomItemIdIn(sourceItems.stream().map(BomItemEntity::getId).toList()).stream()
+                .collect(Collectors.groupingBy(BomItemColorVariantEntity::getBomItemId));
         for (BomItemEntity src : sourceItems) {
-            BomItemEntity copy = BomItemEntity.builder()
+            BomItemEntity copy = bomItemRepository.save(BomItemEntity.builder()
                     .bomId(targetId)
                     .materialId(src.getMaterialId())
                     .quantity(src.getQuantity())
                     .measurement(src.getMeasurement())
                     .measurementUnit(src.getMeasurementUnit())
-                    .build();
-            bomItemRepository.save(copy);
+                    .build());
+            for (BomItemColorVariantEntity v : sourceVariants.getOrDefault(src.getId(), List.of())) {
+                variantRepository.save(BomItemColorVariantEntity.builder()
+                        .bomItemId(copy.getId())
+                        .colorId(v.getColorId())
+                        .materialId(v.getMaterialId())
+                        .quantity(v.getQuantity())
+                        .build());
+            }
         }
 
         BomEntity refreshed = bomRepository.findById(target.getId())
@@ -125,7 +142,9 @@ public class BomController {
                                 .measurement(itemRequest.getMeasurement())
                                 .measurementUnit(itemRequest.getMeasurementUnit())
                                 .build();
-                        return bomItemRepository.save(item);
+                        BomItemEntity savedItem = bomItemRepository.save(item);
+                        saveColorVariants(savedItem, itemRequest);
+                        return savedItem;
                     })
                     .collect(Collectors.toList());
             saved.setItems(items);
@@ -150,7 +169,7 @@ public class BomController {
         updateEntity(entity, request);
         
         if (request.getItems() != null) {
-            bomItemRepository.findByBomId(id).forEach(bomItemRepository::delete);
+            deleteItems(bomItemRepository.findByBomId(id));
             
             if (!request.getItems().isEmpty()) {
                 List<BomItemEntity> items = request.getItems().stream()
@@ -162,7 +181,9 @@ public class BomController {
                                     .measurement(itemRequest.getMeasurement())
                                     .measurementUnit(itemRequest.getMeasurementUnit())
                                     .build();
-                            return bomItemRepository.save(item);
+                            BomItemEntity savedItem = bomItemRepository.save(item);
+                            saveColorVariants(savedItem, itemRequest);
+                            return savedItem;
                         })
                         .collect(Collectors.toList());
                 entity.setItems(items);
@@ -176,11 +197,12 @@ public class BomController {
     }
 
     @DeleteMapping("/{id}")
+    @Transactional
     public ResponseEntity<Void> delete(@PathVariable Long id) throws ResourceNotFoundException {
         if (!bomRepository.existsById(id)) {
             throw new ResourceNotFoundException("BOM", id);
         }
-        bomItemRepository.findByBomId(id).forEach(bomItemRepository::delete);
+        deleteItems(bomItemRepository.findByBomId(id));
         bomRepository.deleteById(id);
         return ResponseEntity.noContent().build();
     }
@@ -194,6 +216,17 @@ public class BomController {
 
         Map<Long, MaterialEntity> materialsMap = materialRepository.findAllById(materialIds).stream()
                 .collect(Collectors.toMap(MaterialEntity::getId, material -> material));
+
+        Map<Long, List<BomItemColorVariantEntity>> variantsByItem = bomItems.isEmpty() ? Map.of()
+                : variantRepository.findByBomItemIdIn(bomItems.stream().map(BomItemEntity::getId).toList()).stream()
+                        .collect(Collectors.groupingBy(BomItemColorVariantEntity::getBomItemId));
+        Map<Long, MaterialEntity> variantMaterials = materialRepository.findAllById(variantsByItem.values().stream()
+                        .flatMap(List::stream).map(BomItemColorVariantEntity::getMaterialId).distinct().toList())
+                .stream().collect(Collectors.toMap(MaterialEntity::getId, m -> m, (a, b) -> a));
+        Map<Long, String> colorNames = colorRepository.findAllById(variantsByItem.values().stream()
+                        .flatMap(List::stream).map(BomItemColorVariantEntity::getColorId).distinct().toList())
+                .stream().filter(c -> c.getName() != null)
+                .collect(Collectors.toMap(ColorEntity::getId, ColorEntity::getName, (a, b) -> a));
 
         BigDecimal totalCost = BigDecimal.ZERO;
         List<BomItemResponse> items = bomItems.stream()
@@ -213,6 +246,21 @@ public class BomController {
                             .createdBy(item.getCreatedBy())
                             .updatedAt(item.getUpdatedAt())
                             .updatedBy(item.getUpdatedBy())
+                            .colorVariants(variantsByItem.getOrDefault(item.getId(), List.of()).stream()
+                                    .map(v -> {
+                                        MaterialEntity vm = variantMaterials.get(v.getMaterialId());
+                                        return BomItemResponse.ColorVariant.builder()
+                                                .colorId(v.getColorId())
+                                                .colorName(colorNames.get(v.getColorId()))
+                                                .materialId(v.getMaterialId())
+                                                .materialSku(vm != null ? vm.getSku() : null)
+                                                .materialName(vm != null ? vm.getName() : null)
+                                                .quantity(v.getQuantity())
+                                                .build();
+                                    })
+                                    .sorted(java.util.Comparator.comparing(
+                                            (BomItemResponse.ColorVariant v) -> v.getColorName() == null ? "" : v.getColorName()))
+                                    .toList())
                             .build();
                 })
                 .collect(Collectors.toList());
@@ -265,6 +313,37 @@ public class BomController {
             }
         }
         return itemCost;
+    }
+
+    /** Variantes por color de una línea recién guardada; ignora las incompletas o iguales a la línea. */
+    private void saveColorVariants(BomItemEntity item, BomItemRequest request) {
+        if (request.getColorVariants() == null) {
+            return;
+        }
+        java.util.Set<Long> seen = new java.util.HashSet<>();
+        for (BomItemRequest.ColorVariant v : request.getColorVariants()) {
+            if (v == null || v.getColorId() == null || v.getMaterialId() == null || !seen.add(v.getColorId())) {
+                continue;
+            }
+            if (v.getMaterialId().equals(item.getMaterialId()) && v.getQuantity() == null) {
+                continue;
+            }
+            variantRepository.save(BomItemColorVariantEntity.builder()
+                    .bomItemId(item.getId())
+                    .colorId(v.getColorId())
+                    .materialId(v.getMaterialId())
+                    .quantity(v.getQuantity() != null && v.getQuantity().signum() > 0 ? v.getQuantity() : null)
+                    .build());
+        }
+    }
+
+    private void deleteItems(List<BomItemEntity> items) {
+        if (items.isEmpty()) {
+            return;
+        }
+        variantRepository.deleteByBomItemIdIn(items.stream().map(BomItemEntity::getId).toList());
+        variantRepository.flush();
+        items.forEach(bomItemRepository::delete);
     }
 
     private BomEntity toEntity(BomRequest request) {
