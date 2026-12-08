@@ -48,6 +48,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -2901,6 +2902,7 @@ public class ProductDistributionService {
             try {
                 customerAccountService.createChargeForDispatchedShipment(shipmentId);
             } catch (BusinessException ex) {
+                rethrowIfLedgerBrokeTransaction(historical.getShipmentNumber(), ex);
                 log.warn("Envío histórico {} sin cargo de cuentas por cobrar: {}", historical.getShipmentNumber(), ex.getMessage());
             }
             return toShipmentResponse(historical);
@@ -3109,10 +3111,23 @@ public class ProductDistributionService {
         try {
             customerAccountService.createChargeForDispatchedShipment(shipmentId);
         } catch (BusinessException ex) {
+            rethrowIfLedgerBrokeTransaction(saved.getShipmentNumber(), ex);
             log.warn("Envío {} despachado sin cargo de cuentas por cobrar: {}", saved.getShipmentNumber(), ex.getMessage());
         }
 
         return toShipmentResponse(saved);
+    }
+
+    /**
+     * Si la base rechazó el cargo, la transacción ya quedó marcada para deshacerse y el despacho no se va a guardar:
+     * se informa el motivo en vez de seguir y terminar en un «error interno» sin explicación.
+     */
+    private static void rethrowIfLedgerBrokeTransaction(String shipmentNumber, BusinessException ex)
+            throws BusinessException {
+        if (TransactionAspectSupport.currentTransactionStatus().isRollbackOnly()) {
+            throw new BusinessException("No se pudo enviar " + shipmentNumber
+                    + ": falló el registro en cuentas por cobrar. " + ex.getMessage());
+        }
     }
 
     private void markDistributionDispatchedIfAllSent(Long distributionId) {

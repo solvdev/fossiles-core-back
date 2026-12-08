@@ -883,7 +883,7 @@ public class CustomerAccountService {
             throw new BusinessException("Ya existe un ajuste de envío activo para este parcial.");
         }
         if (charge.getId() == null || order.getId() == null || shipment.getId() == null) {
-            throw new BusinessException("El ajuste de envío requiere la orden, el envío y el cargo al que aplica.");
+            throw new BusinessException("El ajuste de envío requiere el envío y el cargo al que aplica.");
         }
         return toEntryResponse(saveShippingAdjustment(
                 charge, order, shipment, shipping, request.getEntryDate(), request.getReference(), request.getDescription()));
@@ -2976,7 +2976,7 @@ public class CustomerAccountService {
                 throw new BusinessException("Ya existe un ajuste de envío activo para este parcial.");
             }
             if (detail.contains("chk_customer_account_entry_adjustment_links")) {
-                throw new BusinessException("El ajuste de envío requiere la orden, el envío y el cargo al que aplica.");
+                throw new BusinessException("El ajuste de envío requiere el envío y el cargo al que aplica.");
             }
             throw ex;
         }
