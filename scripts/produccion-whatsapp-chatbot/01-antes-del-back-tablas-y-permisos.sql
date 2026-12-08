@@ -120,6 +120,8 @@ CREATE TABLE IF NOT EXISTS wa_cross_sell_rule (
     created_at         TIMESTAMP    NOT NULL DEFAULT NOW(),
     updated_at         TIMESTAMP    NOT NULL DEFAULT NOW()
 );
+-- «Para quién» de la regla (DAMA, CABALLERO, NIÑO, NIÑA; NULL = cualquiera). Si ya existía la tabla, también se agrega.
+ALTER TABLE wa_cross_sell_rule ADD COLUMN IF NOT EXISTS source_audience VARCHAR(20);
 
 ALTER TABLE wa_cross_sell_rule ADD COLUMN IF NOT EXISTS delay_unit VARCHAR(10) NOT NULL DEFAULT 'DIAS';
 
