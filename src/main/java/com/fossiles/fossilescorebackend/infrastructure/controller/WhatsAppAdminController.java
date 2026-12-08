@@ -261,6 +261,12 @@ public class WhatsAppAdminController {
         return ResponseEntity.ok(admin.setBotPaused(contactId, Boolean.TRUE.equals(body.get("paused"))));
     }
 
+    @PostMapping("/conversations/{contactId}/block")
+    public ResponseEntity<Map<String, Object>> block(@PathVariable long contactId, @RequestBody Map<String, Boolean> body)
+            throws BusinessException {
+        return ResponseEntity.ok(admin.setBlocked(contactId, Boolean.TRUE.equals(body.get("blocked"))));
+    }
+
     // --- contactos y etiquetas
     @GetMapping("/contacts")
     public ResponseEntity<List<Map<String, Object>>> contacts(

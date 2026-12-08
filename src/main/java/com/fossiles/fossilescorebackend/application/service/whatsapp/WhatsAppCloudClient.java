@@ -3,6 +3,7 @@ package com.fossiles.fossilescorebackend.application.service.whatsapp;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
@@ -179,6 +180,60 @@ public class WhatsAppCloudClient {
         body.put("type", "interactive");
         body.put("interactive", interactive);
         return post(phoneNumberId, body);
+    }
+
+    /**
+     * Bloquea o desbloquea a un cliente en Meta. Devuelve null si Meta lo hizo, o el motivo si no. En WhatsApp es la
+     * Block Users API (solo deja bloquear a quien escribió en las últimas 24 h); Messenger / Instagram van por la página.
+     */
+    public String setBlocked(String phoneNumberId, String to, boolean blocked) {
+        if (WaSocialClient.isSocial(to)) {
+            return social.setBlocked(to, blocked);
+        }
+        String token = settings.get(WaSettingsService.ACCESS_TOKEN);
+        if (token == null || token.isBlank()) {
+            return "Falta el token de acceso de Meta (Configuración).";
+        }
+        if (phoneNumberId == null || phoneNumberId.isBlank()) {
+            return "Falta el Phone Number ID del número (Configuración).";
+        }
+        String url = GRAPH + settings.get(WaSettingsService.GRAPH_VERSION).trim() + "/" + phoneNumberId.trim() + "/block_users";
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("messaging_product", "whatsapp");
+        body.put("block_users", List.of(Map.of("user", "+" + to)));
+        try {
+            String response = http.method(blocked ? HttpMethod.POST : HttpMethod.DELETE)
+                    .uri(url)
+                    .header("Authorization", "Bearer " + token.trim())
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(body)
+                    .retrieve()
+                    .body(String.class);
+            JsonNode failed = objectMapper.readTree(response == null ? "{}" : response).path("block_users").path("failed_users");
+            return failed.size() == 0 ? null : blockError(failed.path(0), response);
+        } catch (RestClientResponseException ex) {
+            try {
+                JsonNode failed = objectMapper.readTree(ex.getResponseBodyAsString()).path("block_users").path("failed_users");
+                if (failed.size() > 0) {
+                    return blockError(failed.path(0), ex.getResponseBodyAsString());
+                }
+            } catch (Exception ignored) {
+                // cuerpo sin detalle por número: se muestra el error general de Meta
+            }
+            return metaError(ex.getResponseBodyAsString(), ex.getStatusCode().value());
+        } catch (Exception ex) {
+            log.warn("WhatsApp: error al bloquear en Meta: {}", ex.getMessage());
+            return "Error de conexión con Meta: " + ex.getMessage();
+        }
+    }
+
+    private static String blockError(JsonNode failedUser, String response) {
+        JsonNode err = failedUser.path("errors").path(0);
+        if (err.path("code").asInt(0) == 131047) {
+            return "Meta solo deja bloquear a quien escribió en las últimas 24 h.";
+        }
+        String detail = err.path("error_data").path("details").asText(err.path("message").asText(""));
+        return "Meta: " + (detail.isBlank() ? response : detail);
     }
 
     /** Respuesta de la Graph API (o el error de Meta en «error»). */
