@@ -779,6 +779,10 @@ public class WaChatbotService {
                 }
             }
         }
+        sb.append("\n\nHORARIOS Y GARANTÍA: tú (asistente de venta en línea) atiendes las 24 horas, todos los días. Las ")
+                .append("encargadas de los kioscos atienden de ").append(settings.get(WaSettingsService.KIOSK_HOURS).trim())
+                .append(": fuera de ese horario no ofrezcas pasar al kiosco «ahora», di a partir de qué hora. La garantía es de ")
+                .append(Math.max(0, settings.getInt(WaSettingsService.WARRANTY_MONTHS, 3))).append(" meses desde la compra.");
         sb.append("\n\nCONTEXTO DEL SISTEMA: hoy es ").append(LocalDateTime.now().toLocalDate())
                 .append(". Productos, precios, existencias, envíos y pedidos los obtienes con las herramientas.");
         if (contactId != null) {
@@ -831,10 +835,12 @@ public class WaChatbotService {
         String bought = params.get(1);
         String offered = params.get(2);
         String offer = params.get(3);
-        // El producto ofrecido sale de la regla (el mensaje guarda el nombre «bonito», no el id).
+        // El producto ofrecido sale de la regla (el mensaje guarda el nombre «bonito», no el id): el producto fijo o
+        // alguno de la categoría que ofrece la regla.
         java.math.BigDecimal price = null;
-        for (Map<String, Object> r : jdbc.queryForList("SELECT p.name, p.sale_price FROM wa_cross_sell_rule r "
-                + "JOIN product p ON p.id = r.target_product_id")) {
+        for (Map<String, Object> r : jdbc.queryForList("SELECT p.name, p.sale_price FROM product p WHERE EXISTS (SELECT 1 "
+                + "FROM wa_cross_sell_rule r WHERE r.target_product_id = p.id OR (r.target_product_id IS NULL "
+                + "AND (to_jsonb(r) ->> 'target_category_id')::bigint = p.category_id))")) {
             if (offered.equalsIgnoreCase(WaKioskRemarketingService.niceProduct((String) r.get("name")))) {
                 price = (java.math.BigDecimal) r.get("sale_price");
                 break;
@@ -842,6 +848,7 @@ public class WaChatbotService {
         }
         StringBuilder sb = new StringBuilder("Le escribimos porque compró ").append(bought).append(" en un kiosco, y le ofrecimos *")
                 .append(offered).append("* con esta oferta: «").append(offer).append("».");
+        boolean discount = PERCENT.matcher(offer).find() || offer.toLowerCase(Locale.ROOT).contains("descuento");
         if (price != null) {
             sb.append("\nPrecio normal: ").append(WaKioskRemarketingService.money(price)).append('.');
             java.util.regex.Matcher m = PERCENT.matcher(offer);
@@ -849,12 +856,21 @@ public class WaChatbotService {
                 java.math.BigDecimal pct = new java.math.BigDecimal(m.group(1).replace(',', '.'));
                 java.math.BigDecimal finalPrice = price.multiply(java.math.BigDecimal.ONE.subtract(
                         pct.divide(java.math.BigDecimal.valueOf(100)))).setScale(2, java.math.RoundingMode.HALF_UP);
-                sb.append(" Con la oferta queda en ").append(WaKioskRemarketingService.money(finalPrice)).append('.');
+                sb.append(" Con el descuento, en kiosco queda en ").append(WaKioskRemarketingService.money(finalPrice)).append('.');
             }
         }
-        sb.append("\nSi responde «sí», «lo quiero» o pregunta por la oferta, se refiere a ESTE producto: usa este precio y la oferta "
-                + "(no inventes otro), confirma color y talla con las herramientas y pregúntale si prefiere recogerlo en un kiosco "
-                + "Fossiles o que se lo enviemos. Solo si quiere envío, pídele los datos del pedido.");
+        sb.append("\nSi responde «sí», «lo quiero» o pregunta por la oferta, se refiere a ESTE producto: lo atiendes tú (venta en "
+                + "línea), usa este precio y la oferta (no inventes otro) y confirma color y talla con las herramientas.");
+        if (discount) {
+            sb.append("\nREGLA DEL DESCUENTO: solo se cobra en un kiosco Fossiles, y lo aplica la encargada ingresando el código "
+                    + "único del cliente al cobrar (con el mismo celular de su compra). Tú no aplicas descuentos ni cambias "
+                    + "precios: si lo quiere con descuento, dile que pase a cualquier kiosco en el horario de atención y dé su "
+                    + "código; usa buscar_kioscos si pregunta dónde. Si prefiere que se lo enviemos, es venta en línea a precio "
+                    + "normal (sin el descuento): díselo claro antes de pedirle los datos del pedido.");
+        } else {
+            sb.append(" Pregúntale si prefiere recogerlo en un kiosco Fossiles o que se lo enviemos; solo si quiere envío, "
+                    + "pídele los datos del pedido.");
+        }
         return sb.toString();
     }
 
@@ -877,7 +893,8 @@ public class WaChatbotService {
             sb.append(customerCodes.enabled()
                     ? "Sirve para reclamar la garantía y da " + customerCodes.benefitText()
                     + " en su siguiente compra en cualquier kiosco, solo con este mismo celular (no se comparte). "
-                    + "En ventas por WhatsApp todavía no se aplica: si lo pide, dile que el descuento es en kioscos."
+                    + "El descuento lo cobra la encargada del kiosco ingresando el código al cobrar. "
+                    + "En ventas por WhatsApp no se aplica: si lo pide, dile que el descuento es en kioscos."
                     : "Sirve para reclamar la garantía en cualquier kiosco. No menciones descuentos con el código.");
             sb.append(" Si escribe un código que no está en esta lista, dile que no lo encuentras a su nombre y que una asesora lo revisa.");
             return sb.toString();

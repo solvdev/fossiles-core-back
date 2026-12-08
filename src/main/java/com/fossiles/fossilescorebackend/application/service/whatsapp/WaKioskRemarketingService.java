@@ -269,10 +269,11 @@ public class WaKioskRemarketingService {
             String offer = rule.get("offer_text") != null && !rule.get("offer_text").toString().isBlank()
                     ? rule.get("offer_text").toString()
                     : money((BigDecimal) rule.get("target_price"));
-            // Recordatorio del código: «usa tu código FOS-7K3P y llévate 10 % de descuento» (solo si está activo).
+            // El descuento solo existe con el código único del cliente: la encargada lo cobra ingresándolo en el kiosco.
             String code = codes.codeOfKioskSale(saleId);
             if (code != null && codes.enabled()) {
-                offer = offer + " · usa tu código " + code + " en el kiosco y llévate " + codes.benefitText();
+                offer = offer + " · presenta tu código " + code + " en el kiosco y la encargada te aplica "
+                        + codes.benefitText();
             }
             List<String> params = List.of(
                     name,
