@@ -56,6 +56,8 @@ public class WaSettingsService {
     public static final String INVOICE_TEMPLATE = "INVOICE_TEMPLATE";
     public static final String INVOICE_TEMPLATE_LANG = "INVOICE_TEMPLATE_LANG";
     public static final String WARRANTY_MONTHS = "WARRANTY_MONTHS";
+    /** Horario en que atienden las encargadas de los kioscos (texto; el chatbot atiende siempre). */
+    public static final String KIOSK_HOURS = "KIOSK_HOURS";
     // --- Kioscos: remarketing (venta cruzada) -------------------------------------------------------------------
     public static final String CROSS_SELL_ENABLED = "CROSS_SELL_ENABLED";
     public static final String CROSS_SELL_DELAY_DAYS = "CROSS_SELL_DELAY_DAYS";
@@ -198,6 +200,7 @@ public class WaSettingsService {
         DEFAULTS.put(INVOICE_TEMPLATE, "factura_garantia");
         DEFAULTS.put(INVOICE_TEMPLATE_LANG, "es");
         DEFAULTS.put(WARRANTY_MONTHS, "3");
+        DEFAULTS.put(KIOSK_HOURS, "10:00 a. m. a 8:00 p. m.");
         DEFAULTS.put(CROSS_SELL_ENABLED, "false");
         DEFAULTS.put(CROSS_SELL_DELAY_DAYS, "7");
         DEFAULTS.put(CROSS_SELL_SEND_HOUR, "11");

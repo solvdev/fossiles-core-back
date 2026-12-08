@@ -4,21 +4,23 @@
 --
 -- Cada regla ofrece «lo más vendido» de la categoría destino que combine con lo que compró, y sale el próximo
 -- 15 o 30 del mes (días de pago) con al menos 3 días desde la compra.
--- El texto va después de «🎁 Solo para ti:» en el mensaje. El 10 % es el mismo de la regla que ya tenían: cámbienlo
--- aquí o desde Marketing > WhatsApp > Kioscos si la promoción es otra.
+-- El texto va después de «🎁 Solo para ti:» en el mensaje. No lleva porcentaje a propósito: el descuento solo existe
+-- con el código único del cliente (lo cobra la encargada en el kiosco), y el sistema agrega solo al final
+-- «presenta tu código FOS-XXXX en el kiosco y la encargada te aplica N % de descuento» cuando el descuento por
+-- código está encendido (Marketing > WhatsApp > Kioscos > Código de cliente).
 
 INSERT INTO wa_cross_sell_rule (name, source_category_id, source_audience, target_category_id, delay_days, delay_unit,
                                 offer_text, active, priority, created_at, updated_at)
 SELECT v.name, src.id, v.audience, dst.id, 3, 'QUINCENA', v.offer_text, TRUE, v.priority, NOW(), NOW()
 FROM (VALUES
     ('Billetera → cincho (dama)', 'BILLETERAS PARA CABALLERO Y DAMA', 'CINCHOS', 'DAMA', 10,
-     '10% de descuento en el cincho que hace juego con tu billetera 💛 Solo esta quincena'),
+     'El cincho que hace juego con tu billetera 💛'),
     ('Billetera → cincho (caballero)', 'BILLETERAS PARA CABALLERO Y DAMA', 'CINCHOS', 'CABALLERO', 20,
-     '10% de descuento en tu cincho de cuero, el complemento ideal de tu billetera. Solo esta quincena'),
+     'Tu cincho de cuero, el complemento ideal de tu billetera'),
     ('Cincho → billetera (dama)', 'CINCHOS', 'BILLETERAS PARA CABALLERO Y DAMA', 'DAMA', 30,
-     '10% de descuento en la billetera que combina con tu cincho 💛 Solo esta quincena'),
+     'La billetera que combina con tu cincho 💛'),
     ('Cincho → billetera (caballero)', 'CINCHOS', 'BILLETERAS PARA CABALLERO Y DAMA', 'CABALLERO', 40,
-     '10% de descuento en tu billetera de cuero, a juego con tu cincho. Solo esta quincena')
+     'Tu billetera de cuero, a juego con tu cincho')
 ) AS v(name, source_category, target_category, audience, priority, offer_text)
 JOIN product_category src ON UPPER(src.name) = v.source_category
 JOIN product_category dst ON UPPER(dst.name) = v.target_category
