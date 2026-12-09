@@ -2017,7 +2017,8 @@ public class ProductDistributionService {
                         + " ya fue enviado. Para cambiar sus productos regréselo a confirmado («Regresar»), "
                         + "edítelo y envíelo de nuevo.");
             }
-            lfOrderShipmentEditService.assertLinesFitOrder(lfReserveOrder.get(), detailsBeforeEdit, normalized);
+            lfOrderShipmentEditService.assertLinesFitOrder(
+                    lfReserveOrder.get(), shipment.getPartialReleaseId(), detailsBeforeEdit, normalized);
         }
 
         DispatchPlan editPlan = null;
