@@ -2179,35 +2179,61 @@ public class CustomerAccountService {
                 .orElse(null);
     }
 
+    /**
+     * Por cobrar de cada cartera (Fossiles / GCF) = suma de los documentos con saldo, uno por uno, igual que el
+     * reporte impreso. Un documento es un cargo con sus ajustes de envío y lo que se le aplicó (pagos, notas,
+     * devoluciones). Un documento saldado o a favor del cliente vale cero: no le resta a otro documento. Sin esto,
+     * los abonos de un cargo que la cartera ya no muestra (su envío quedó sin despachar o anulado) se comían el
+     * saldo de otro documento del mismo cliente y el total quedaba por debajo de lo listado.
+     */
     private KindSplit computeKindSplit(List<CustomerAccountEntryEntity> entries) {
-        BigDecimal opv = BigDecimal.ZERO;
-        BigDecimal opc = BigDecimal.ZERO;
         Map<Long, String> kindByOrderId = new HashMap<>();
+        Map<Long, BigDecimal> balanceByDocument = new LinkedHashMap<>();
+        Map<Long, String> kindByDocument = new HashMap<>();
         for (CustomerAccountEntryEntity entry : entries) {
-            if (!STATUS_ACTIVE.equalsIgnoreCase(entry.getStatus())) {
+            if (!STATUS_ACTIVE.equalsIgnoreCase(entry.getStatus()) || entry.getId() == null) {
                 continue;
             }
             String kind = resolveEntryOrderKind(entry, kindByOrderId);
             if (kind == null) {
                 continue;
             }
-            BigDecimal delta = BigDecimal.ZERO;
-            if (isDebitType(entry.getEntryType())) {
-                delta = entry.getAmount();
-            } else if (isCreditType(entry.getEntryType()) && entry.getAppliedToEntryId() != null) {
-                delta = resolveAppliedCreditAmount(entry).negate();
-            } else if (isCreditType(entry.getEntryType()) && entry.getAppliedToEntryId() == null) {
+            boolean debit = isDebitType(entry.getEntryType());
+            boolean credit = isCreditType(entry.getEntryType());
+            if (!debit && !credit) {
                 continue;
             }
-            if ("OPV".equalsIgnoreCase(kind)) {
-                opv = opv.add(delta);
-            } else if ("OPC".equalsIgnoreCase(kind)) {
-                opc = opc.add(delta);
+            if (credit && entry.getAppliedToEntryId() == null) {
+                continue;
+            }
+            boolean ownDocument = debit && (entry.getAppliedToEntryId() == null
+                    || !TYPE_CHARGE_ADJUSTMENT.equalsIgnoreCase(entry.getEntryType()));
+            Long documentId = ownDocument ? entry.getId() : entry.getAppliedToEntryId();
+            BigDecimal delta = debit
+                    ? (entry.getAmount() != null ? entry.getAmount() : BigDecimal.ZERO)
+                    : resolveAppliedCreditAmount(entry).negate();
+            balanceByDocument.merge(documentId, delta, BigDecimal::add);
+            // La cartera del documento la define su cargo; un abono o ajuste solo la pone si el cargo no está.
+            if (ownDocument) {
+                kindByDocument.put(documentId, kind);
+            } else {
+                kindByDocument.putIfAbsent(documentId, kind);
             }
         }
-        return new KindSplit(
-                opv.compareTo(BigDecimal.ZERO) > 0 ? opv.setScale(2, RoundingMode.HALF_UP) : BigDecimal.ZERO,
-                opc.compareTo(BigDecimal.ZERO) > 0 ? opc.setScale(2, RoundingMode.HALF_UP) : BigDecimal.ZERO);
+        BigDecimal opv = BigDecimal.ZERO;
+        BigDecimal opc = BigDecimal.ZERO;
+        for (Map.Entry<Long, BigDecimal> document : balanceByDocument.entrySet()) {
+            if (document.getValue().compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            String kind = kindByDocument.get(document.getKey());
+            if ("OPV".equalsIgnoreCase(kind)) {
+                opv = opv.add(document.getValue());
+            } else if ("OPC".equalsIgnoreCase(kind)) {
+                opc = opc.add(document.getValue());
+            }
+        }
+        return new KindSplit(opv.setScale(2, RoundingMode.HALF_UP), opc.setScale(2, RoundingMode.HALF_UP));
     }
 
     private String resolveEntryOrderKind(CustomerAccountEntryEntity entry, Map<Long, String> kindByOrderId) {
