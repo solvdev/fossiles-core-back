@@ -62,6 +62,7 @@ public class LfOrderShipmentEditService {
      */
     public void assertLinesFitOrder(
             ProductionOrderEntity order,
+            Long ownReleaseId,
             List<ProductShipmentDetailEntity> current,
             List<ProductShipmentRequest.ProductShipmentDetailRequest> wanted) throws BusinessException {
         Map<String, Integer> currentBySize = currentBySize(current);
@@ -80,12 +81,13 @@ public class LfOrderShipmentEditService {
             sample.putIfAbsent(productColorKey(line.getProductId(), line.getColorId()), line);
         }
 
-        // Pendiente de la orden; ya descuenta lo que este envío trae ahora.
+        // Pendiente de la orden; ya descuenta lo que este envío trae ahora. La liberación de la que nace el envío
+        // no se resta: mientras está confirmada sus piezas todavía no están en el envío y lo dejarían sin cupo.
         Map<String, Integer> pendingBySize = new HashMap<>();
         Map<String, Integer> pendingByProductColor = new HashMap<>();
         Set<String> sizedProductColors = new HashSet<>();
         Set<String> unsizedProductColors = new HashSet<>();
-        for (PartialReleaseLineResponse row : partialReleaseService.availabilityRowsForOrder(order.getId())) {
+        for (PartialReleaseLineResponse row : partialReleaseService.availabilityRowsForOrder(order.getId(), ownReleaseId)) {
             String pc = productColorKey(row.getProductId(), row.getColorId());
             if (row.getOrderedSizes() != null && !row.getOrderedSizes().isEmpty()) {
                 sizedProductColors.add(pc);
