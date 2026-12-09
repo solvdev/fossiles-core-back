@@ -107,13 +107,21 @@ public class OnlineSaleService {
     }
 
     public OnlineSaleResponse create(OnlineSaleRequest req) {
+        return create(req, securityUtil.getCurrentUserId());
+    }
+
+    /**
+     * Crea la venta a nombre de {@code createdBy} en vez del usuario de la sesión. Lo usan los canales sin
+     * usuario (pedidos de la tienda en línea); null deja la venta sin autor.
+     */
+    public OnlineSaleResponse create(OnlineSaleRequest req, Long createdBy) {
         OnlineSaleEntity entity = mapToEntity(new OnlineSaleEntity(), req);
         // Estado inicial siempre automático al crear desde formulario/API
         entity.setStatus("PENDIENTE");
 
         // Número correlativo del mes (1, 2, 3… se reinicia cada mes)
         entity.setSaleNumber(nextMonthlySaleNumber(entity.getSaleDate()));
-        entity.setCreatedBy(securityUtil.getCurrentUserId());
+        entity.setCreatedBy(createdBy);
 
         // Si vienen items, calcular totalAmount a partir de ellos
         List<OnlineSaleRequest.SaleItemRequest> itemReqs = req.getItems();
