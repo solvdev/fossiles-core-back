@@ -65,7 +65,7 @@ public class WaBotRuleService {
         FIELDS.put("SIN_VENTAS_DIAS", List.of("MAYOR"));
     }
 
-    static final String DEFAULT_HANDOFF_MESSAGE = "Con gusto, en un momento una asesora de Fossiles te escribe por aquí 😊";
+    static final String DEFAULT_HANDOFF_MESSAGE = "Con gusto, en un momento un asesor de Fossiles te escribe por aquí 😊";
     private static final long TTL_MS = 60 * 1000L;
     private static final int MAX_VALUE = 2000;
     private static final int MAX_CONDITIONS = 8;
@@ -540,7 +540,7 @@ public class WaBotRuleService {
             }
             case PASAR_ASESORA -> {
                 if (keywords == null || words(keywords, false).isEmpty()) {
-                    throw new BusinessException("Escribe las palabras del cliente que pasan el chat a una asesora.");
+                    throw new BusinessException("Escribe las palabras del cliente que pasan el chat a un asesor.");
                 }
             }
             case INSTRUCCION -> {

@@ -322,7 +322,7 @@ INSERT INTO wa_bot_rule (kind, name, conditions, value, keywords, priority, acti
 ('COLORES', 'Cinchos casual y de niño', '[{"field":"CINCHO","op":"ES","value":"SI"}]', 'Negro, Café, Gena',
  NULL, 20, TRUE, 'Los demás productos usan los colores de su receta de cuero.', 'COLORES_CINCHO'),
 ('PASAR_ASESORA', 'Mayoristas y personalizados', NULL,
- 'Te paso con una asesora para darte el precio por mayor 😊 En un momento te escribe por aquí.',
+ 'Te paso con un asesor para darte el precio por mayor 😊 En un momento te escribe por aquí.',
  'mayorista, al por mayor, por mayoreo, por docena, personalizado, personalizada, grabado', 100, FALSE,
  'Apagada al cargar: el prompt ya lo maneja. Encenderla pasa el chat sin preguntarle a la IA.', 'ASESORA_MAYORISTA')
 ON CONFLICT (system_key) WHERE system_key IS NOT NULL DO NOTHING;

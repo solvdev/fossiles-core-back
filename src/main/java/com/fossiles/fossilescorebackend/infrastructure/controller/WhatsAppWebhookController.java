@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotTools;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaChatbotService;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaMediaService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaPublicPageService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaSettingsService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaSocialInboundService;
@@ -44,6 +45,7 @@ public class WhatsAppWebhookController {
     private final ObjectMapper objectMapper;
     private final WaBotTools botTools;
     private final WaSocialInboundService socialInbound;
+    private final WaMediaService media;
 
     @GetMapping("/webhook")
     public ResponseEntity<String> verify(
@@ -100,13 +102,19 @@ public class WhatsAppWebhookController {
                 text = "[Pregunta por el producto del catálogo " + botTools.productLabel(referred) + " (código " + referred
                         + ")] " + text;
             }
-            chatbot.handleInbound(phoneNumberId, msg.path("from").asText(), profileName, text, msg.path("id").asText(null));
+            String id = msg.path("id").asText(null);
+            // La foto se guarda antes (el enlace de Meta vence en minutos); si Meta reintenta el webhook no se baja otra vez.
+            String photo = "image".equals(msg.path("type").asText("")) && !(id != null && store.inboundExists(id))
+                    ? media.saveWhatsAppImage(msg.path("image").path("id").asText(null)) : null;
+            chatbot.handleInbound(phoneNumberId, msg.path("from").asText(), profileName, text, id, photo);
         }
         // Coexistencia (campo smb_message_echoes): lo que una asesora mandó desde la app de WhatsApp Business. Se guarda en
         // la conversación y el bot se calla en ese chat un rato para no contestar encima de ella.
         for (JsonNode echo : value.path("message_echoes")) {
-            chatbot.handleAdvisorEcho(phoneNumberId, echo.path("to").asText(), messageText(echo, "La asesora envió"),
-                    echo.path("id").asText(null));
+            String id = echo.path("id").asText(null);
+            String photo = "image".equals(echo.path("type").asText("")) && !(id != null && store.outboundExists(id))
+                    ? media.saveWhatsAppImage(echo.path("image").path("id").asText(null)) : null;
+            chatbot.handleAdvisorEcho(phoneNumberId, echo.path("to").asText(), messageText(echo, "El asesor envió"), id, photo);
         }
         for (JsonNode status : value.path("statuses")) {
             String error = status.path("errors").path(0).path("title").asText(null);
@@ -135,11 +143,22 @@ public class WhatsAppWebhookController {
             case "interactive" -> interactiveText(msg.path("interactive"));
             case "order" -> orderText(msg.path("order"));
             case "image", "video", "document", "audio", "sticker" ->
-                    "[" + sentBy + " " + type + "]" + (msg.path(type).path("caption").isMissingNode() ? ""
+                    "[" + sentBy + " " + mediaLabel(type) + "]" + (msg.path(type).path("caption").isMissingNode() ? ""
                             : " " + msg.path(type).path("caption").asText(""));
             case "location" -> "[Ubicación] " + msg.path("location").path("latitude").asText() + ","
                     + msg.path("location").path("longitude").asText();
             default -> "[" + type + "]";
+        };
+    }
+
+    private static String mediaLabel(String type) {
+        return switch (type) {
+            case "image" -> "una foto";
+            case "video" -> "un video";
+            case "document" -> "un archivo";
+            case "audio" -> "un audio";
+            case "sticker" -> "un sticker";
+            default -> type;
         };
     }
 

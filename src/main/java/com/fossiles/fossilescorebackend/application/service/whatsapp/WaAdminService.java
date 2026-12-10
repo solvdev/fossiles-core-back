@@ -29,6 +29,7 @@ public class WaAdminService {
     private final WaDispatchService dispatch;
     private final WaChatbotService chatbot;
     private final WhatsAppCloudClient client;
+    private final WaMediaService media;
     private final PlatformTransactionManager transactionManager;
 
     // ------------------------------------------------------------------ configuración
@@ -208,8 +209,9 @@ public class WaAdminService {
         guard.assertCanView();
         StringBuilder sql = new StringBuilder("SELECT c.id, c.phone, c.name, c.tags, c.opt_in, c.bot_paused, c.bot_paused_until, c.last_channel, "
                 + "c.platform, c.customer_phone, c.blocked_at, "
-                + "c.last_inbound_at, lm.body AS last_body, lm.direction AS last_direction, lm.created_at AS last_at "
-                + "FROM wa_contact c JOIN LATERAL (SELECT body, direction, created_at FROM wa_message m "
+                + "c.last_inbound_at, lm.body AS last_body, lm.direction AS last_direction, lm.created_at AS last_at, "
+                + "lm.msg_type AS last_type "
+                + "FROM wa_contact c JOIN LATERAL (SELECT body, direction, created_at, msg_type FROM wa_message m "
                 + "WHERE m.contact_id = c.id AND m.status NOT IN ('CANCELADO') ORDER BY m.created_at DESC, m.id DESC LIMIT 1) lm ON TRUE "
                 + "WHERE EXISTS (SELECT 1 FROM wa_message i WHERE i.contact_id = c.id AND i.direction = 'IN')");
         List<Object> args = new ArrayList<>();
@@ -219,6 +221,16 @@ public class WaAdminService {
         }
         sql.append(" ORDER BY lm.created_at DESC LIMIT 300");
         return jdbc.queryForList(sql.toString(), args.toArray());
+    }
+
+    /**
+     * Pulso del chat en vivo: el id del último mensaje guardado (entrante o saliente). La pantalla de Conversaciones lo
+     * consulta cada par de segundos y solo recarga la bandeja y el chat abierto cuando cambia.
+     */
+    public Map<String, Object> conversationsPulse() throws BusinessException {
+        guard.assertCanView();
+        Long last = jdbc.queryForObject("SELECT COALESCE(MAX(id), 0) FROM wa_message", Long.class);
+        return Map.of("lastId", last == null ? 0L : last);
     }
 
     /**
@@ -299,6 +311,43 @@ public class WaAdminService {
         if (text == null || text.isBlank()) {
             throw new BusinessException("Escriba el mensaje.");
         }
+        Map<String, Object> contact = replyTarget(contactId);
+        String phone = (String) contact.get("phone");
+        String channel = contact.get("last_channel") == null ? WaStore.CH_VENTA_LINEA : contact.get("last_channel").toString();
+        WhatsAppCloudClient.SendResult r = client.sendText(dispatch.phoneNumberIdFor(channel), phone, text.trim());
+        store.insertSentText(contactId, phone, channel, WaStore.P_MANUAL, text.trim(), r.messageId(), r.error(), guard.currentUserId());
+        return afterManualReply(contactId, r);
+    }
+
+    /** Foto que manda un asesor (con texto opcional como pie). Mismas reglas de ventana que el texto libre. */
+    public Map<String, Object> replyImage(long contactId, org.springframework.web.multipart.MultipartFile file, String text)
+            throws BusinessException {
+        guard.assertCanView();
+        Map<String, Object> contact = replyTarget(contactId);
+        String phone = (String) contact.get("phone");
+        String channel = contact.get("last_channel") == null ? WaStore.CH_VENTA_LINEA : contact.get("last_channel").toString();
+        String caption = text == null || text.isBlank() ? null : text.trim();
+        String link = media.saveUpload(file);
+        WhatsAppCloudClient.SendResult r = client.sendImage(dispatch.phoneNumberIdFor(channel), phone, link, caption);
+        store.insertSentImage(contactId, phone, channel, WaStore.P_MANUAL, link, caption, r.messageId(), r.error(),
+                guard.currentUserId());
+        return afterManualReply(contactId, r);
+    }
+
+    /** El asesor tomó el chat: el bot no le contesta encima durante ADVISOR_PAUSE_MINUTES. */
+    private Map<String, Object> afterManualReply(long contactId, WhatsAppCloudClient.SendResult r) throws BusinessException {
+        if (!r.ok()) {
+            throw new BusinessException(r.error());
+        }
+        int minutes = settings.getInt(WaSettingsService.ADVISOR_PAUSE_MINUTES, 120);
+        if (minutes > 0) {
+            store.pauseBotUntil(contactId, LocalDateTime.now().plusMinutes(minutes));
+        }
+        return thread(contactId);
+    }
+
+    /** Contacto al que un asesor puede escribirle ahora (ventana de Meta abierta y envío permitido), o el motivo. */
+    private Map<String, Object> replyTarget(long contactId) throws BusinessException {
         Map<String, Object> contact = store.contact(contactId);
         if (contact == null) {
             throw new BusinessException("Contacto no encontrado.");
@@ -313,22 +362,11 @@ public class WaAdminService {
                     ? "Pasaron más de 7 días desde el último mensaje del cliente: Meta ya no deja escribirle por esta red."
                     : "Pasaron más de 24 h desde el último mensaje del cliente: Meta solo permite escribirle con una plantilla.");
         }
-        String channel = contact.get("last_channel") == null ? WaStore.CH_VENTA_LINEA : contact.get("last_channel").toString();
         String blocked = dispatch.blockReason(phone);
         if (blocked != null) {
             throw new BusinessException(blocked + ".");
         }
-        WhatsAppCloudClient.SendResult r = client.sendText(dispatch.phoneNumberIdFor(channel), phone, text.trim());
-        store.insertSentText(contactId, phone, channel, WaStore.P_MANUAL, text.trim(), r.messageId(), r.error(), guard.currentUserId());
-        if (!r.ok()) {
-            throw new BusinessException(r.error());
-        }
-        // La asesora tomó el chat: el bot no le contesta encima durante ADVISOR_PAUSE_MINUTES.
-        int minutes = settings.getInt(WaSettingsService.ADVISOR_PAUSE_MINUTES, 120);
-        if (minutes > 0) {
-            store.pauseBotUntil(contactId, LocalDateTime.now().plusMinutes(minutes));
-        }
-        return thread(contactId);
+        return contact;
     }
 
     /** Pausar / reanudar el bot para un cliente. Reanudar quita REQUIERE_ASESOR. */
