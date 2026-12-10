@@ -168,6 +168,8 @@ public class KioskPosService {
     private final KioskSiteRepository kioskSiteRepository;
     private final KioskSalesSourceResolver kioskSalesSourceResolver;
     private final KioskPosExtraRequestService kioskPosExtraRequestService;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaKioskRemarketingService waKioskRemarketingService;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService waCustomerCodeService;
 
     @Transactional(readOnly = true)
     public KioskPosContextResponse getCurrentContext(
@@ -545,6 +547,18 @@ public class KioskPosService {
                 kiosk.getId(),
                 saleDate
         );
+        // Código de cliente (el de su garantía): solo con el mismo celular. Si no sirve, no se cobra con él.
+        CodeApplication codeApplication = null;
+        if (!entrecueros && !exchangeSale && !Boolean.TRUE.equals(request.getChargeWithoutDiscount())
+                && request.getCustomerCode() != null && !request.getCustomerCode().isBlank()) {
+            codeApplication = applyCustomerCode(discountResolution, preparedLines, subtotal, request.getCustomerCode(),
+                    request.getPhone(), true);
+            if (codeApplication.quote().blocking()) {
+                throw new BusinessException(codeApplication.quote().message());
+            }
+            discountResolution = codeApplication.resolution();
+        }
+        boolean codeReplacedPromotion = codeApplication != null && codeApplication.replacedPromotion();
         BigDecimal discountAmount = discountResolution.discountAmount();
         BigDecimal totalAmount = subtotal.subtract(discountAmount).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
 
@@ -651,7 +665,7 @@ public class KioskPosService {
                                 ? request.getCard2VoucherAmount().setScale(2, RoundingMode.HALF_UP)
                                 : request.getCard2Amount().setScale(2, RoundingMode.HALF_UP))
                         : null)
-                .promotionId(exchangeSale
+                .promotionId(exchangeSale || codeReplacedPromotion
                         ? null
                         : (promotion != null ? promotion.getId() : discountResolution.promotionId()))
                 .promotionName(exchangeSale
@@ -694,6 +708,12 @@ public class KioskPosService {
         }
 
         KioskSaleEntity saved = kioskSaleRepository.save(sale);
+        if (codeApplication != null && codeApplication.quote().applies()) {
+            // Mismo transacción que la venta: si algo falla después, el uso del código tampoco queda.
+            waCustomerCodeService.redeem(codeApplication.quote(),
+                    com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService.CH_KIOSCO,
+                    saved.getId(), saved.getSaleNumber(), totalAmount, codeApplication.codeDiscount(), user.getId());
+        }
         for (KioskPosExtraRequestEntity extraRequest : extraRequestsToMark) {
             kioskPosExtraRequestService.markUsed(extraRequest, saved.getId());
         }
@@ -718,6 +738,12 @@ public class KioskPosService {
                     saleWithoutInvoice ? KioscoInventoryService.ventaSinFacturaReason(saved.getSaleNumber()) : null
             );
         }
+
+        // WhatsApp: factura + garantía y remarketing (corre después del commit; nunca afecta la venta).
+        // El kiosco de prueba también entra (factura del ambiente de pruebas FEL); el modo PRUEBA limita los números.
+        waKioskRemarketingService.onSaleCreated(saved.getId(), saved.getPhone(), safeTrim(request.getWhatsappName()),
+                Boolean.TRUE.equals(request.getWhatsappOffers()), request.getWhatsappGender(),
+                request.getWhatsappBirthDay(), request.getWhatsappBirthMonth());
 
         return toSaleResponse(saved, kiosk, user);
     }
@@ -974,6 +1000,8 @@ public class KioskPosService {
             }
         }
         KioskSaleEntity saved = kioskSaleRepository.save(sale);
+        // Si el celular llega aquí (antes de certificar), la factura + garantía también sale automática.
+        waKioskRemarketingService.onSaleCreated(saved.getId(), saved.getPhone(), null, false);
         return toSaleResponse(saved, kiosk, user);
     }
 
@@ -1288,6 +1316,7 @@ public class KioskPosService {
         sale.setStatus(SALE_STATUS_VOID);
         sale.setFelStatus(sale.getInvoiceId() != null ? "VOID" : sale.getFelStatus());
         KioskSaleEntity saved = kioskSaleRepository.save(sale);
+        waKioskRemarketingService.onSaleVoided(saved.getId());
         return toSaleResponse(saved, kiosk, user);
     }
 
@@ -2435,14 +2464,29 @@ public class KioskPosService {
                 kiosk.getId(),
                 saleDate
         );
+        CodeApplication codeApplication = null;
+        if (request.getCustomerCode() != null && !request.getCustomerCode().isBlank()) {
+            codeApplication = applyCustomerCode(resolution, preparedLines, subtotal, request.getCustomerCode(),
+                    request.getPhone(), false);
+            resolution = codeApplication.resolution();
+        }
+        com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService.Quote codeQuote =
+                codeApplication == null ? null : codeApplication.quote();
 
         return KioskPosPromotionEstimateResponse.builder()
+                .customerCodeApplied(codeQuote == null ? null : codeQuote.applies())
+                .customerCodeDiscount(codeApplication == null ? null : codeApplication.codeDiscount())
+                .customerCodeMessage(codeQuote == null ? null : codeQuote.message())
+                .customerCodeName(codeQuote == null ? null : codeQuote.customerName())
+                .customerCodeBlocking(codeQuote == null ? null : codeQuote.blocking())
                 .subtotal(subtotal.setScale(2, RoundingMode.HALF_UP))
                 .discountAmount(resolution.discountAmount())
                 .totalAmount(subtotal.subtract(resolution.discountAmount()).max(BigDecimal.ZERO)
                         .setScale(2, RoundingMode.HALF_UP))
                 .autoApplied(resolution.autoApplied())
-                .promotionId(promotion != null ? promotion.getId() : resolution.promotionId())
+                .promotionId(codeApplication != null && codeApplication.replacedPromotion()
+                        ? null
+                        : (promotion != null ? promotion.getId() : resolution.promotionId()))
                 .promotionName(resolution.promotionName())
                 .manualDiscountPercent(request.getManualDiscountPercent())
                 .lines(toLineDiscountResponses(preparedLines, resolution))
@@ -5733,6 +5777,115 @@ public class KioskPosService {
         String lineNote(int index) {
             return lineNotes != null && index < lineNotes.size() ? lineNotes.get(index) : null;
         }
+    }
+
+    /** Resultado de aplicar el código de cliente sobre el descuento que ya traía la venta. */
+    record CodeApplication(
+            DiscountResolution resolution,
+            com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService.Quote quote,
+            /** Parte del descuento que puso el código (0 si no aplicó). */
+            BigDecimal codeDiscount,
+            /** No se combina con promociones y el código daba más: queda solo el código. */
+            boolean replacedPromotion
+    ) {}
+
+    /**
+     * Código de cliente sobre la venta. Si CODE_COMBINES_PROMOS, se suma a la promoción (calculado sobre lo que queda
+     * después de ella); si no, queda el que dé más descuento. El descuento del código se reparte entre las líneas que
+     * aceptan descuento (no precio final, no empaque, no complementos): así sale por línea en la factura.
+     */
+    private CodeApplication applyCustomerCode(
+            DiscountResolution base,
+            List<PreparedLine> lines,
+            BigDecimal subtotal,
+            String code,
+            String phone,
+            boolean lock
+    ) {
+        com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService codes = waCustomerCodeService;
+        BigDecimal promo = base.discountAmount() == null ? BigDecimal.ZERO : base.discountAmount();
+        BigDecimal eligible = eligibleDiscountSubtotal(lines);
+        boolean combines = codes.combinesWithPromos();
+        BigDecimal codeBase = combines ? eligible.subtract(promo).max(BigDecimal.ZERO) : eligible;
+        BigDecimal purchase = subtotal.subtract(promo).max(BigDecimal.ZERO);
+        com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService.Quote quote =
+                codes.quote(code, phone, com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService.CH_KIOSCO,
+                        codeBase, purchase, lock);
+        if (!quote.applies()) {
+            return new CodeApplication(base, quote, BigDecimal.ZERO, false);
+        }
+        BigDecimal codeDiscount = quote.discount();
+        String codeLabel = "Código cliente " + quote.code();
+        if (!combines && promo.signum() > 0) {
+            if (codeDiscount.compareTo(promo) <= 0) {
+                // La promoción da igual o más: se queda la promoción y el código sirve para otra compra.
+                var notBetter = new com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService.Quote(
+                        false, false, quote.code(), BigDecimal.ZERO,
+                        "La promoción de esta compra da más descuento (Q " + promo.setScale(2, RoundingMode.HALF_UP)
+                                + "): el código " + quote.code() + " no se usa y queda para otra compra.",
+                        quote.warrantyId(), quote.contactId(), quote.customerName());
+                return new CodeApplication(base, notBetter, BigDecimal.ZERO, false);
+            }
+            List<BigDecimal> shares = distributeCodeDiscount(lines, codeDiscount);
+            List<String> notes = new ArrayList<>();
+            for (BigDecimal share : shares) {
+                notes.add(share != null && share.signum() > 0 ? codeLabel : null);
+            }
+            DiscountResolution onlyCode = new DiscountResolution(codeDiscount.min(subtotal), null, codeLabel, false,
+                    shares, notes, null);
+            return new CodeApplication(onlyCode, quote, codeDiscount, true);
+        }
+        BigDecimal total = promo.add(codeDiscount).min(subtotal).setScale(2, RoundingMode.HALF_UP);
+        List<BigDecimal> lineDiscounts = null;
+        List<String> lineNotes = null;
+        if (base.lineDiscounts() != null || promo.signum() == 0) {
+            List<BigDecimal> shares = distributeCodeDiscount(lines, codeDiscount);
+            lineDiscounts = new ArrayList<>();
+            lineNotes = new ArrayList<>();
+            for (int i = 0; i < lines.size(); i++) {
+                BigDecimal prev = base.lineDiscount(i) == null ? BigDecimal.ZERO : base.lineDiscount(i);
+                BigDecimal share = shares.get(i) == null ? BigDecimal.ZERO : shares.get(i);
+                lineDiscounts.add(prev.add(share).signum() > 0 ? prev.add(share) : base.lineDiscount(i));
+                String prevNote = base.lineNote(i);
+                lineNotes.add(share.signum() > 0
+                        ? (prevNote == null || prevNote.isBlank() ? codeLabel : prevNote + " + " + codeLabel)
+                        : prevNote);
+            }
+        }
+        String name = base.promotionName() == null || base.promotionName().isBlank()
+                ? codeLabel
+                : base.promotionName() + " + " + codeLabel;
+        DiscountResolution combined = new DiscountResolution(total, base.promotionId(), name, base.autoApplied(),
+                lineDiscounts, lineNotes, base.ruleSnapshot());
+        return new CodeApplication(combined, quote, codeDiscount, false);
+    }
+
+    /** Reparte el descuento del código entre las líneas que aceptan descuento, en proporción a su monto. */
+    private List<BigDecimal> distributeCodeDiscount(List<PreparedLine> lines, BigDecimal discount) {
+        List<PreparedLine> eligible = filterDiscountEligibleLines(lines);
+        BigDecimal base = eligible.stream().map(PreparedLine::discountableTotal).reduce(BigDecimal.ZERO, BigDecimal::add);
+        List<BigDecimal> shares = new ArrayList<>();
+        int lastEligible = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            if (eligible.contains(lines.get(i))) {
+                lastEligible = i;
+            }
+        }
+        BigDecimal assigned = BigDecimal.ZERO;
+        for (int i = 0; i < lines.size(); i++) {
+            PreparedLine line = lines.get(i);
+            if (!eligible.contains(line) || base.signum() <= 0) {
+                shares.add(null);
+                continue;
+            }
+            BigDecimal share = i == lastEligible
+                    ? discount.subtract(assigned)
+                    : discount.multiply(line.discountableTotal()).divide(base, 2, RoundingMode.HALF_UP);
+            share = share.max(BigDecimal.ZERO).min(line.discountableTotal());
+            assigned = assigned.add(share);
+            shares.add(share.setScale(2, RoundingMode.HALF_UP));
+        }
+        return shares;
     }
 
     record TieredDiscountResult(

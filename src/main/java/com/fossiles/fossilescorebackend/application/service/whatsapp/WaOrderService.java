@@ -1,0 +1,263 @@
+package com.fossiles.fossilescorebackend.application.service.whatsapp;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fossiles.fossilescorebackend.application.dto.request.OnlineSaleRequest;
+import com.fossiles.fossilescorebackend.application.dto.response.OnlineSaleResponse;
+import com.fossiles.fossilescorebackend.application.exception.BusinessException;
+import com.fossiles.fossilescorebackend.application.service.OnlineSaleService;
+import com.fossiles.fossilescorebackend.infrastructure.util.SecurityUtil;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+
+import java.sql.PreparedStatement;
+import java.sql.Statement;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Pedidos que toma el bot (wa_order) y su paso a Ventas en línea.
+ * - Contra entrega con el modo de envío en LIVE: se crea la venta de una vez (PENDIENTE, como cualquier venta nueva).
+ * - Depósito y VisaLink (y todo lo de modo TEST): quedan en BORRADOR. El asesor los ve arriba de Ventas en línea, pone
+ *   el número de boleta o de autorización y al confirmar se crea la venta con DEPOSITO_LISTO / VISALINK_PAGADO.
+ * Mientras es borrador no existe en online_sale: no entra a producción, al libro, a FEL ni a ningún reporte.
+ */
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class WaOrderService {
+
+    static final ZoneId GT = ZoneId.of("America/Guatemala");
+    static final Set<String> METHODS = Set.of("CONTRA_ENTREGA", "DEPOSITO", "VISALINK");
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    private final JdbcTemplate jdbc;
+    private final WaSettingsService settings;
+    private final OnlineSaleService onlineSales;
+    private final SecurityUtil securityUtil;
+
+    /** Resultado de guardar un pedido del bot: id en wa_order y, si se creó, la venta. */
+    public record Saved(long orderId, Long saleId, String saleNumber, String error) {
+    }
+
+    // ------------------------------------------------------------------ desde el bot
+
+    public Saved saveFromBot(long contactId, String phone, WaBotTools.BotOrder order) {
+        boolean live = "LIVE".equalsIgnoreCase(settings.get(WaSettingsService.SEND_MODE).trim());
+        String data;
+        try {
+            data = JSON.writeValueAsString(order);
+        } catch (Exception ex) {
+            data = "{}";
+        }
+        String payload = data;
+        KeyHolder key = new GeneratedKeyHolder();
+        jdbc.update(con -> {
+            PreparedStatement ps = con.prepareStatement("INSERT INTO wa_order (contact_id, phone, status, payment_method, "
+                    + "customer_name, data, total, test_mode) VALUES (?, ?, 'BORRADOR', ?, ?, ?, ?, ?)", Statement.RETURN_GENERATED_KEYS);
+            ps.setLong(1, contactId);
+            ps.setString(2, phone);
+            ps.setString(3, order.paymentMethod());
+            ps.setString(4, cut(order.customerName(), 160));
+            ps.setString(5, payload);
+            ps.setBigDecimal(6, order.total());
+            ps.setBoolean(7, !live);
+            return ps;
+        }, key);
+        long id = ((Number) key.getKeys().get("id")).longValue();
+        if (!live || !"CONTRA_ENTREGA".equals(order.paymentMethod())) {
+            return new Saved(id, null, null, null);
+        }
+        try {
+            OnlineSaleResponse sale = createSale(id, order, "CONTRA_ENTREGA", null);
+            return new Saved(id, sale.getId(), sale.getSaleNumber(), null);
+        } catch (Exception ex) {
+            log.warn("Pedido del bot {}: no se pudo crear la venta contra entrega: {}", id, ex.getMessage());
+            jdbc.update("UPDATE wa_order SET status = 'BORRADOR', error = ? WHERE id = ?", ex.getMessage(), id);
+            return new Saved(id, null, null, ex.getMessage());
+        }
+    }
+
+    // ------------------------------------------------------------------ para el asesor (Ventas en línea)
+
+    public List<Map<String, Object>> list(String status) {
+        if (!settings.tablesReady() || !tableExists()) {
+            return List.of();
+        }
+        String st = status == null || status.isBlank() ? "BORRADOR" : status.trim().toUpperCase();
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT o.id, o.contact_id, o.phone, o.status, o.payment_method, "
+                + "o.customer_name, o.data, o.total, o.test_mode, o.online_sale_id, o.reference, o.note, o.error, o.created_at, "
+                + "o.resolved_at, s.sale_number FROM wa_order o LEFT JOIN online_sale s ON s.id = o.online_sale_id "
+                + "WHERE o.status = ? ORDER BY o.created_at DESC LIMIT 100", st);
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> r : rows) {
+            Map<String, Object> m = new LinkedHashMap<>(r);
+            try {
+                m.put("data", JSON.readValue(String.valueOf(r.get("data")), Map.class));
+            } catch (Exception ex) {
+                m.put("data", Map.of());
+            }
+            out.add(m);
+        }
+        return out;
+    }
+
+    /**
+     * El asesor confirma el pago: crea la venta en línea. reference = número de boleta o de autorización de VisaLink
+     * (obligatorio salvo contra entrega). method permite corregir la forma de pago si el cliente cambió de idea.
+     */
+    public Map<String, Object> confirm(long id, String method, String reference) throws BusinessException {
+        Map<String, Object> row = row(id);
+        String chosen = method == null || method.isBlank() ? String.valueOf(row.get("payment_method")) : method.trim().toUpperCase();
+        if (!METHODS.contains(chosen)) {
+            throw new BusinessException("Forma de pago no válida.");
+        }
+        String ref = reference == null ? "" : reference.trim();
+        if (!"CONTRA_ENTREGA".equals(chosen) && ref.isEmpty()) {
+            throw new BusinessException("DEPOSITO".equals(chosen)
+                    ? "Escribe el número de boleta o de la transferencia." : "Escribe el número de autorización de VisaLink.");
+        }
+        // Solo uno lo confirma: si dos asesores le dan a la vez, el segundo recibe el aviso.
+        int taken = jdbc.update("UPDATE wa_order SET status = 'CREANDO' WHERE id = ? AND status = 'BORRADOR'", id);
+        if (taken == 0) {
+            throw new BusinessException("Este pedido ya fue confirmado o descartado. Actualiza la lista.");
+        }
+        WaBotTools.BotOrder order;
+        try {
+            order = JSON.readValue(String.valueOf(row.get("data")), WaBotTools.BotOrder.class);
+        } catch (Exception ex) {
+            jdbc.update("UPDATE wa_order SET status = 'BORRADOR' WHERE id = ?", id);
+            throw new BusinessException("No se pudo leer el pedido: " + ex.getMessage());
+        }
+        try {
+            OnlineSaleResponse sale = createSale(id, order, chosen, ref.isEmpty() ? null : cut(ref, 80));
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("orderId", id);
+            out.put("saleId", sale.getId());
+            out.put("saleNumber", sale.getSaleNumber());
+            return out;
+        } catch (Exception ex) {
+            jdbc.update("UPDATE wa_order SET status = 'BORRADOR', error = ? WHERE id = ?", ex.getMessage(), id);
+            throw new BusinessException("No se pudo crear la venta: " + ex.getMessage());
+        }
+    }
+
+    public void discard(long id, String reason) throws BusinessException {
+        row(id);
+        int n = jdbc.update("UPDATE wa_order SET status = 'DESCARTADO', note = ?, resolved_at = NOW(), resolved_by = ? "
+                + "WHERE id = ? AND status = 'BORRADOR'", reason == null ? null : reason.trim(), securityUtil.getCurrentUserId(), id);
+        if (n == 0) {
+            throw new BusinessException("Este pedido ya fue confirmado o descartado. Actualiza la lista.");
+        }
+    }
+
+    // ------------------------------------------------------------------ crear la venta
+
+    private OnlineSaleResponse createSale(long orderId, WaBotTools.BotOrder order, String method, String reference) {
+        List<OnlineSaleRequest.SaleItemRequest> items = new ArrayList<>();
+        List<String> colorsWithoutId = new ArrayList<>();
+        for (WaBotTools.BotOrderItem it : order.items()) {
+            items.add(OnlineSaleRequest.SaleItemRequest.builder()
+                    .productId(it.productId())
+                    .productCode(it.code())
+                    .productName(it.name())
+                    .colorId(it.colorId())
+                    .colorName(it.colorName())
+                    .size(it.size())
+                    .quantity(it.quantity())
+                    .unitPrice(it.unitPrice())
+                    .build());
+            if (it.colorId() == null && it.colorName() != null) {
+                colorsWithoutId.add(it.name() + " " + it.colorName());
+            }
+        }
+        StringBuilder obs = new StringBuilder("Pedido del bot de WhatsApp #").append(orderId).append('.');
+        if (order.directions() != null) {
+            obs.append(" Indicaciones: ").append(order.directions()).append('.');
+        }
+        if (order.notes() != null) {
+            obs.append(" Notas: ").append(order.notes()).append('.');
+        }
+        if ("VERIFICADO".equals(order.nitStatus()) && order.invoiceName() != null) {
+            obs.append(" Factura a nombre de ").append(order.invoiceName()).append(" (NIT verificado en SAT).");
+        } else if ("SIN_VERIFICAR".equals(order.nitStatus())) {
+            obs.append(" NIT sin verificar en SAT: revisarlo antes de facturar.");
+        }
+        if (!colorsWithoutId.isEmpty()) {
+            obs.append(" Color a revisar: ").append(String.join(", ", colorsWithoutId)).append('.');
+        }
+        String address = order.address();
+        if (order.department() != null) {
+            address = (address == null ? "" : address + ", ") + order.department();
+        }
+        String paymentMethod = switch (method) {
+            case "DEPOSITO" -> "DEPOSITO_LISTO";
+            case "VISALINK" -> "VISALINK_PAGADO";
+            default -> "CONTRA_ENTREGA";
+        };
+        String channel = settings.get(WaSettingsService.ORDER_SOCIAL_NETWORK).trim();
+        OnlineSaleRequest req = OnlineSaleRequest.builder()
+                .customerName(order.customerName())
+                .address(address)
+                .phone(localPhone(order.phone() != null ? order.phone() : phoneOf(orderId)))
+                .phone2(localPhone(order.phone2()))
+                .packaging(order.giftWrap())
+                .paymentMethod(paymentMethod)
+                .paymentAuthorization(reference)
+                .invoiceTaxId(order.nit() == null || order.nit().isBlank() ? "CF" : order.nit())
+                .email(order.email())
+                .socialNetwork(channel.isEmpty() ? "WHATSAPP" : channel)
+                .saleDate(LocalDate.now(GT))
+                .observations(obs.toString())
+                .items(items)
+                .build();
+        OnlineSaleResponse sale = onlineSales.create(req);
+        jdbc.update("UPDATE wa_order SET status = 'VENTA_CREADA', payment_method = ?, online_sale_id = ?, reference = ?, "
+                        + "error = NULL, resolved_at = NOW(), resolved_by = ? WHERE id = ?",
+                method, sale.getId(), reference, securityUtil.getCurrentUserId(), orderId);
+        return sale;
+    }
+
+    private String phoneOf(long orderId) {
+        List<String> phones = jdbc.queryForList("SELECT phone FROM wa_order WHERE id = ?", String.class, orderId);
+        return phones.isEmpty() ? null : phones.get(0);
+    }
+
+    /** Ventas en línea guarda el celular de 8 dígitos: 50255551234 → 55551234. */
+    static String localPhone(String phone) {
+        if (phone == null) {
+            return null;
+        }
+        String digits = phone.replaceAll("[^0-9]", "");
+        if (digits.length() == 11 && digits.startsWith("502")) {
+            return digits.substring(3);
+        }
+        return digits.isEmpty() ? null : digits;
+    }
+
+    private Map<String, Object> row(long id) throws BusinessException {
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM wa_order WHERE id = ?", id);
+        if (rows.isEmpty()) {
+            throw new BusinessException("No existe ese pedido.");
+        }
+        return rows.get(0);
+    }
+
+    private boolean tableExists() {
+        Boolean exists = jdbc.queryForObject("SELECT to_regclass('wa_order') IS NOT NULL", Boolean.class);
+        return Boolean.TRUE.equals(exists);
+    }
+
+    private static String cut(String value, int max) {
+        return value == null || value.length() <= max ? value : value.substring(0, max);
+    }
+}
