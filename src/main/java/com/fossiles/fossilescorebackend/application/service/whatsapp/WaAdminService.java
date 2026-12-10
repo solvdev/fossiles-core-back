@@ -664,6 +664,11 @@ public class WaAdminService {
         return jdbc.queryForList("SELECT id, code, name FROM product_category ORDER BY name");
     }
 
+    public List<Map<String, Object>> lookupKiosks() throws BusinessException {
+        guard.assertCanView();
+        return jdbc.queryForList("SELECT id, code, name FROM locations WHERE categoria = 'KIOSKO' ORDER BY name");
+    }
+
     public Map<String, Object> testBot(Map<String, Object> body) throws BusinessException {
         guard.assertCanEdit();
         List<Map<String, String>> conversation = new ArrayList<>();

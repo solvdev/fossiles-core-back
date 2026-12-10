@@ -215,8 +215,9 @@ public class KioskPosController {
 
     /** Reglas vigentes del descuento con código (para mostrarlas en el POS). */
     @GetMapping("/customer-codes/rules")
-    public ResponseEntity<java.util.Map<String, Object>> customerCodeRules() {
-        return ResponseEntity.ok(customerCodes.rules());
+    public ResponseEntity<java.util.Map<String, Object>> customerCodeRules(
+            @RequestParam(required = false) Long kioskLocationId) {
+        return ResponseEntity.ok(kioskLocationId == null ? customerCodes.rules() : customerCodes.rules(kioskLocationId));
     }
 
     /** Simulador: calcula una promoción (guardada, borrador o sin guardar) sin vender nada. */
