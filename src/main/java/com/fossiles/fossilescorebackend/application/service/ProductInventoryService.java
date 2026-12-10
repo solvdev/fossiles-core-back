@@ -420,6 +420,37 @@ public class ProductInventoryService {
         return out;
     }
 
+    /** Salida neta de un documento por producto, sumando sus bodegas, colores y tallas. */
+    @Transactional(readOnly = true)
+    public Map<Long, BigDecimal> netOutflowByProduct(String referenceType, Long referenceId) {
+        Map<Long, BigDecimal> byProduct = new HashMap<>();
+        for (NetOutflow outflow : netOutflowsByLocation(referenceType, referenceId)) {
+            byProduct.merge(outflow.productId(), outflow.quantity(), BigDecimal::add);
+        }
+        return byProduct;
+    }
+
+    /**
+     * Piezas producidas de una venta en línea que «Preparar envío» ya sacó del inventario, por producto: lo
+     * preparado menos lo que la venta pidió despachar desde inventario ({@code dispatchRouteQtyByProduct}).
+     * En una venta mixta lo preparado es solo la línea de inventario, así que la pieza producida no queda
+     * cubierta y debe descontarse al despachar.
+     */
+    @Transactional(readOnly = true)
+    public Map<Long, BigDecimal> producedUnitsCoveredByPrepare(
+            Long onlineSaleId, Map<Long, BigDecimal> dispatchRouteQtyByProduct) {
+        Map<Long, BigDecimal> covered = new HashMap<>();
+        for (Map.Entry<Long, BigDecimal> prepared : netOutflowByProduct(REF_ONLINE_SALE_PREPARE, onlineSaleId).entrySet()) {
+            BigDecimal fromStock = dispatchRouteQtyByProduct == null ? BigDecimal.ZERO
+                    : dispatchRouteQtyByProduct.getOrDefault(prepared.getKey(), BigDecimal.ZERO);
+            BigDecimal surplus = prepared.getValue().subtract(fromStock);
+            if (surplus.signum() > 0) {
+                covered.put(prepared.getKey(), surplus);
+            }
+        }
+        return covered;
+    }
+
     /** Bodega PT (producto terminado). */
     public LocationEntity getBodegaPtLocation() throws BusinessException {
         return requireBodegaPtLocation();

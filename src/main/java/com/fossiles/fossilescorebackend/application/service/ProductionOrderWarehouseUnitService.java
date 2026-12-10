@@ -1112,7 +1112,10 @@ public class ProductionOrderWarehouseUnitService {
                     "PRODUCTION_ORDER_WH_UNIT",
                     unit.getId(),
                     receiptRefNumber,
-                    "Recepción pieza " + unit.getUnitLabel()
+                    "Recepción pieza " + unit.getUnitLabel(),
+                    // Con la talla, el kardex por talla del cincho cuadra con su entrada.
+                    sizeKey != null && !sizeKey.isBlank() ? sizeKey : null,
+                    null
             );
         }
         unit.setReceiptStatus(STATUS_RECEIVED);
@@ -1152,8 +1155,20 @@ public class ProductionOrderWarehouseUnitService {
         if (!"ENVIADO".equals(status) && !"ENTREGADO".equals(status)) {
             return;
         }
-        // Si «Preparar envío» ya sacó la venta completa del inventario, esta pieza ya está descontada.
-        if (productInventoryService.hasNetOutboundForReference(ProductInventoryService.REF_ONLINE_SALE_PREPARE, saleId)) {
+        // Si «Preparar envío» ya sacó esta pieza del inventario, ya está descontada. En una venta mixta lo
+        // preparado es solo la línea de inventario: la pieza producida no queda cubierta y sí se descuenta.
+        Map<Long, BigDecimal> fromStockByProduct = new HashMap<>();
+        for (OnlineSaleItemEntity saleItem : onlineSaleItemRepository.findByOnlineSaleIdOrderByIdAsc(saleId)) {
+            if (saleItem.getProductId() != null && saleItem.getFulfillmentRoute() != null
+                    && "DISPATCH".equalsIgnoreCase(saleItem.getFulfillmentRoute().trim())) {
+                int qty = saleItem.getQuantity() != null ? saleItem.getQuantity() : 1;
+                if (qty > 0) {
+                    fromStockByProduct.merge(saleItem.getProductId(), BigDecimal.valueOf(qty), BigDecimal::add);
+                }
+            }
+        }
+        if (productInventoryService.producedUnitsCoveredByPrepare(saleId, fromStockByProduct)
+                .getOrDefault(item.getProductId(), BigDecimal.ZERO).compareTo(BigDecimal.ONE) >= 0) {
             return;
         }
         String ref = sale.getShipmentNumber() != null && !sale.getShipmentNumber().isBlank()
