@@ -27,6 +27,7 @@ public class WaAdminService {
     private final WaSettingsService settings;
     private final WaStore store;
     private final WaDispatchService dispatch;
+    private final WaKioskRemarketingService kioskRemarketing;
     private final WaChatbotService chatbot;
     private final WhatsAppCloudClient client;
     private final WaMediaService media;
@@ -621,6 +622,16 @@ public class WaAdminService {
         guard.assertCanEdit();
         jdbc.update("DELETE FROM wa_cross_sell_rule WHERE id = ?", id);
         return rules();
+    }
+
+    /** Manda la factura + garantía de una venta ya certificada (p. ej. certificada con el envío apagado). */
+    public List<Map<String, Object>> resendWarranty(long id) throws BusinessException {
+        guard.assertCanEdit();
+        String problem = kioskRemarketing.resendInvoice(id);
+        if (problem != null) {
+            throw new BusinessException(problem);
+        }
+        return warranties(null);
     }
 
     public List<Map<String, Object>> warranties(String search) throws BusinessException {
