@@ -4,7 +4,11 @@
 -- Correr DESPUÉS de que Meta apruebe la plantilla `oferta_navidad` (4 variables: nombre, lo que compró,
 -- lo que se le ofrece, vigencia). Si se corre antes, las ofertas quedan FALLIDAS por plantilla inexistente.
 --
--- Van con prioridad 1-4, así ganan sobre las reglas normales (10-40) mientras estén activas.
+-- Son generales, como la promoción: aplican a cualquier compra y a cualquier público (el sistema elige
+-- para dama, caballero o niño según lo que se llevó el cliente).
+--   1. Compró un cincho      → se le sugiere una billetera.
+--   2. Compró cualquier cosa → se le sugiere un cincho.
+-- Van con prioridad 1-2, así ganan sobre las reglas normales (10-40) mientras estén activas.
 -- La oferta sale 2 días después de la compra, para que llegue antes del 31.
 -- Se puede correr más de una vez: no duplica.
 
@@ -12,17 +16,16 @@ BEGIN;
 
 INSERT INTO wa_cross_sell_rule (name, source_category_id, source_audience, target_category_id, delay_days, delay_unit,
                                 offer_text, template_name, active, priority, created_at, updated_at)
-SELECT v.name, src.id, v.audience, dst.id, 2, 'DIAS',
+SELECT v.name, src.id, NULL, dst.id, 2, 'DIAS',
        'Vale hasta el 31 de diciembre en todos los kioscos Fossiles.', 'oferta_navidad', TRUE, v.priority, NOW(), NOW()
 FROM (VALUES
-    ('Navidad: billetera → cincho (dama)',      'BILLETERAS PARA CABALLERO Y DAMA', 'CINCHOS', 'DAMA', 1),
-    ('Navidad: billetera → cincho (caballero)', 'BILLETERAS PARA CABALLERO Y DAMA', 'CINCHOS', 'CABALLERO', 2),
-    ('Navidad: cincho → billetera (dama)',      'CINCHOS', 'BILLETERAS PARA CABALLERO Y DAMA', 'DAMA', 3),
-    ('Navidad: cincho → billetera (caballero)', 'CINCHOS', 'BILLETERAS PARA CABALLERO Y DAMA', 'CABALLERO', 4)
-) AS v(name, source_category, target_category, audience, priority)
-JOIN product_category src ON UPPER(src.name) = v.source_category
+    ('Navidad: compró cincho → billetera',        'CINCHOS', 'BILLETERAS PARA CABALLERO Y DAMA', 1),
+    ('Navidad: cualquier compra → cincho',        NULL,      'CINCHOS', 2)
+) AS v(name, source_category, target_category, priority)
+LEFT JOIN product_category src ON UPPER(src.name) = v.source_category
 JOIN product_category dst ON UPPER(dst.name) = v.target_category
-WHERE NOT EXISTS (SELECT 1 FROM wa_cross_sell_rule r WHERE r.name = v.name);
+WHERE (v.source_category IS NULL OR src.id IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM wa_cross_sell_rule r WHERE r.name = v.name);
 
 SELECT priority, name, source_audience, delay_days, delay_unit, template_name, active
 FROM wa_cross_sell_rule ORDER BY priority, id;
