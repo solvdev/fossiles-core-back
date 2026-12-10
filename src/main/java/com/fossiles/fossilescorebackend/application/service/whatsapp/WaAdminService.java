@@ -437,6 +437,31 @@ public class WaAdminService {
         if (body.containsKey("tags")) {
             store.setTags(contactId, WaCampaignService.splitTags(str(body.get("tags"))));
         }
+        if (body.containsKey("gender")) {
+            String gender = str(body.get("gender"));
+            if (gender == null) {
+                store.clearProfile(contactId, true, false);
+            } else if (WaStore.normalizeGender(gender) == null) {
+                throw new BusinessException("El sexo debe ser HOMBRE o MUJER.");
+            } else {
+                store.setProfile(contactId, gender, null, null);
+            }
+        }
+        if (body.containsKey("birthDay") || body.containsKey("birthMonth")) {
+            Integer day = intOrNull(body.get("birthDay"));
+            Integer month = intOrNull(body.get("birthMonth"));
+            if (day == null && month == null) {
+                store.clearProfile(contactId, false, true);
+            } else if (!WaStore.validBirthday(day, month)) {
+                throw new BusinessException("El cumpleaños necesita un día y un mes válidos.");
+            } else {
+                store.setProfile(contactId, null, day, month);
+            }
+        }
+        if (body.containsKey("tags")) {
+            // Si alguien quitó a mano HOMBRE / MUJER / CUMPLE_MM, vuelven a salir de los datos guardados.
+            store.syncProfileTags(contactId);
+        }
         if (body.get("optIn") instanceof Boolean optIn) {
             if (optIn) {
                 jdbc.update("UPDATE wa_contact SET opt_in = TRUE, opt_in_at = COALESCE(opt_in_at, ?), "
@@ -673,6 +698,17 @@ public class WaAdminService {
 
     private static boolean notBlank(String v) {
         return v != null && !v.isBlank();
+    }
+
+    private static Integer intOrNull(Object v) {
+        if (v == null || v.toString().isBlank()) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(v.toString().trim());
+        } catch (NumberFormatException ex) {
+            return -1;
+        }
     }
 
     private static String str(Object v) {
