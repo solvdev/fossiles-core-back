@@ -2440,7 +2440,8 @@ public class TaskController {
 
         for (ProductionOrderEntity po : onlineSaleOrders) {
             // Solo procesar órdenes que no tienen tareas todavía
-            List<TaskEntity> existingTasks = taskRepository.findByProductionOrderId(po.getId());
+            // Cuenta también la tarea de otra orden que ya lleva sus líneas como extra (Armar el día).
+            List<TaskEntity> existingTasks = findTasksLinkedToProductionOrder(po.getId());
             if (!existingTasks.isEmpty()) {
                 continue; // Ya tiene tareas, saltarla
             }
