@@ -80,7 +80,7 @@ public class WaKioskRemarketingService {
             afterCommit("perfil venta " + saleId, () -> {
                 List<Long> ids = jdbc.queryForList("SELECT id FROM wa_contact WHERE phone = ?", Long.class,
                         WaPhone.normalize(phone));
-                if (!ids.isEmpty()) {
+                if (!ids.isEmpty() && kioskAllowed(saleHeader(saleId))) {
                     store.setProfile(ids.get(0), gender, birthDay, birthMonth, false);
                 }
             });
@@ -139,6 +139,10 @@ public class WaKioskRemarketingService {
         String phone = WaPhone.normalize(rawPhone);
         Map<String, Object> sale = saleHeader(saleId);
         if (sale == null || phone == null) {
+            return;
+        }
+        // Piloto: fuera de los kioscos habilitados no se crea contacto, garantía ni mensajes.
+        if (!kioskAllowed(sale)) {
             return;
         }
         // Las ventas del kiosco de prueba también mandan factura (la del ambiente de pruebas FEL) + garantía; el modo
@@ -445,10 +449,14 @@ public class WaKioskRemarketingService {
 
     // ------------------------------------------------------------------ consultas
 
+    private boolean kioskAllowed(Map<String, Object> sale) {
+        return sale != null && settings.kioskAllowed(sale.get("kiosk_location_id") instanceof Number n ? n.longValue() : null);
+    }
+
     private Map<String, Object> saleHeader(Long saleId) {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT s.id, s.sale_number, s.sale_date, s.customer_name, s.customer_tax_id, s.total_amount, s.phone, s.test_sale, "
-                        + "s.fel_status, s.fel_uuid, s.fel_serie, s.fel_numero, l.code AS kiosk_code, l.name AS kiosk_name "
+                        + "s.fel_status, s.fel_uuid, s.fel_serie, s.fel_numero, s.kiosk_location_id, l.code AS kiosk_code, l.name AS kiosk_name "
                         + "FROM kiosk_sale s LEFT JOIN locations l ON l.id = s.kiosk_location_id WHERE s.id = ?", saleId);
         return rows.isEmpty() ? null : rows.get(0);
     }

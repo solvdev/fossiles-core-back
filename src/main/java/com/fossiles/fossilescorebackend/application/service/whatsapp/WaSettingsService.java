@@ -62,6 +62,8 @@ public class WaSettingsService {
     public static final String CROSS_SELL_ENABLED = "CROSS_SELL_ENABLED";
     public static final String CROSS_SELL_DELAY_DAYS = "CROSS_SELL_DELAY_DAYS";
     public static final String CROSS_SELL_SEND_HOUR = "CROSS_SELL_SEND_HOUR";
+    /** Kioscos donde funciona el módulo (ids de locations separados por coma). Vacío = todos. */
+    public static final String KIOSK_PILOT_IDS = "KIOSK_PILOT_IDS";
     public static final String CROSS_SELL_TEMPLATE = "CROSS_SELL_TEMPLATE";
     public static final String CROSS_SELL_TEMPLATE_LANG = "CROSS_SELL_TEMPLATE_LANG";
     // --- Chatbot IA ---------------------------------------------------------------------------------------------
@@ -215,6 +217,7 @@ public class WaSettingsService {
         DEFAULTS.put(CROSS_SELL_ENABLED, "false");
         DEFAULTS.put(CROSS_SELL_DELAY_DAYS, "7");
         DEFAULTS.put(CROSS_SELL_SEND_HOUR, "11");
+        DEFAULTS.put(KIOSK_PILOT_IDS, "");
         DEFAULTS.put(CROSS_SELL_TEMPLATE, "oferta_combina");
         DEFAULTS.put(CROSS_SELL_TEMPLATE_LANG, "es");
         DEFAULTS.put(AI_ENABLED, "false");
@@ -291,6 +294,23 @@ public class WaSettingsService {
             return DEFAULTS.getOrDefault(key, "");
         }
         return values.get(0);
+    }
+
+    /** ¿El módulo funciona en este kiosco? Con la lista vacía funciona en todos. */
+    public boolean kioskAllowed(Long kioskLocationId) {
+        String raw = get(KIOSK_PILOT_IDS);
+        if (raw == null || raw.isBlank()) {
+            return true;
+        }
+        if (kioskLocationId == null) {
+            return false;
+        }
+        for (String part : raw.split(",")) {
+            if (part.trim().equals(String.valueOf(kioskLocationId))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public boolean getBool(String key) {

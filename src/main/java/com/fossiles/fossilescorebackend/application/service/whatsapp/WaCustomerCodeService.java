@@ -115,9 +115,19 @@ public class WaCustomerCodeService {
     }
 
     public Map<String, Object> rules() {
+        return rules(null, false);
+    }
+
+    /** Reglas para el POS de un kiosco: fuera de los kioscos habilitados el cobro queda como antes de WhatsApp. */
+    public Map<String, Object> rules(Long kioskLocationId) {
+        return rules(kioskLocationId, true);
+    }
+
+    private Map<String, Object> rules(Long kioskLocationId, boolean forKiosk) {
         Map<String, Object> r = new LinkedHashMap<>();
         // Qué muestra el POS: sin tablas o con el envío apagado, el cobro queda como antes de WhatsApp.
-        boolean active = settings.tablesReady() && !"OFF".equals(settings.sendMode());
+        boolean active = settings.tablesReady() && !"OFF".equals(settings.sendMode())
+                && (!forKiosk || settings.kioskAllowed(kioskLocationId));
         r.put("active", active);
         r.put("invoiceActive", active && settings.getBool(WaSettingsService.INVOICE_ENABLED));
         r.put("offersActive", active && settings.getBool(WaSettingsService.CROSS_SELL_ENABLED));
