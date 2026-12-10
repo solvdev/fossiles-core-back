@@ -62,6 +62,17 @@ public class KioskPosSaleRequest {
     private Boolean chargeWithoutDiscount;
     /** Número de hoja de envío (Entrecueros). */
     private String shippingSheetNumber;
+    /** Nombre para saludar por WhatsApp (si la factura va a CF). */
+    private String whatsappName;
+    /** El cliente aceptó recibir ofertas por WhatsApp (casilla del cobro). La factura y garantía no dependen de esto. */
+    private Boolean whatsappOffers;
+    /** Sexo del cliente para el remarketing: HOMBRE o MUJER (opcional). */
+    private String whatsappGender;
+    /** Cumpleaños del cliente: día (1-31) y mes (1-12), sin año (opcional). */
+    private Integer whatsappBirthDay;
+    private Integer whatsappBirthMonth;
+    /** Código de cliente (FOS-7K3P) de una compra anterior: descuento si es del mismo celular ({@link #phone}). */
+    private String customerCode;
 
     @NotEmpty(message = "Debes agregar al menos un producto.")
     @Valid

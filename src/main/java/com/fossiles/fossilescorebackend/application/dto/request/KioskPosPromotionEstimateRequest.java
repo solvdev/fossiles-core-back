@@ -21,6 +21,9 @@ public class KioskPosPromotionEstimateRequest {
     private BigDecimal manualDiscountPercent;
     /** Método de pago elegido en el cobro (null = aún no): para reglas que dependen del pago. */
     private String paymentMethod;
+    /** Código de cliente para estimar su descuento; solo vale con el mismo celular de su compra anterior. */
+    private String customerCode;
+    private String phone;
 
     @Valid
     private List<ItemRequest> items;
