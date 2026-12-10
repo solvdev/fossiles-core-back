@@ -81,7 +81,7 @@ public class WaKioskRemarketingService {
                 List<Long> ids = jdbc.queryForList("SELECT id FROM wa_contact WHERE phone = ?", Long.class,
                         WaPhone.normalize(phone));
                 if (!ids.isEmpty()) {
-                    store.setProfile(ids.get(0), gender, birthDay, birthMonth);
+                    store.setProfile(ids.get(0), gender, birthDay, birthMonth, false);
                 }
             });
         }

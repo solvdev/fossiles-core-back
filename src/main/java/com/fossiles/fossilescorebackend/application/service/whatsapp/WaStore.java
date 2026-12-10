@@ -36,6 +36,7 @@ public class WaStore {
 
     public static final String P_INVOICE = "FACTURA";
     public static final String P_CROSS_SELL = "REMARKETING";
+    public static final String P_BIRTHDAY = "CUMPLE";
     public static final String P_CAMPAIGN = "CAMPANA";
     public static final String P_CHATBOT = "CHATBOT";
     /** Foto enviada por el bot: el enlace público va en template_params (no hay columna aparte) y el pie en body. */
@@ -124,6 +125,14 @@ public class WaStore {
      * se queda como estaba: una venta sin esos datos no borra lo que ya se sabía del cliente.
      */
     public void setProfile(long contactId, String gender, Integer birthDay, Integer birthMonth) {
+        setProfile(contactId, gender, birthDay, birthMonth, true);
+    }
+
+    /**
+     * @param overwriteBirthday false desde el cobro: el cumpleaños que ya se sabía no se cambia (da descuento, así
+     *                          que solo se corrige desde Contactos).
+     */
+    public void setProfile(long contactId, String gender, Integer birthDay, Integer birthMonth, boolean overwriteBirthday) {
         String g = normalizeGender(gender);
         boolean birthday = validBirthday(birthDay, birthMonth);
         if (g == null && !birthday) {
@@ -133,7 +142,8 @@ public class WaStore {
             jdbc.update("UPDATE wa_contact SET gender = ?, updated_at = ? WHERE id = ?", g, now(), contactId);
         }
         if (birthday) {
-            jdbc.update("UPDATE wa_contact SET birth_day = ?, birth_month = ?, updated_at = ? WHERE id = ?",
+            jdbc.update("UPDATE wa_contact SET birth_day = ?, birth_month = ?, updated_at = ? WHERE id = ?"
+                            + (overwriteBirthday ? "" : " AND birth_month IS NULL"),
                     birthDay, birthMonth, now(), contactId);
         }
         syncProfileTags(contactId);
