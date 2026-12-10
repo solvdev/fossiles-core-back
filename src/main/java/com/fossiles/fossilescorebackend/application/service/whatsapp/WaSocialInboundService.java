@@ -29,6 +29,7 @@ public class WaSocialInboundService {
     private final WaSettingsService settings;
     private final WaChatbotService chatbot;
     private final WaStore store;
+    private final WaMediaService media;
 
     private final ScheduledExecutorService echoes = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "wa-social-echo");
@@ -84,17 +85,21 @@ public class WaSocialInboundService {
                 if (!ourApp.isEmpty() && ourApp.equals(appId)) {
                     return; // lo mandó este sistema por la API
                 }
-                String text = messageText(message, "La asesora envió");
+                String text = messageText(message, "El asesor envió");
+                String echoImage = imageUrl(message);
                 echoes.schedule(() -> {
                     try {
-                        chatbot.handleSocialEcho(platform, recipient, text, mid);
+                        boolean known = mid != null && store.outboundExists(mid);
+                        chatbot.handleSocialEcho(platform, recipient, text, mid, known ? null : media.saveFromUrl(echoImage));
                     } catch (Exception ex) {
                         log.warn("Messenger/Instagram: no se pudo guardar el eco: {}", ex.getMessage());
                     }
                 }, ECHO_DELAY_SECONDS, TimeUnit.SECONDS);
                 return;
             }
-            chatbot.handleSocialInbound(platform, sender, messageText(message, "El cliente envió"), mid);
+            boolean known = mid != null && store.inboundExists(mid);
+            chatbot.handleSocialInbound(platform, sender, messageText(message, "El cliente envió"), mid,
+                    known ? null : media.saveFromUrl(imageUrl(message)));
             return;
         }
         JsonNode postback = event.path("postback");
@@ -115,6 +120,19 @@ public class WaSocialInboundService {
                 store.markReadUntil(WaSocialClient.address(platform, sender), new Timestamp(read.path("watermark").asLong()));
             }
         }
+    }
+
+    /** Enlace de la primera foto adjunta (Meta lo da directo, pero vence), o null si el mensaje no trae foto. */
+    static String imageUrl(JsonNode message) {
+        for (JsonNode att : message.path("attachments")) {
+            if ("image".equals(att.path("type").asText(""))) {
+                String url = att.path("payload").path("url").asText("");
+                if (!url.isBlank()) {
+                    return url;
+                }
+            }
+        }
+        return null;
     }
 
     /** Texto legible: lo que no es texto va entre corchetes, como en WhatsApp. */

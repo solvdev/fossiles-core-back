@@ -244,6 +244,12 @@ public class WhatsAppAdminController {
         return ResponseEntity.ok(admin.conversations(search, tag, needsAdvisor));
     }
 
+    /** Chat en vivo: id del último mensaje; la pantalla recarga solo cuando cambia. */
+    @GetMapping("/conversations/pulse")
+    public ResponseEntity<Map<String, Object>> conversationsPulse() throws BusinessException {
+        return ResponseEntity.ok(admin.conversationsPulse());
+    }
+
     @GetMapping("/conversations/{contactId}")
     public ResponseEntity<Map<String, Object>> thread(@PathVariable long contactId) throws BusinessException {
         return ResponseEntity.ok(admin.thread(contactId));
@@ -253,6 +259,14 @@ public class WhatsAppAdminController {
     public ResponseEntity<Map<String, Object>> reply(@PathVariable long contactId, @RequestBody Map<String, String> body)
             throws BusinessException {
         return ResponseEntity.ok(admin.reply(contactId, body.get("text")));
+    }
+
+    /** Foto del asesor (JPG o PNG, hasta 5 MB) con texto opcional como pie. */
+    @PostMapping(value = "/conversations/{contactId}/reply-image", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Map<String, Object>> replyImage(@PathVariable long contactId,
+            @org.springframework.web.bind.annotation.RequestPart("file") org.springframework.web.multipart.MultipartFile file,
+            @RequestParam(required = false) String text) throws BusinessException {
+        return ResponseEntity.ok(admin.replyImage(contactId, file, text));
     }
 
     @PostMapping("/conversations/{contactId}/bot")

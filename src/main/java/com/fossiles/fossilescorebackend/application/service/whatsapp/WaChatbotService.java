@@ -62,6 +62,12 @@ public class WaChatbotService {
 
     /** Un mensaje de texto del cliente. phoneNumberId = número de Fossiles que lo recibió. */
     public void handleInbound(String phoneNumberId, String from, String profileName, String text, String metaId) {
+        handleInbound(phoneNumberId, from, profileName, text, metaId, null);
+    }
+
+    /** Igual; mediaUrl = enlace ya guardado de la foto que mandó el cliente (null si es solo texto). */
+    public void handleInbound(String phoneNumberId, String from, String profileName, String text, String metaId,
+                              String mediaUrl) {
         String phone = WaPhone.normalize(from);
         if (phone == null || (metaId != null && store.inboundExists(metaId))) {
             return; // Meta reintenta webhooks: no duplicar
@@ -69,7 +75,7 @@ public class WaChatbotService {
         String channel = channelFor(phoneNumberId);
         long contactId = store.upsertContact(phone, profileName, List.of(channel), null, null);
         store.touchInbound(contactId, channel);
-        afterInbound(contactId, phone, channel, text, metaId, true);
+        afterInbound(contactId, phone, channel, text, metaId, true, mediaUrl);
     }
 
     /**
@@ -78,6 +84,10 @@ public class WaChatbotService {
      * conversaciones, bot, pausa por asesora y aviso con sonido.
      */
     public void handleSocialInbound(String platform, String userId, String text, String metaId) {
+        handleSocialInbound(platform, userId, text, metaId, null);
+    }
+
+    public void handleSocialInbound(String platform, String userId, String text, String metaId, String mediaUrl) {
         if (userId == null || userId.isBlank() || (metaId != null && store.inboundExists(metaId))) {
             return;
         }
@@ -90,7 +100,7 @@ public class WaChatbotService {
         store.touchInbound(contactId, platform);
         boolean botHere = settings.getBool(WaStore.CH_INSTAGRAM.equals(platform)
                 ? WaSettingsService.INSTAGRAM_BOT : WaSettingsService.MESSENGER_BOT);
-        afterInbound(contactId, address, platform, text, metaId, botHere);
+        afterInbound(contactId, address, platform, text, metaId, botHere, mediaUrl);
     }
 
     /**
@@ -99,6 +109,10 @@ public class WaChatbotService {
      * lo de una asesora se guarda y el bot se calla en ese chat, igual que con los ecos de WhatsApp.
      */
     public void handleSocialEcho(String platform, String userId, String text, String metaId) {
+        handleSocialEcho(platform, userId, text, metaId, null);
+    }
+
+    public void handleSocialEcho(String platform, String userId, String text, String metaId, String mediaUrl) {
         if (userId == null || userId.isBlank() || (metaId != null && store.outboundExists(metaId))) {
             return;
         }
@@ -115,16 +129,17 @@ public class WaChatbotService {
                 return;
             }
         }
-        store.insertAdvisorEcho(contactId, address, platform, text, metaId);
+        store.insertAdvisorEcho(contactId, address, platform, text, metaId, mediaUrl);
         pauseForAdvisor(contactId);
     }
 
     /** Lo común a WhatsApp, Messenger e Instagram después de guardar el contacto: baja, pausa y si el bot contesta. */
-    private void afterInbound(long contactId, String phone, String channel, String text, String metaId, boolean botHere) {
+    private void afterInbound(long contactId, String phone, String channel, String text, String metaId, boolean botHere,
+                              String mediaUrl) {
         String upper = text == null ? "" : text.trim().toUpperCase(Locale.ROOT);
         if (store.isBlocked(phone)) {
             // Bloqueado en el sistema (Meta puede seguir entregando si no aceptó el bloqueo): se guarda y nada más.
-            store.insertInbound(contactId, phone, channel, text, metaId, "OMITIDO");
+            store.insertInbound(contactId, phone, channel, text, metaId, "OMITIDO", mediaUrl);
             return;
         }
         if (OPT_OUT_WORDS.contains(upper)) {
@@ -141,7 +156,7 @@ public class WaChatbotService {
         // clientes de verdad no gastan IA ni reciben nada; sus mensajes quedan para el asesor.
         boolean canReply = dispatch.blockReason(phone) == null;
         String botState = settings.getBool(WaSettingsService.AI_ENABLED) && botHere && !paused && canReply ? "PENDIENTE" : null;
-        store.insertInbound(contactId, phone, channel, text, metaId, botState);
+        store.insertInbound(contactId, phone, channel, text, metaId, botState, mediaUrl);
     }
 
     /**
@@ -150,13 +165,17 @@ public class WaChatbotService {
      * {@code to} es el cliente.
      */
     public void handleAdvisorEcho(String phoneNumberId, String to, String text, String metaId) {
+        handleAdvisorEcho(phoneNumberId, to, text, metaId, null);
+    }
+
+    public void handleAdvisorEcho(String phoneNumberId, String to, String text, String metaId, String mediaUrl) {
         String phone = WaPhone.normalize(to);
         if (phone == null || (metaId != null && store.outboundExists(metaId))) {
             return; // ya guardado, o es un mensaje que mandó el propio sistema por la API
         }
         String channel = channelFor(phoneNumberId);
         long contactId = store.upsertContact(phone, null, List.of(channel), null, null);
-        store.insertAdvisorEcho(contactId, phone, channel, text, metaId);
+        store.insertAdvisorEcho(contactId, phone, channel, text, metaId, mediaUrl);
         pauseForAdvisor(contactId);
     }
 
@@ -559,11 +578,20 @@ public class WaChatbotService {
         // el formato de las leyendas (código, precio) en su respuesta.
         List<String> photoNames = new ArrayList<>();
         for (Map<String, Object> row : store.recentThread(contactId, max)) {
-            if (WaStore.T_IMAGE.equals(row.get("msg_type"))) {
+            boolean image = WaStore.T_IMAGE.equals(row.get("msg_type"));
+            if (image && WaStore.P_CHATBOT.equals(row.get("purpose"))) {
                 photoNames.add(photoName(row.get("body")));
                 continue;
             }
             flushPhotos(history, photoNames);
+            if (image && !"IN".equals(row.get("direction"))) {
+                // Foto que mandó un asesor (desde el sistema o la app): la IA solo necesita saber que se mandó.
+                Object caption = row.get("body");
+                String text = caption == null ? "" : caption.toString().trim();
+                history.add(new AiChatClient.AiMessage("assistant",
+                        text.startsWith("[") ? text : ("[El asesor envió una foto] " + text).trim()));
+                continue;
+            }
             if (WaStore.T_MENU.equals(row.get("msg_type")) || WaStore.T_CATALOG.equals(row.get("msg_type"))) {
                 WaMenuImageService.MenuSpec spec = menus.fromJson((String) row.get("template_params"));
                 String kind = WaStore.T_CATALOG.equals(row.get("msg_type")) ? "catálogo de WhatsApp" : "imagen";
@@ -896,7 +924,7 @@ public class WaChatbotService {
                     + "El descuento lo cobra la encargada del kiosco ingresando el código al cobrar. "
                     + "En ventas por WhatsApp no se aplica: si lo pide, dile que el descuento es en kioscos."
                     : "Sirve para reclamar la garantía en cualquier kiosco. No menciones descuentos con el código.");
-            sb.append(" Si escribe un código que no está en esta lista, dile que no lo encuentras a su nombre y que una asesora lo revisa.");
+            sb.append(" Si escribe un código que no está en esta lista, dile que no lo encuentras a su nombre y que un asesor lo revisa.");
             return sb.toString();
         } catch (Exception ex) {
             return null; // tablas viejas sin código

@@ -118,7 +118,7 @@ public class WaStore {
 
     /**
      * Bloquea (o desbloquea) un contacto en el sistema. Bloqueado: el bot no le contesta, no le sale nada de la cola ni
-     * de campañas y deja de esperar asesora.
+     * de campañas y deja de esperar asesor.
      */
     public void setBlocked(long contactId, boolean blocked) {
         if (!blocked) {
@@ -181,10 +181,16 @@ public class WaStore {
 
     /** Mensaje que la asesora mandó desde la app (ya salió por WhatsApp: se guarda como enviado). */
     public void insertAdvisorEcho(long contactId, String phone, String channel, String body, String metaId) {
-        jdbc.update("INSERT INTO wa_message (contact_id, phone, direction, channel, purpose, msg_type, body, status, "
-                + "meta_message_id, sent_at, scheduled_at, created_at, attempts) "
-                + "VALUES (?, ?, 'OUT', ?, ?, 'TEXT', ?, 'ENVIADO', ?, ?, ?, ?, 1)",
-                contactId, phone, channel, P_ADVISOR_APP, body, metaId, now(), now(), now());
+        insertAdvisorEcho(contactId, phone, channel, body, metaId, null);
+    }
+
+    /** Igual, con la foto que mandó (enlace ya guardado) si era una imagen. */
+    public void insertAdvisorEcho(long contactId, String phone, String channel, String body, String metaId, String mediaUrl) {
+        jdbc.update("INSERT INTO wa_message (contact_id, phone, direction, channel, purpose, msg_type, template_params, body, "
+                + "status, meta_message_id, sent_at, scheduled_at, created_at, attempts) "
+                + "VALUES (?, ?, 'OUT', ?, ?, ?, ?, ?, 'ENVIADO', ?, ?, ?, ?, 1)",
+                contactId, phone, channel, P_ADVISOR_APP, mediaUrl == null ? "TEXT" : T_IMAGE, mediaUrl, body, metaId,
+                now(), now(), now());
     }
 
     /** Marca el contacto como de Messenger / Instagram con su id de esa red. */
@@ -346,33 +352,41 @@ public class WaStore {
      * ya estaba guardado (llegó dos veces al mismo tiempo): el índice único uq_wa_message_inbound_meta lo impide.
      */
     public long insertInbound(long contactId, String phone, String channel, String body, String metaId, String botState) {
+        return insertInbound(contactId, phone, channel, body, metaId, botState, (String) null);
+    }
+
+    /** Igual, con la foto del cliente (enlace ya guardado): queda como msg_type IMAGE con el enlace en template_params. */
+    public long insertInbound(long contactId, String phone, String channel, String body, String metaId, String botState,
+                              String mediaUrl) {
         try {
-            return insertInbound(contactId, phone, channel, body, metaId, botState,
+            return insertInbound(contactId, phone, channel, body, metaId, botState, mediaUrl,
                     " ON CONFLICT (meta_message_id) WHERE direction = 'IN' DO NOTHING");
         } catch (org.springframework.jdbc.BadSqlGrammarException ex) {
             // Base sin el índice único (script 01 viejo): se guarda como antes, con la revisión previa por COUNT.
-            return insertInbound(contactId, phone, channel, body, metaId, botState, "");
+            return insertInbound(contactId, phone, channel, body, metaId, botState, mediaUrl, "");
         }
     }
 
     private long insertInbound(long contactId, String phone, String channel, String body, String metaId, String botState,
-                               String onConflict) {
+                               String mediaUrl, String onConflict) {
         KeyHolder kh = new GeneratedKeyHolder();
         int rows = jdbc.update(con -> {
             PreparedStatement ps = con.prepareStatement(
-                    "INSERT INTO wa_message (contact_id, phone, direction, channel, purpose, msg_type, body, status, "
-                            + "meta_message_id, bot_state, scheduled_at, created_at) "
-                            + "VALUES (?, ?, 'IN', ?, ?, 'TEXT', ?, 'RECIBIDO', ?, ?, ?, ?)" + onConflict,
+                    "INSERT INTO wa_message (contact_id, phone, direction, channel, purpose, msg_type, template_params, body, "
+                            + "status, meta_message_id, bot_state, scheduled_at, created_at) "
+                            + "VALUES (?, ?, 'IN', ?, ?, ?, ?, ?, 'RECIBIDO', ?, ?, ?, ?)" + onConflict,
                     Statement.RETURN_GENERATED_KEYS);
             ps.setLong(1, contactId);
             ps.setString(2, phone);
             ps.setString(3, channel);
             ps.setString(4, P_INBOUND);
-            ps.setString(5, body);
-            ps.setString(6, metaId);
-            ps.setString(7, botState);
-            ps.setTimestamp(8, now());
-            ps.setTimestamp(9, now());
+            ps.setString(5, mediaUrl == null ? "TEXT" : T_IMAGE);
+            ps.setString(6, mediaUrl);
+            ps.setString(7, body);
+            ps.setString(8, metaId);
+            ps.setString(9, botState);
+            ps.setTimestamp(10, now());
+            ps.setTimestamp(11, now());
             return ps;
         }, kh);
         if (rows == 0) {
@@ -391,7 +405,7 @@ public class WaStore {
     /** Últimos N mensajes de texto (entrada y salida) del contacto, del más viejo al más nuevo. */
     public List<Map<String, Object>> recentThread(long contactId, int limit) {
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT direction, body, purpose, msg_type, template_params, created_at FROM wa_message "
-                + "WHERE contact_id = ? AND body IS NOT NULL AND status NOT IN ('CANCELADO','OMITIDO') "
+                + "WHERE contact_id = ? AND (body IS NOT NULL OR msg_type = 'IMAGE') AND status NOT IN ('CANCELADO','OMITIDO') "
                 + "ORDER BY created_at DESC, id DESC LIMIT ?", contactId, limit);
         List<Map<String, Object>> ordered = new ArrayList<>(rows);
         java.util.Collections.reverse(ordered);
@@ -435,8 +449,13 @@ public class WaStore {
 
     public long insertSentImage(long contactId, String phone, String channel, String purpose, String link, String caption,
                                 String metaId, String error) {
+        return insertSentImage(contactId, phone, channel, purpose, link, caption, metaId, error, null);
+    }
+
+    public long insertSentImage(long contactId, String phone, String channel, String purpose, String link, String caption,
+                                String metaId, String error, Long userId) {
         long id = enqueue(Draft.builder().contactId(contactId).phone(phone).channel(channel).purpose(purpose)
-                .msgType(T_IMAGE).templateParams(link).body(caption).build());
+                .msgType(T_IMAGE).templateParams(link).body(caption).createdBy(userId).build());
         if (metaId != null) {
             markSent(id, metaId);
         } else {
