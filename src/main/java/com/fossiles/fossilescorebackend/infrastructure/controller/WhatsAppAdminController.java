@@ -366,6 +366,11 @@ public class WhatsAppAdminController {
         return ResponseEntity.ok(admin.lookupProducts(q, categoryId));
     }
 
+    @GetMapping("/lookup/kiosks")
+    public ResponseEntity<List<Map<String, Object>>> lookupKiosks() throws BusinessException {
+        return ResponseEntity.ok(admin.lookupKiosks());
+    }
+
     @GetMapping("/lookup/categories")
     public ResponseEntity<List<Map<String, Object>>> lookupCategories() throws BusinessException {
         return ResponseEntity.ok(admin.lookupCategories());
