@@ -9,14 +9,14 @@
 --   1. Compró un cincho      → se le sugiere una billetera.
 --   2. Compró cualquier cosa → se le sugiere un cincho.
 -- Van con prioridad 1-2, así ganan sobre las reglas normales (10-40) mientras estén activas.
--- La oferta sale 2 días después de la compra, para que llegue antes del 31.
+-- La oferta sale 1 hora después de cada compra, mientras dure la promoción.
 -- Se puede correr más de una vez: no duplica.
 
 BEGIN;
 
 INSERT INTO wa_cross_sell_rule (name, source_category_id, source_audience, target_category_id, delay_days, delay_unit,
                                 offer_text, template_name, active, priority, created_at, updated_at)
-SELECT v.name, src.id, NULL, dst.id, 2, 'DIAS',
+SELECT v.name, src.id, NULL, dst.id, 1, 'HORAS',
        'Vale hasta el 31 de diciembre en todos los kioscos Fossiles.', 'oferta_navidad', TRUE, v.priority, NOW(), NOW()
 FROM (VALUES
     ('Navidad: compró cincho → billetera',        'CINCHOS', 'BILLETERAS PARA CABALLERO Y DAMA', 1),
@@ -32,7 +32,7 @@ FROM wa_cross_sell_rule ORDER BY priority, id;
 
 COMMIT;
 
--- EL 29 DE DICIEMBRE: apagarlas, para que ninguna oferta llegue después de que termine la promoción.
+-- EL 31 DE DICIEMBRE AL CERRAR: apagarlas, para que ninguna oferta llegue después de que termine la promoción.
 -- (También se puede desde Marketing > WhatsApp > Kioscos.)
 --
 -- UPDATE wa_cross_sell_rule SET active = FALSE, updated_at = NOW() WHERE name LIKE 'Navidad:%';
