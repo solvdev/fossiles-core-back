@@ -188,7 +188,7 @@ public class WaCustomerCodeService {
         Quote birthday = birthdayQuote(realCode, warrantyId, contactId, customer, eligible);
         Quote normal = codeOn
                 ? normalQuote(w, realCode, warrantyId, contactId, customer, eligible, purchaseBase)
-                : Quote.rejected(realCode, "El código " + realCode + " solo da descuento en los días de tu cumpleaños.");
+                : Quote.rejected(realCode, birthdayRejection(contactId));
         if (birthday != null && (!normal.applies() || birthday.discount().compareTo(normal.discount()) >= 0)) {
             return birthday;
         }
@@ -289,6 +289,30 @@ public class WaCustomerCodeService {
         }
         return new Quote(true, false, code, discount, "🎂 Cumpleaños: " + birthdayBenefitText() + " con el código " + code + ".",
                 warrantyId, contactId, customer, REASON_BIRTHDAY);
+    }
+
+    /** Por qué hoy no hay descuento de cumpleaños (cuando el descuento normal del código está apagado). */
+    private String birthdayRejection(Long contactId) {
+        List<Map<String, Object>> rows = List.of();
+        try {
+            if (contactId != null) {
+                rows = jdbc.queryForList("SELECT birth_day, birth_month FROM wa_contact WHERE id = ? AND birth_month IS NOT NULL",
+                        contactId);
+            }
+        } catch (Exception ex) {
+            // sin las columnas todavía: se trata como cliente sin cumpleaños
+        }
+        if (rows.isEmpty()) {
+            return "Este cliente no tiene cumpleaños registrado: el código solo da descuento en los días de su cumpleaños.";
+        }
+        int day = ((Number) rows.get(0).get("birth_day")).intValue();
+        int month = ((Number) rows.get(0).get("birth_month")).intValue();
+        LocalDate today = com.fossiles.fossilescorebackend.infrastructure.util.GuatemalaDateTime.today();
+        if (birthdayWindow(day, month, today) != null) {
+            return "Este cliente ya usó su descuento de cumpleaños.";
+        }
+        return "El descuento de cumpleaños de este cliente vale alrededor del " + day + "/" + month
+                + ". Hoy el código no da descuento.";
     }
 
     BigDecimal discountFor(BigDecimal base) {
