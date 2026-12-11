@@ -388,13 +388,13 @@ public class WaCustomerCodeService {
      * Devuelve la lista al día y, en «notFound», lo que no se reconoció como cliente.
      */
     @org.springframework.transaction.annotation.Transactional
-    public Map<String, Object> saveScheduled(Long id, Map<String, Object> body, Long userId) throws com.fossiles.fossilescorebackend.infrastructure.exception.BusinessException {
+    public Map<String, Object> saveScheduled(Long id, Map<String, Object> body, Long userId) throws com.fossiles.fossilescorebackend.application.exception.BusinessException {
         if (!settings.tablesReady() || !uniqueReady()) {
-            throw new com.fossiles.fossilescorebackend.infrastructure.exception.BusinessException("Falta correr el script 05 (código único y descuentos programados) en la base de datos.");
+            throw new com.fossiles.fossilescorebackend.application.exception.BusinessException("Falta correr el script 05 (código único y descuentos programados) en la base de datos.");
         }
         String name = text(body.get("name"));
         if (name.isEmpty()) {
-            throw new com.fossiles.fossilescorebackend.infrastructure.exception.BusinessException("Ponle un nombre al descuento.");
+            throw new com.fossiles.fossilescorebackend.application.exception.BusinessException("Ponle un nombre al descuento.");
         }
         if (name.length() > 120) {
             name = name.substring(0, 120);
@@ -402,7 +402,7 @@ public class WaCustomerCodeService {
         String type = "AMOUNT".equalsIgnoreCase(text(body.get("discountType"))) ? "AMOUNT" : "PERCENT";
         BigDecimal value = number(body.get("discountValue"));
         if (value.signum() <= 0 || ("PERCENT".equals(type) && value.compareTo(HUNDRED) > 0)) {
-            throw new com.fossiles.fossilescorebackend.infrastructure.exception.BusinessException("PERCENT".equals(type) ? "El porcentaje debe estar entre 1 y 100." : "El monto debe ser mayor que cero.");
+            throw new com.fossiles.fossilescorebackend.application.exception.BusinessException("PERCENT".equals(type) ? "El porcentaje debe estar entre 1 y 100." : "El monto debe ser mayor que cero.");
         }
         LocalDate from;
         LocalDate to;
@@ -410,10 +410,10 @@ public class WaCustomerCodeService {
             from = LocalDate.parse(text(body.get("startsOn")));
             to = LocalDate.parse(text(body.get("endsOn")));
         } catch (Exception ex) {
-            throw new com.fossiles.fossilescorebackend.infrastructure.exception.BusinessException("Elige desde qué día y hasta qué día vale.");
+            throw new com.fossiles.fossilescorebackend.application.exception.BusinessException("Elige desde qué día y hasta qué día vale.");
         }
         if (to.isBefore(from)) {
-            throw new com.fossiles.fossilescorebackend.infrastructure.exception.BusinessException("La fecha final no puede ser antes de la inicial.");
+            throw new com.fossiles.fossilescorebackend.application.exception.BusinessException("La fecha final no puede ser antes de la inicial.");
         }
         boolean all = "ALL".equalsIgnoreCase(text(body.get("appliesTo")));
         BigDecimal min = number(body.get("minPurchase"));
@@ -435,7 +435,7 @@ public class WaCustomerCodeService {
                 }
             }
             if (contacts.isEmpty()) {
-                throw new com.fossiles.fossilescorebackend.infrastructure.exception.BusinessException(notFound.isEmpty()
+                throw new com.fossiles.fossilescorebackend.application.exception.BusinessException(notFound.isEmpty()
                         ? "Escribe los códigos de los clientes o elige «Todos los códigos»."
                         : "No se reconoció ningún código: " + String.join(", ", notFound) + ".");
             }
@@ -453,7 +453,7 @@ public class WaCustomerCodeService {
                             + "ends_on = ?, min_purchase = ?, max_uses_per_customer = ?, applies_to = ?, active = ?, updated_at = ? "
                             + "WHERE id = ?", name, type, value, from, to, min, maxUses, all ? "ALL" : "CODES", active, now, id);
             if (n == 0) {
-                throw new com.fossiles.fossilescorebackend.infrastructure.exception.BusinessException("Ese descuento ya no existe.");
+                throw new com.fossiles.fossilescorebackend.application.exception.BusinessException("Ese descuento ya no existe.");
             }
             jdbc.update("DELETE FROM wa_code_discount_target WHERE discount_id = ?", id);
         }
