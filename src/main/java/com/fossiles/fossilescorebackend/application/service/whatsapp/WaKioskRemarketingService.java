@@ -65,10 +65,26 @@ public class WaKioskRemarketingService {
      * del cobro).
      */
     public void onSaleCreated(Long saleId, String phone, String name, boolean offersAccepted) {
+        onSaleCreated(saleId, phone, name, offersAccepted, null, null, null);
+    }
+
+    /** Igual, con el sexo (HOMBRE / MUJER) y el cumpleaños (día y mes) que la encargada anotó en el cobro. */
+    public void onSaleCreated(Long saleId, String phone, String name, boolean offersAccepted, String gender,
+                              Integer birthDay, Integer birthMonth) {
         if (saleId == null || WaPhone.normalize(phone) == null) {
             return;
         }
         afterCommit("venta " + saleId, () -> registerSale(saleId, phone, name, offersAccepted));
+        // Aparte de la venta: si faltan las columnas (SQL sin correr), la factura y la garantía salen igual.
+        if (WaStore.normalizeGender(gender) != null || WaStore.validBirthday(birthDay, birthMonth)) {
+            afterCommit("perfil venta " + saleId, () -> {
+                List<Long> ids = jdbc.queryForList("SELECT id FROM wa_contact WHERE phone = ?", Long.class,
+                        WaPhone.normalize(phone));
+                if (!ids.isEmpty() && kioskAllowed(saleHeader(saleId))) {
+                    store.setProfile(ids.get(0), gender, birthDay, birthMonth, false);
+                }
+            });
+        }
     }
 
     /** FEL: la factura de una venta de kiosco quedó certificada. */
@@ -123,6 +139,10 @@ public class WaKioskRemarketingService {
         String phone = WaPhone.normalize(rawPhone);
         Map<String, Object> sale = saleHeader(saleId);
         if (sale == null || phone == null) {
+            return;
+        }
+        // Piloto: fuera de los kioscos habilitados no se crea contacto, garantía ni mensajes.
+        if (!kioskAllowed(sale)) {
             return;
         }
         // Las ventas del kiosco de prueba también mandan factura (la del ambiente de pruebas FEL) + garantía; el modo
@@ -193,30 +213,64 @@ public class WaKioskRemarketingService {
         boolean sending = !"OFF".equals(settings.sendMode());
         if (sending && settings.getBool(WaSettingsService.INVOICE_ENABLED)
                 && !store.existsForSource(SOURCE, saleId, WaStore.P_INVOICE)) {
-            String code = warranty.get("code") == null ? "" : warranty.get("code").toString();
-            List<String> params = List.of(
-                    name,
-                    invoiceLabel,
-                    money((BigDecimal) sale.get("total_amount")),
-                    end.format(DATE),
-                    // {{5}}: código de cliente (reclama la garantía con él y, si está activo, es su descuento).
-                    code.isEmpty() ? "-" : code,
-                    // El enlace va en el botón «Ver Factura» de la plantilla, no en el texto.
-                    WhatsAppCloudClient.BUTTON_PREFIX + warrantyUrl((String) warranty.get("token")));
-            store.enqueue(WaStore.Draft.builder()
-                    .contactId(contactId).phone(phone).channel(WaStore.CH_KIOSCO).purpose(WaStore.P_INVOICE)
-                    .msgType("TEMPLATE")
-                    .templateName(settings.get(WaSettingsService.INVOICE_TEMPLATE))
-                    .templateLang(settings.get(WaSettingsService.INVOICE_TEMPLATE_LANG))
-                    .templateParams(json(params))
-                    .body(previewInvoice(params, months))
-                    .sourceType(SOURCE).sourceId(saleId)
-                    .build());
+            enqueueInvoice(saleId, warranty, invoiceLabel, (BigDecimal) sale.get("total_amount"), end, months);
         }
         if (sending && settings.getBool(WaSettingsService.CROSS_SELL_ENABLED)
                 && !store.existsForSource(SOURCE, saleId, WaStore.P_CROSS_SELL)) {
             scheduleCrossSell(saleId, contactId, phone, name);
         }
+    }
+
+    /**
+     * Marketing: manda (o vuelve a mandar) la factura + garantía de una venta ya certificada. Sirve para las ventas que
+     * se certificaron con el envío apagado. Respeta el modo de envío: en PRUEBA solo sale a los números de prueba.
+     */
+    public String resendInvoice(long warrantyId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT * FROM wa_warranty WHERE id = ?", warrantyId);
+        if (rows.isEmpty()) {
+            return "No se encontró la garantía.";
+        }
+        Map<String, Object> warranty = rows.get(0);
+        if (!"ACTIVA".equals(warranty.get("status"))) {
+            return "Solo se puede enviar una garantía activa (con la factura certificada).";
+        }
+        if ("OFF".equals(settings.sendMode())) {
+            return "El envío está apagado. Ponlo en Prueba o En vivo en Configuración.";
+        }
+        if (WaPhone.normalize((String) warranty.get("phone")) == null) {
+            return "La garantía no tiene un celular válido.";
+        }
+        long saleId = ((Number) warranty.get("kiosk_sale_id")).longValue();
+        LocalDate end = warranty.get("ends_on") instanceof java.sql.Date d ? d.toLocalDate() : LocalDate.now();
+        enqueueInvoice(saleId, warranty, (String) warranty.get("invoice_label"), (BigDecimal) warranty.get("total_amount"),
+                end, Math.max(0, settings.getInt(WaSettingsService.WARRANTY_MONTHS, 3)));
+        return null;
+    }
+
+    private void enqueueInvoice(Long saleId, Map<String, Object> warranty, String invoiceLabel, BigDecimal total,
+                                LocalDate end, int months) {
+        long contactId = ((Number) warranty.get("contact_id")).longValue();
+        String phone = (String) warranty.get("phone");
+        String name = greetingName((String) warranty.get("customer_name"));
+        String code = warranty.get("code") == null ? "" : warranty.get("code").toString();
+        List<String> params = List.of(
+                name,
+                invoiceLabel == null ? "" : invoiceLabel,
+                money(total),
+                end.format(DATE),
+                // {{5}}: código de cliente (reclama la garantía con él y, si está activo, es su descuento).
+                code.isEmpty() ? "-" : code,
+                // El enlace va en el botón «Ver Factura» de la plantilla, no en el texto.
+                WhatsAppCloudClient.BUTTON_PREFIX + warrantyUrl((String) warranty.get("token")));
+        store.enqueue(WaStore.Draft.builder()
+                .contactId(contactId).phone(phone).channel(WaStore.CH_KIOSCO).purpose(WaStore.P_INVOICE)
+                .msgType("TEMPLATE")
+                .templateName(settings.get(WaSettingsService.INVOICE_TEMPLATE))
+                .templateLang(settings.get(WaSettingsService.INVOICE_TEMPLATE_LANG))
+                .templateParams(json(params))
+                .body(previewInvoice(params, months))
+                .sourceType(SOURCE).sourceId(saleId)
+                .build());
     }
 
     /** Busca la primera regla activa que aplique a algo de lo comprado y que no ofrezca algo que ya compró. */
@@ -429,10 +483,14 @@ public class WaKioskRemarketingService {
 
     // ------------------------------------------------------------------ consultas
 
+    private boolean kioskAllowed(Map<String, Object> sale) {
+        return sale != null && settings.kioskAllowed(sale.get("kiosk_location_id") instanceof Number n ? n.longValue() : null);
+    }
+
     private Map<String, Object> saleHeader(Long saleId) {
         List<Map<String, Object>> rows = jdbc.queryForList(
                 "SELECT s.id, s.sale_number, s.sale_date, s.customer_name, s.customer_tax_id, s.total_amount, s.phone, s.test_sale, "
-                        + "s.fel_status, s.fel_uuid, s.fel_serie, s.fel_numero, l.code AS kiosk_code, l.name AS kiosk_name "
+                        + "s.fel_status, s.fel_uuid, s.fel_serie, s.fel_numero, s.kiosk_location_id, l.code AS kiosk_code, l.name AS kiosk_name "
                         + "FROM kiosk_sale s LEFT JOIN locations l ON l.id = s.kiosk_location_id WHERE s.id = ?", saleId);
         return rows.isEmpty() ? null : rows.get(0);
     }

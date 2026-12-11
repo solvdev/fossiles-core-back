@@ -742,7 +742,8 @@ public class KioskPosService {
         // WhatsApp: factura + garantía y remarketing (corre después del commit; nunca afecta la venta).
         // El kiosco de prueba también entra (factura del ambiente de pruebas FEL); el modo PRUEBA limita los números.
         waKioskRemarketingService.onSaleCreated(saved.getId(), saved.getPhone(), safeTrim(request.getWhatsappName()),
-                Boolean.TRUE.equals(request.getWhatsappOffers()));
+                Boolean.TRUE.equals(request.getWhatsappOffers()), request.getWhatsappGender(),
+                request.getWhatsappBirthDay(), request.getWhatsappBirthMonth());
 
         return toSaleResponse(saved, kiosk, user);
     }

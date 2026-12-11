@@ -86,7 +86,8 @@ public class WaDispatchService {
                 store.markSkipped(id, "Modo prueba: " + WaPhone.pretty(phone) + " no está en los números de prueba");
                 continue;
             }
-            if ((WaStore.P_CROSS_SELL.equals(purpose) || WaStore.P_CAMPAIGN.equals(purpose)) && !hasOptIn(msg.get("contact_id"))) {
+            if ((WaStore.P_CROSS_SELL.equals(purpose) || WaStore.P_CAMPAIGN.equals(purpose)
+                    || WaStore.P_BIRTHDAY.equals(purpose)) && !hasOptIn(msg.get("contact_id"))) {
                 store.markSkipped(id, "Sin permiso del cliente para mensajes promocionales");
                 continue;
             }

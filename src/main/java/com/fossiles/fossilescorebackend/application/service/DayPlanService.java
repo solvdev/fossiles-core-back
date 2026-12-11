@@ -464,10 +464,12 @@ public class DayPlanService {
         Map<LocalDate, Map<Integer, Double>> before = new HashMap<>();
         shown.forEach((d, m) -> before.put(d, new HashMap<>(m)));
         Map<LocalDate, Map<Integer, Double>> added = new HashMap<>();
+        // Horas de las tareas que NO son fijas (ni OPL ni OPCK): solo ellas pueden chocar con el tope del día.
+        Map<LocalDate, Double> addedOptional = new HashMap<>();
         // 1) Tareas base en su día y mesa orientativa.
         for (Planned p : plan.byPlanOrder) {
             if (p.status != Status.BLOCKED && !isOnlineSale(p)) {
-                placeTask(p, firstDay, horizonDays, afterHorizon, data, shown, added);
+                placeTask(p, firstDay, horizonDays, afterHorizon, data, shown, added, addedOptional);
             }
         }
         // 2) Las OPL (siempre primero en prioridad) se combinan, como primeras líneas, en la tarea
@@ -475,7 +477,7 @@ public class DayPlanService {
         mergeOplIntoTasks(plan, shown, lockItems);
         for (Planned p : plan.byPlanOrder) {
             if (p.status != Status.BLOCKED && isOnlineSale(p) && p.mergedInto == null) {
-                placeTask(p, firstDay, horizonDays, afterHorizon, data, shown, added);
+                placeTask(p, firstDay, horizonDays, afterHorizon, data, shown, added, addedOptional);
             }
         }
         for (LocalDate day : days) {
@@ -490,14 +492,20 @@ public class DayPlanService {
         }
         for (LocalDate day : days) {
             plan.capacities.add(capacityOf(day, data.get(day).numDesks(), before.get(day),
-                    added.getOrDefault(day, Map.of())));
+                    added.getOrDefault(day, Map.of()), addedOptional.getOrDefault(day, 0.0)));
         }
         return plan;
     }
 
-    /** Capacidad del día: mesas activas de esa fecha × 5 h, contra lo planificado y lo que se pide. */
-    private static DayPlanPreviewResponse.Capacity capacityOf(LocalDate day, int desks,
-                                                             Map<Integer, Double> planned, Map<Integer, Double> requested) {
+    /**
+     * Capacidad del día: mesas activas de esa fecha × 5 h, contra lo planificado y lo que se pide.
+     *
+     * <p>Lo fijo del día (OPL y OPCK) va sí o sí: sus horas se suman a la carga pero no bloquean.
+     * El exceso solo cuenta cuando el plan trae horas de otras órdenes ({@code optionalHours}); así
+     * un plan con solo lo fijo nunca se rechaza, y lo demás no entra si el día ya quedó lleno.
+     */
+    static DayPlanPreviewResponse.Capacity capacityOf(LocalDate day, int desks, Map<Integer, Double> planned,
+                                                      Map<Integer, Double> requested, double optionalHours) {
         double hard = ProductionPlanningConstants.MAX_HOURS_PER_TASK_HARD_CAP;
         double total = desks * hard;
         double plannedHours = planned.values().stream().mapToDouble(Double::doubleValue).sum();
@@ -509,8 +517,8 @@ public class DayPlanService {
                 .plannedHours(round2(plannedHours)).totalHours(round2(total))
                 .remainingHours(round2(Math.max(0, total - plannedHours)))
                 .requestedHours(round2(requestedHours))
-                // Un día que ya venía pasado de cupo no bloquea un plan que no le suma horas (p. ej. solo OPL).
-                .excessHours(requestedHours <= EPS ? 0.0
+                // Un día pasado de cupo no bloquea un plan que no le suma horas de otras órdenes (solo OPL/OPCK).
+                .excessHours(optionalHours <= EPS ? 0.0
                         : round2(Math.max(0, plannedHours + requestedHours - total)))
                 .build();
     }
@@ -787,7 +795,7 @@ public class DayPlanService {
 
     private void placeTask(Planned p, LocalDate firstDay, List<LocalDate> horizonDays, LocalDate afterHorizon,
                            Map<LocalDate, DayData> data, Map<LocalDate, Map<Integer, Double>> shown,
-                           Map<LocalDate, Map<Integer, Double>> added) {
+                           Map<LocalDate, Map<Integer, Double>> added, Map<LocalDate, Double> addedOptional) {
         double hours = p.baseHours();
         boolean canOvercap = p.order != null && ProductionPlanningConstants.canOvercapDeskDay(p.order.getOrderType());
         LocalDate fixed = p.draft.getScheduledDate();
@@ -815,6 +823,9 @@ public class DayPlanService {
                 }
             }
             commit(p, day, desk, hours, shown, added);
+            if (!canOvercap && hours > 0) {
+                addedOptional.merge(day, hours, Double::sum);
+            }
             return;
         }
 
@@ -822,6 +833,9 @@ public class DayPlanService {
             Integer desk = DeskSlotFinder.pickDeskOnDayLowest(shown.get(day), data.get(day).numDesks(), hours);
             if (desk != null) {
                 commit(p, day, desk, hours, shown, added);
+                if (hours > 0) {
+                    addedOptional.merge(day, hours, Double::sum);
+                }
                 return;
             }
         }

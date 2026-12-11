@@ -102,14 +102,96 @@ public class DirectSaleShipmentService {
         if (source == null) {
             throw new BusinessException("Elija de qué bodega sale: Bodega PT o Devoluciones.");
         }
-        BigDecimal shippingCost = request.getShippingCost();
+        BigDecimal shippingCost = normalizeShippingCost(request.getShippingCost());
+        List<ProductShipmentRequest.ProductShipmentDetailRequest> lines = buildLines(request);
+
+        Long userId = securityUtil.getCurrentUserId();
+        ProductShipmentEntity shipment = shipmentRepository.save(ProductShipmentEntity.builder()
+                .withoutDistribution(true)
+                .shipmentNumber(opvVendorShipmentNumberService.nextNumber())
+                .directSaleCustomerId(customer.getId())
+                .directSaleKind(kind)
+                .directSaleSource(source)
+                .shippingCost(shippingCost)
+                .status("DRAFT")
+                .notes(buildNotes(customer, request.getNotes()))
+                .createdBy(userId)
+                .updatedBy(userId)
+                .build());
+        distributionService.updateShipmentProducts(shipment.getId(), lines);
+        distributionService.confirmShipmentDraft(shipment.getId());
+        return toResponse(shipmentRepository.findById(shipment.getId()).orElse(shipment), true);
+    }
+
+    /**
+     * Cambia un envío directo que todavía no sale (por enviar): cliente, cartera, bodega, valor del envío,
+     * observaciones y productos. Sin enviar no ha movido inventario ni tiene cargo, así que solo cambia el
+     * documento; conserva su número. Uno ya enviado no se edita aquí: se anula y se crea de nuevo.
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public DirectSaleShipmentResponse update(Long shipmentId, DirectSaleShipmentRequest request)
+            throws BusinessException, ResourceNotFoundException {
+        // Bloqueo de la fila: no se puede editar y enviar al mismo tiempo.
+        ProductShipmentEntity shipment = shipmentRepository.findByIdForUpdate(shipmentId)
+                .orElseThrow(() -> new ResourceNotFoundException("ProductShipment", shipmentId));
+        if (shipment.getDirectSaleCustomerId() == null) {
+            throw new BusinessException("El envío " + shipment.getShipmentNumber() + " no es un envío directo.");
+        }
+        String status = shipment.getStatus() == null ? "" : shipment.getStatus().trim().toUpperCase(Locale.ROOT);
+        if (!"CONFIRMED".equals(status) && !"DRAFT".equals(status)) {
+            throw new BusinessException("SENT".equals(status)
+                    ? "El envío " + shipment.getShipmentNumber() + " ya fue enviado: ya descargó la bodega y generó "
+                            + "su cargo. Para cambiarlo, anúlelo y créelo de nuevo."
+                    : "El envío " + shipment.getShipmentNumber() + " ya no se puede editar.");
+        }
+        if (!entryRepository.findNonVoidChargesByProductShipmentId(shipmentId).isEmpty()) {
+            throw new BusinessException("El envío " + shipment.getShipmentNumber()
+                    + " ya tiene un cargo en cuentas por cobrar; no se puede editar.");
+        }
+        if (request == null) {
+            throw new BusinessException("Faltan los datos del envío.");
+        }
+        Long customerId = request.getCustomerId() != null ? request.getCustomerId() : shipment.getDirectSaleCustomerId();
+        CustomerEntity customer = customerRepository.findById(customerId)
+                .orElseThrow(() -> new ResourceNotFoundException("Customer", customerId));
+        String kind = normalizeKind(request.getKind());
+        if (kind == null) {
+            throw new BusinessException("Elija la cartera del envío: OPV (Fossiles) u OPC (GCF).");
+        }
+        String source = normalizeSource(request.getSource());
+        if (source == null) {
+            throw new BusinessException("Elija de qué bodega sale: Bodega PT o Devoluciones.");
+        }
+        BigDecimal shippingCost = normalizeShippingCost(request.getShippingCost());
+        List<ProductShipmentRequest.ProductShipmentDetailRequest> lines = buildLines(request);
+
+        shipment.setDirectSaleCustomerId(customer.getId());
+        shipment.setDirectSaleKind(kind);
+        shipment.setDirectSaleSource(source);
+        shipment.setShippingCost(shippingCost);
+        shipment.setNotes(buildNotes(customer, request.getNotes()));
+        shipment.setUpdatedBy(securityUtil.getCurrentUserId());
+        shipmentRepository.save(shipment);
+        distributionService.updateShipmentProducts(shipmentId, lines);
+        return toResponse(shipmentRepository.findById(shipmentId).orElse(shipment), true);
+    }
+
+    private static BigDecimal normalizeShippingCost(BigDecimal shippingCost) throws BusinessException {
         if (shippingCost != null && shippingCost.signum() < 0) {
             throw new BusinessException("El costo de envío no puede ser negativo.");
         }
-        if (shippingCost != null && shippingCost.signum() == 0) {
-            shippingCost = null;
-        }
+        return shippingCost == null || shippingCost.signum() == 0
+                ? null : shippingCost.setScale(2, RoundingMode.HALF_UP);
+    }
 
+    private static String buildNotes(CustomerEntity customer, String rawNotes) {
+        String extraNotes = rawNotes == null ? "" : rawNotes.trim();
+        return DESTINO_PREFIX + " " + customer.getName() + (extraNotes.isEmpty() ? "" : "\n" + extraNotes);
+    }
+
+    /** Líneas válidas del pedido, cada una con su precio (el escrito o el de vendedor del producto). */
+    private List<ProductShipmentRequest.ProductShipmentDetailRequest> buildLines(DirectSaleShipmentRequest request)
+            throws BusinessException, ResourceNotFoundException {
         List<ProductShipmentRequest.ProductShipmentDetailRequest> lines = new ArrayList<>();
         for (DirectSaleShipmentRequest.Line line : request.getLines() == null
                 ? List.<DirectSaleShipmentRequest.Line>of() : request.getLines()) {
@@ -142,25 +224,7 @@ public class DirectSaleShipmentService {
         if (lines.isEmpty()) {
             throw new BusinessException("Agregue al menos un producto con cantidad.");
         }
-
-        Long userId = securityUtil.getCurrentUserId();
-        String extraNotes = request.getNotes() == null ? "" : request.getNotes().trim();
-        String notes = DESTINO_PREFIX + " " + customer.getName() + (extraNotes.isEmpty() ? "" : "\n" + extraNotes);
-        ProductShipmentEntity shipment = shipmentRepository.save(ProductShipmentEntity.builder()
-                .withoutDistribution(true)
-                .shipmentNumber(opvVendorShipmentNumberService.nextNumber())
-                .directSaleCustomerId(customer.getId())
-                .directSaleKind(kind)
-                .directSaleSource(source)
-                .shippingCost(shippingCost == null ? null : shippingCost.setScale(2, RoundingMode.HALF_UP))
-                .status("DRAFT")
-                .notes(notes)
-                .createdBy(userId)
-                .updatedBy(userId)
-                .build());
-        distributionService.updateShipmentProducts(shipment.getId(), lines);
-        distributionService.confirmShipmentDraft(shipment.getId());
-        return toResponse(shipmentRepository.findById(shipment.getId()).orElse(shipment), true);
+        return lines;
     }
 
     @Transactional(readOnly = true)

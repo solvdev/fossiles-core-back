@@ -62,6 +62,17 @@ public class DayPlanOrderQueryService {
     @Transactional(readOnly = true)
     public DayPlanOrderSummaryResponse.Page listOrders(String type, String search, int page, int size)
             throws BusinessException {
+        return listOrders(type, search, page, size, false);
+    }
+
+    /**
+     * Igual que el resumen, y con {@code withItems} cada OP trae además sus ítems con restante.
+     * Es la misma tanda de consultas (más una de colores), así que la pantalla única de «Armar el
+     * día» carga todo de una vez en lugar de pedir los ítems OP por OP.
+     */
+    @Transactional(readOnly = true)
+    public DayPlanOrderSummaryResponse.Page listOrders(String type, String search, int page, int size,
+                                                       boolean withItems) throws BusinessException {
         String normalizedType = type == null || type.isBlank() ? "ALL" : type.trim().toUpperCase(Locale.ROOT);
         if (!TIPOS_VALIDOS.contains(normalizedType)) {
             throw new BusinessException("Tipo de orden no válido: " + type
@@ -96,6 +107,8 @@ public class DayPlanOrderQueryService {
                     .filter(g -> ProductionOrderGroupEntity.ACTIVE.equals(g.getStatus()))
                     .forEach(g -> groups.put(g.getId(), g));
         }
+        Map<Long, String> colorNames = withItems
+                ? colorNamesOf(linesByOrder.values().stream().flatMap(List::stream).toList()) : Map.of();
         List<DayPlanOrderSummaryResponse> all = new ArrayList<>();
         for (ProductionOrderEntity po : orders) {
             List<Line> lines = linesByOrder.getOrDefault(po.getId(), List.of());
@@ -126,6 +139,9 @@ public class DayPlanOrderQueryService {
                     .deliveryDate(po.getDeliveryDate())
                     .totalHours(round2(total)).remainingHours(round2(remaining))
                     .itemCount(lines.size()).remainingItemCount(remainingItems)
+                    .items(withItems ? lines.stream().filter(l -> l.remaining() > 0)
+                            .sorted(Comparator.comparing(l -> l.item().getId()))
+                            .map(l -> toItem(l, colorNames)).toList() : null)
                     .build());
         }
 
@@ -160,13 +176,28 @@ public class DayPlanOrderQueryService {
         int to = Math.min(from + pageSize, lines.size());
         List<Line> slice = lines.subList(from, to);
 
-        Set<Long> colorIds = slice.stream().map(l -> l.item().getColorId()).filter(Objects::nonNull)
+        Map<Long, String> colorNames = colorNamesOf(slice);
+        List<DayPlanOrderItemsResponse.Item> content = slice.stream().map(l -> toItem(l, colorNames)).toList();
+
+        return DayPlanOrderItemsResponse.builder()
+                .orderId(po.getId()).orderCode(po.getCode()).onlineSale(isOnline(po))
+                .content(content).totalElements(lines.size()).totalPages(totalPages)
+                .size(pageSize).number(pageIndex).first(pageIndex == 0).last(pageIndex >= totalPages - 1)
+                .build();
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private Map<Long, String> colorNamesOf(Collection<Line> lines) {
+        Set<Long> colorIds = lines.stream().map(l -> l.item().getColorId()).filter(Objects::nonNull)
                 .collect(Collectors.toSet());
-        Map<Long, String> colorNames = colorIds.isEmpty() ? Map.of()
+        return colorIds.isEmpty() ? Map.of()
                 : colorRepository.findAllById(colorIds).stream()
                         .collect(Collectors.toMap(ColorEntity::getId, ColorEntity::getName, (a, b) -> a));
+    }
 
-        List<DayPlanOrderItemsResponse.Item> content = slice.stream().map(l -> DayPlanOrderItemsResponse.Item.builder()
+    private static DayPlanOrderItemsResponse.Item toItem(Line l, Map<Long, String> colorNames) {
+        return DayPlanOrderItemsResponse.Item.builder()
                 .productionOrderItemId(l.item().getId())
                 .productId(l.item().getProductId())
                 .productCode(l.product() != null ? l.product().getCode() : null)
@@ -178,16 +209,8 @@ public class DayPlanOrderQueryService {
                 .unitsPerTask(l.product() != null ? l.product().getUnitsPerTask() : null)
                 .remainingHours(round2(l.remaining() * l.perUnit()))
                 .observations(l.item().getObservations())
-                .build()).toList();
-
-        return DayPlanOrderItemsResponse.builder()
-                .orderId(po.getId()).orderCode(po.getCode()).onlineSale(isOnline(po))
-                .content(content).totalElements(lines.size()).totalPages(totalPages)
-                .size(pageSize).number(pageIndex).first(pageIndex == 0).last(pageIndex >= totalPages - 1)
                 .build();
     }
-
-    // ---------------------------------------------------------------- helpers
 
     private Map<Long, List<Line>> loadLines(Collection<ProductionOrderEntity> orders) {
         if (orders.isEmpty()) {

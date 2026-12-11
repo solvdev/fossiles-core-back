@@ -48,7 +48,12 @@ public class WaCustomerCodeService {
      * applies = se aplica el descuento; blocking = el código no sirve (la venta no debe seguir con él).
      */
     public record Quote(boolean applies, boolean blocking, String code, BigDecimal discount, String message,
-                        Long warrantyId, Long contactId, String customerName) {
+                        Long warrantyId, Long contactId, String customerName, String reason) {
+        public Quote(boolean applies, boolean blocking, String code, BigDecimal discount, String message,
+                     Long warrantyId, Long contactId, String customerName) {
+            this(applies, blocking, code, discount, message, warrantyId, contactId, customerName, null);
+        }
+
         static Quote rejected(String code, String message) {
             return new Quote(false, true, code, BigDecimal.ZERO, message, null, null, null);
         }
@@ -110,9 +115,19 @@ public class WaCustomerCodeService {
     }
 
     public Map<String, Object> rules() {
+        return rules(null, false);
+    }
+
+    /** Reglas para el POS de un kiosco: fuera de los kioscos habilitados el cobro queda como antes de WhatsApp. */
+    public Map<String, Object> rules(Long kioskLocationId) {
+        return rules(kioskLocationId, true);
+    }
+
+    private Map<String, Object> rules(Long kioskLocationId, boolean forKiosk) {
         Map<String, Object> r = new LinkedHashMap<>();
         // Qué muestra el POS: sin tablas o con el envío apagado, el cobro queda como antes de WhatsApp.
-        boolean active = settings.tablesReady() && !"OFF".equals(settings.sendMode());
+        boolean active = settings.tablesReady() && !"OFF".equals(settings.sendMode())
+                && (!forKiosk || settings.kioskAllowed(kioskLocationId));
         r.put("active", active);
         r.put("invoiceActive", active && settings.getBool(WaSettingsService.INVOICE_ENABLED));
         r.put("offersActive", active && settings.getBool(WaSettingsService.CROSS_SELL_ENABLED));
@@ -125,6 +140,10 @@ public class WaCustomerCodeService {
         r.put("maxUses", settings.getInt(WaSettingsService.CODE_MAX_USES, 1));
         r.put("combinesWithPromos", combinesWithPromos());
         r.put("benefit", benefitText());
+        r.put("birthdayEnabled", birthdayEnabled());
+        r.put("birthdayBenefit", birthdayBenefitText());
+        r.put("birthdayDaysBefore", Math.max(0, settings.getInt(WaSettingsService.BIRTHDAY_DAYS_BEFORE, 0)));
+        r.put("birthdayDaysAfter", Math.max(0, settings.getInt(WaSettingsService.BIRTHDAY_DAYS_AFTER, 7)));
         return r;
     }
 
@@ -144,7 +163,8 @@ public class WaCustomerCodeService {
         if (!settings.tablesReady()) {
             return Quote.rejected(code, "Los códigos de cliente no están activos en este sistema.");
         }
-        if (!settings.getBool(WaSettingsService.CODE_DISCOUNT_ENABLED)) {
+        boolean codeOn = settings.getBool(WaSettingsService.CODE_DISCOUNT_ENABLED);
+        if (!codeOn && !birthdayEnabled()) {
             return Quote.rejected(code, "El descuento con código de cliente está apagado (Marketing > WhatsApp > Kioscos).");
         }
         if (!CH_KIOSCO.equals(channel)) {
@@ -173,6 +193,20 @@ public class WaCustomerCodeService {
         if (!"ACTIVA".equals(status)) {
             return Quote.rejected(realCode, "El código todavía no está activo (falta certificar la factura de esa venta).");
         }
+        BigDecimal eligible = eligibleBase == null ? BigDecimal.ZERO : eligibleBase.max(BigDecimal.ZERO);
+        // Cumpleaños: vale con cualquier código del cliente aunque ya esté usado o vencido, una vez al año.
+        Quote birthday = birthdayQuote(realCode, warrantyId, contactId, customer, eligible);
+        Quote normal = codeOn
+                ? normalQuote(w, realCode, warrantyId, contactId, customer, eligible, purchaseBase)
+                : Quote.rejected(realCode, birthdayRejection(contactId));
+        if (birthday != null && (!normal.applies() || birthday.discount().compareTo(normal.discount()) >= 0)) {
+            return birthday;
+        }
+        return normal;
+    }
+
+    private Quote normalQuote(Map<String, Object> w, String realCode, Long warrantyId, Long contactId, String customer,
+                              BigDecimal eligibleBase, BigDecimal purchaseBase) {
         int validDays = settings.getInt(WaSettingsService.CODE_VALID_DAYS, 90);
         LocalDate issued = w.get("starts_on") instanceof java.sql.Date d ? d.toLocalDate()
                 : ((Timestamp) w.get("created_at")).toLocalDateTime().toLocalDate();
@@ -198,6 +232,99 @@ public class WaCustomerCodeService {
                 warrantyId, contactId, customer);
     }
 
+    // ------------------------------------------------------------------ cumpleaños
+
+    public static final String REASON_BIRTHDAY = "CUMPLE";
+
+    public boolean birthdayEnabled() {
+        return settings.getBool(WaSettingsService.BIRTHDAY_ENABLED) && settings.tablesReady()
+                && decimal(WaSettingsService.BIRTHDAY_DISCOUNT_VALUE).signum() > 0;
+    }
+
+    public String birthdayBenefitText() {
+        return decimal(WaSettingsService.BIRTHDAY_DISCOUNT_VALUE).min(HUNDRED).stripTrailingZeros().toPlainString()
+                + " % de descuento";
+    }
+
+    /**
+     * Días en que vale el descuento alrededor del cumpleaños que cae más cerca de {@code today}, o null si hoy no
+     * entra. El 29 de febrero se celebra el 28 en años no bisiestos.
+     */
+    public LocalDate[] birthdayWindow(int day, int month, LocalDate today) {
+        int before = Math.max(0, settings.getInt(WaSettingsService.BIRTHDAY_DAYS_BEFORE, 0));
+        int after = Math.max(0, settings.getInt(WaSettingsService.BIRTHDAY_DAYS_AFTER, 7));
+        for (int year = today.getYear() - 1; year <= today.getYear() + 1; year++) {
+            LocalDate date = java.time.YearMonth.of(year, month).atDay(Math.min(day, java.time.YearMonth.of(year, month).lengthOfMonth()));
+            LocalDate from = date.minusDays(before);
+            LocalDate to = date.plusDays(after);
+            if (!today.isBefore(from) && !today.isAfter(to)) {
+                return new LocalDate[]{from, to};
+            }
+        }
+        return null;
+    }
+
+    /** Descuento de cumpleaños para esta compra, o null si no toca (apagado, sin cumpleaños, fuera de fecha o ya usado). */
+    private Quote birthdayQuote(String code, Long warrantyId, Long contactId, String customer, BigDecimal base) {
+        if (!birthdayEnabled() || contactId == null || base.signum() <= 0) {
+            return null;
+        }
+        List<Map<String, Object>> rows;
+        try {
+            rows = jdbc.queryForList("SELECT birth_day, birth_month FROM wa_contact WHERE id = ? AND birth_month IS NOT NULL",
+                    contactId);
+        } catch (Exception ex) {
+            return null;
+        }
+        if (rows.isEmpty()) {
+            return null;
+        }
+        LocalDate today = com.fossiles.fossilescorebackend.infrastructure.util.GuatemalaDateTime.today();
+        LocalDate[] window = birthdayWindow(((Number) rows.get(0).get("birth_day")).intValue(),
+                ((Number) rows.get(0).get("birth_month")).intValue(), today);
+        if (window == null) {
+            return null;
+        }
+        // Una vez por cumpleaños: no debe haber otro uso desde que abrió esta ventana.
+        Integer used = jdbc.queryForObject("SELECT COUNT(*) FROM wa_code_redemption WHERE contact_id = ? AND reason = ? "
+                        + "AND reverted_at IS NULL AND created_at >= ?", Integer.class, contactId, REASON_BIRTHDAY,
+                Timestamp.valueOf(window[0].minusDays(1).atStartOfDay()));
+        if (used != null && used > 0) {
+            return null;
+        }
+        BigDecimal discount = base.multiply(decimal(WaSettingsService.BIRTHDAY_DISCOUNT_VALUE).min(HUNDRED))
+                .divide(HUNDRED, 2, RoundingMode.HALF_UP).min(base);
+        if (discount.signum() <= 0) {
+            return null;
+        }
+        return new Quote(true, false, code, discount, "🎂 Cumpleaños: " + birthdayBenefitText() + " con el código " + code + ".",
+                warrantyId, contactId, customer, REASON_BIRTHDAY);
+    }
+
+    /** Por qué hoy no hay descuento de cumpleaños (cuando el descuento normal del código está apagado). */
+    private String birthdayRejection(Long contactId) {
+        List<Map<String, Object>> rows = List.of();
+        try {
+            if (contactId != null) {
+                rows = jdbc.queryForList("SELECT birth_day, birth_month FROM wa_contact WHERE id = ? AND birth_month IS NOT NULL",
+                        contactId);
+            }
+        } catch (Exception ex) {
+            // sin las columnas todavía: se trata como cliente sin cumpleaños
+        }
+        if (rows.isEmpty()) {
+            return "Este cliente no tiene cumpleaños registrado: el código solo da descuento en los días de su cumpleaños.";
+        }
+        int day = ((Number) rows.get(0).get("birth_day")).intValue();
+        int month = ((Number) rows.get(0).get("birth_month")).intValue();
+        LocalDate today = com.fossiles.fossilescorebackend.infrastructure.util.GuatemalaDateTime.today();
+        if (birthdayWindow(day, month, today) != null) {
+            return "Este cliente ya usó su descuento de cumpleaños.";
+        }
+        return "El descuento de cumpleaños de este cliente vale alrededor del " + day + "/" + month
+                + ". Hoy el código no da descuento.";
+    }
+
     BigDecimal discountFor(BigDecimal base) {
         BigDecimal value = decimal(WaSettingsService.CODE_DISCOUNT_VALUE);
         if (value.signum() <= 0 || base.signum() <= 0) {
@@ -215,10 +342,18 @@ public class WaCustomerCodeService {
         if (quote == null || !quote.applies() || quote.warrantyId() == null) {
             return;
         }
+        Object[] base = {quote.warrantyId(), quote.code(), quote.contactId(), channel, saleId, saleNumber, saleTotal,
+                discount.setScale(2, RoundingMode.HALF_UP), userId, Timestamp.valueOf(LocalDateTime.now())};
+        if (quote.reason() == null) {
+            // Sin la columna reason (SQL sin correr) el código normal se sigue cobrando igual.
+            jdbc.update("INSERT INTO wa_code_redemption (warranty_id, code, contact_id, channel, sale_id, sale_number, sale_total, "
+                    + "discount_amount, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", base);
+            return;
+        }
+        Object[] withReason = java.util.Arrays.copyOf(base, base.length + 1);
+        withReason[base.length] = quote.reason();
         jdbc.update("INSERT INTO wa_code_redemption (warranty_id, code, contact_id, channel, sale_id, sale_number, sale_total, "
-                        + "discount_amount, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                quote.warrantyId(), quote.code(), quote.contactId(), channel, saleId, saleNumber, saleTotal,
-                discount.setScale(2, RoundingMode.HALF_UP), userId, Timestamp.valueOf(LocalDateTime.now()));
+                + "discount_amount, created_by, created_at, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", withReason);
     }
 
     /** Anulación de la venta donde se usó el código: el uso se revierte y el código vuelve a servir. */

@@ -330,6 +330,11 @@ public class WhatsAppAdminController {
         return ResponseEntity.ok(admin.deleteRule(id));
     }
 
+    @PostMapping("/warranties/{id}/send")
+    public ResponseEntity<List<Map<String, Object>>> resendWarranty(@PathVariable long id) throws BusinessException {
+        return ResponseEntity.ok(admin.resendWarranty(id));
+    }
+
     @GetMapping("/warranties")
     public ResponseEntity<List<Map<String, Object>>> warranties(@RequestParam(required = false) String search)
             throws BusinessException {
@@ -364,6 +369,11 @@ public class WhatsAppAdminController {
                                                                     @RequestParam(required = false) Long categoryId)
             throws BusinessException {
         return ResponseEntity.ok(admin.lookupProducts(q, categoryId));
+    }
+
+    @GetMapping("/lookup/kiosks")
+    public ResponseEntity<List<Map<String, Object>>> lookupKiosks() throws BusinessException {
+        return ResponseEntity.ok(admin.lookupKiosks());
     }
 
     @GetMapping("/lookup/categories")
