@@ -44,7 +44,7 @@ public final class KioskRentCalculator {
      * contrato aún no empieza se cuenta desde su inicio; si el próximo pago cae después del fin, ya no hay pagos (null).
      */
     public static LocalDate nextPaymentDate(Integer paymentDay, LocalDate start, LocalDate end, LocalDate today) {
-        if (paymentDay == null) {
+        if (paymentDay == null || isVariable(paymentDay)) {
             return null;
         }
         LocalDate from = start != null && start.isAfter(today) ? start : today;
@@ -54,6 +54,15 @@ public final class KioskRentCalculator {
             candidate = inMonth(month.plusMonths(1), paymentDay);
         }
         return end != null && candidate.isAfter(end) ? null : candidate;
+    }
+
+    /**
+     * Día de pago 0 = fecha variable: la renta no tiene día fijo, vence según la fecha de la factura del arrendador.
+     */
+    public static final int VARIABLE_DAY = 0;
+
+    public static boolean isVariable(Integer paymentDay) {
+        return paymentDay != null && paymentDay == VARIABLE_DAY;
     }
 
     /** Porcentaje (0-100) de la vigencia que ya pasó; null si faltan las fechas. */
