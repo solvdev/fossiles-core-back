@@ -2036,6 +2036,11 @@ public class ProductDistributionService {
             DispatchPlan planForEdit = editPlan;
             boolean fallbackForEdit = editUsesFallback;
             reverseSentShipmentDispatchInventory(shipment);
+            if (isDirectSaleShipment(shipment)) {
+                // El paso por la bodega de Luis Felipe se rehace con las líneas nuevas al reenviar.
+                productInventoryService.reverseDirectSaleThroughReserve(
+                        shipment.getId(), shipment.getShipmentNumber());
+            }
             try {
                 // Cada línea se valida contra su bodega (los cinchos, contra Bodega PT).
                 Map<ProductInventoryService.DispatchSource, List<ProductShipmentRequest.ProductShipmentDetailRequest>>
@@ -2520,6 +2525,11 @@ public class ProductDistributionService {
             String description = "Reenvío tras edición hacia " + destinationLabel
                     + (linePlan != basePlan ? wholeFallbackNote(linePlan, authorizedBy) : "");
             dispatchShipmentLine(shipment, detail, qty, description, linePlan, useFallback, authorizedBy);
+            if (isDirectSaleShipment(shipment)) {
+                productInventoryService.passDirectSaleLineThroughReserve(
+                        shipment.getId(), shipment.getShipmentNumber(), detail.getId(), detail.getProductId(),
+                        detail.getColorId(), detail.getSizeLabel(), qty, destinationLabel);
+            }
             creditShipmentLineInTransit(shipment, detail, qty, destinationLabel);
         }
     }
