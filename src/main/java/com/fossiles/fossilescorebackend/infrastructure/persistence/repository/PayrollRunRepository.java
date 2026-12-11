@@ -30,6 +30,10 @@ public interface PayrollRunRepository extends JpaRepository<PayrollRunEntity, Lo
     /** Incluye las anuladas: el borrador automático no debe volver a crear una planilla que alguien anuló. */
     boolean existsByPayGroupAndScheduledDate(String payGroup, LocalDate scheduledDate);
 
+    boolean existsByIncludesKiosksTrueAndScheduledDate(LocalDate scheduledDate);
+
+    boolean existsByIncludesKiosksTrueAndScheduledDateAndStatusNot(LocalDate scheduledDate, String status);
+
     /** Grupos que ya aprobaron o pagaron una planilla que cubre parte del período. */
     @Query("SELECT DISTINCT r.payGroup FROM PayrollRunEntity r WHERE r.id <> :runId AND r.status IN ('APROBADA', 'PAGADA') "
             + "AND r.periodStart <= :end AND r.periodEnd >= :start")
