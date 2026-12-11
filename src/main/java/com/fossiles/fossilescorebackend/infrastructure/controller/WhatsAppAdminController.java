@@ -330,6 +330,11 @@ public class WhatsAppAdminController {
         return ResponseEntity.ok(admin.deleteRule(id));
     }
 
+    @PostMapping("/warranties/{id}/send")
+    public ResponseEntity<List<Map<String, Object>>> resendWarranty(@PathVariable long id) throws BusinessException {
+        return ResponseEntity.ok(admin.resendWarranty(id));
+    }
+
     @GetMapping("/warranties")
     public ResponseEntity<List<Map<String, Object>>> warranties(@RequestParam(required = false) String search)
             throws BusinessException {
