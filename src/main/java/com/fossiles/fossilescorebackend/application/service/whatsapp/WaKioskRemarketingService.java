@@ -170,7 +170,7 @@ public class WaKioskRemarketingService {
         if (exists == null || exists == 0) {
             jdbc.update("INSERT INTO wa_warranty (kiosk_sale_id, contact_id, token, code, customer_name, phone, sale_number, "
                             + "status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDIENTE_FACTURA', ?)",
-                    saleId, contactId, newToken(), codes.newCode(), contactName, phone, sale.get("sale_number"),
+                    saleId, contactId, newToken(), codes.codeForContact(contactId), contactName, phone, sale.get("sale_number"),
                     LocalDateTime.now());
         }
         // Si la factura ya estaba certificada (p. ej. se reenvió el contacto después), activar de una vez.
