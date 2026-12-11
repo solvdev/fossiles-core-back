@@ -22,6 +22,7 @@ public class SupplierResponse {
     private String status;
     private String payeeName;
     private Integer creditDays;
+    private Boolean credit;
     private LocalDateTime createdAt;
     private Long createdBy;
     private LocalDateTime updatedAt;
