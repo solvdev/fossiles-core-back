@@ -23,6 +23,7 @@ import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.Pa
 import com.fossiles.fossilescorebackend.infrastructure.util.GuatemalaDateTime;
 import com.fossiles.fossilescorebackend.infrastructure.util.PayrollRules;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -89,27 +90,61 @@ public class PayrollRunService {
 
     @Transactional(readOnly = true)
     public List<PayrollRunResponse> list() {
-        accessGuard.assertCanViewRuns();
-        return runRepository.findAllByOrderByScheduledDateDescIdDesc().stream()
-                .map(run -> toResponse(run, null))
+        Set<String> sections = accessGuard.requireRunSections();
+        List<PayrollRunEntity> visible = runRepository.findAllByOrderByScheduledDateDescIdDesc().stream()
+                .filter(run -> visibleIn(run, sections))
                 .toList();
+        List<Long> visibleIds = visible.stream().map(PayrollRunEntity::getId).toList();
+        Set<Long> shared = visibleIds.isEmpty() || sections.containsAll(PayrollRules.PAY_GROUPS)
+                ? new HashSet<>() : new HashSet<>(lineRepository.findRunIdsWithOtherSections(visibleIds, sections));
+        visible.stream().filter(run -> partiallyVisibleLegacyRun(run, sections))
+                .map(PayrollRunEntity::getId).forEach(shared::add);
+        List<Long> closedShared = visible.stream()
+                .filter(run -> !STATUS_DRAFT.equals(run.getStatus()) && shared.contains(run.getId()))
+                .map(PayrollRunEntity::getId).toList();
+        Map<Long, PayrollRunLineRepository.SectionTotals> totals = closedShared.isEmpty() ? Map.of()
+                : lineRepository.totalsBySection(closedShared, sections).stream()
+                    .collect(Collectors.toMap(PayrollRunLineRepository.SectionTotals::getRunId, Function.identity()));
+        return visible.stream().map(run -> {
+            PayrollRunResponse summary = shared.contains(run.getId())
+                    ? partialResponse(run, sections, null, totals.get(run.getId())) : toResponse(run, null);
+            if (STATUS_DRAFT.equals(run.getStatus())) {
+                summary.setNotes(null);
+                summary.setTotalGross(null);
+                summary.setTotalDeductions(null);
+                summary.setTotalNet(null);
+            }
+            return summary;
+        }).toList();
     }
 
     @Transactional(readOnly = true)
     public PayrollRunResponse get(Long id) throws ResourceNotFoundException {
-        accessGuard.assertCanViewRuns();
+        return get(id, true);
+    }
+
+    @Transactional(readOnly = true)
+    public PayrollRunResponse get(Long id, boolean allowDraft) throws ResourceNotFoundException {
+        Set<String> sections = accessGuard.requireRunSections();
         PayrollRunEntity run = runRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("PayrollRun", id));
-        return toDetail(run, lineRepository.findByRunIdOrderByEmployeeNameAscIdAsc(id));
+        if (!visibleIn(run, sections)) throw sectionDenied();
+        if (!allowDraft && STATUS_DRAFT.equals(run.getStatus())) {
+            throw new AccessDeniedException("Confirme su contraseña para abrir el borrador.");
+        }
+        return detailForSections(run, lineRepository.findByRunIdOrderByEmployeeNameAscIdAsc(id), sections);
     }
 
     /** Días de pago desde el mes anterior, para poder preparar una planilla atrasada, con la corrida que ya tengan. */
     @Transactional(readOnly = true)
     public List<PayrollPayDayResponse> payDays(String payGroup, int count) throws BusinessException {
-        accessGuard.assertCanViewRuns();
-        List<String> groups = payGroup == null || payGroup.isBlank()
-                ? List.of(PayrollRules.GROUP_PLANTA, PayrollRules.GROUP_ADMINISTRACION)
-                : List.of(validGroup(payGroup));
+        Set<String> sections = accessGuard.requireRunSections();
+        Set<String> groups = sections;
+        if (payGroup != null && !payGroup.isBlank()) {
+            String group = validGroup(payGroup);
+            if (!sections.contains(group)) throw sectionDenied();
+            groups = Set.of(group);
+        }
         LocalDate from = GuatemalaDateTime.today().minusMonths(1).withDayOfMonth(1);
         int perGroup = Math.max(1, Math.min(count, 24));
         List<PayrollPayDayResponse> result = new ArrayList<>();
@@ -122,7 +157,12 @@ public class PayrollRunService {
             days.forEach(day -> dates.add(day.scheduledDate()));
         }
         Map<String, PayrollRunEntity> existing = new HashMap<>();
-        runRepository.findActiveIn(groups, dates).forEach(run -> existing.put(run.getPayGroup() + "|" + run.getScheduledDate(), run));
+        Set<String> storedGroups = new HashSet<>(groups);
+        if (groups.contains(PayrollRules.GROUP_KIOSCOS)) storedGroups.add(PayrollRules.GROUP_ADMINISTRACION);
+        for (PayrollRunEntity run : runRepository.findActiveIn(storedGroups, dates)) {
+            existing.put(run.getPayGroup() + "|" + run.getScheduledDate(), run);
+            if (run.isIncludesKiosks()) existing.put(PayrollRules.GROUP_KIOSCOS + "|" + run.getScheduledDate(), run);
+        }
         for (String group : groups) {
             for (PayrollCalendar.PayDay day : calendar.get(group)) {
                 PayrollRunEntity run = existing.get(group + "|" + day.scheduledDate());
@@ -143,12 +183,17 @@ public class PayrollRunService {
     }
 
     public PayrollRunResponse create(PayrollRunCreateRequest request) throws BusinessException {
-        accessGuard.assertCanCreateRuns();
+        Set<String> sections = accessGuard.requireRunSections();
         String group = validGroup(request.getPayGroup());
+        if (!sections.contains(group)) throw sectionDenied();
         if (!PayrollCalendar.isScheduledDate(group, request.getScheduledDate())) {
             throw new BusinessException(PayrollRules.GROUP_PLANTA.equals(group)
                     ? "La planta cobra el 5 y el 20 de cada mes."
                     : "Administración y kioscos cobran el 15 y el último día del mes.");
+        }
+        if (PayrollRules.GROUP_KIOSCOS.equals(group)
+                && runRepository.existsByIncludesKiosksTrueAndScheduledDateAndStatusNot(request.getScheduledDate(), STATUS_CANCELLED)) {
+            throw new BusinessException("La planilla compartida de esa fecha ya incluye Kioscos.");
         }
         var active = runRepository.findActive(group, request.getScheduledDate());
         if (active.isPresent()) {
@@ -159,7 +204,7 @@ public class PayrollRunService {
         LocalDate payDate = request.getPayDate() == null ? day.payDate() : validPayDate(day.scheduledDate(), request.getPayDate());
         PayrollRunEntity run = runRepository.save(newRun(day, payDate, blankToDefault(request.getBankName()),
                 blankToNull(request.getNotes()), accessGuard.currentUserId()));
-        return toDetail(run, calculate(run));
+        return detailForSections(run, calculate(run), sections);
     }
 
     /**
@@ -167,7 +212,8 @@ public class PayrollRunService {
      * planilla para una fecha que ya tuvo una, aunque la hayan anulado.
      */
     public Optional<Long> createScheduledDraft(String payGroup, LocalDate scheduledDate) throws BusinessException {
-        if (runRepository.existsByPayGroupAndScheduledDate(payGroup, scheduledDate)) {
+        if (runRepository.existsByPayGroupAndScheduledDate(payGroup, scheduledDate)
+                || PayrollRules.GROUP_KIOSCOS.equals(payGroup) && runRepository.existsByIncludesKiosksTrueAndScheduledDate(scheduledDate)) {
             return Optional.empty();
         }
         PayrollCalendar.PayDay day = PayrollCalendar.payDay(payGroup, scheduledDate);
@@ -178,34 +224,32 @@ public class PayrollRunService {
     }
 
     public PayrollRunResponse recalculate(Long id) throws BusinessException, ResourceNotFoundException {
-        accessGuard.assertCanCreateRuns();
-        PayrollRunEntity run = lock(id);
+        Set<String> sections = accessGuard.requireRunSections();
+        PayrollRunEntity run = lock(id, sections);
         requireStatus(run, STATUS_DRAFT, "Solo se recalcula una planilla en borrador.");
-        return toDetail(run, calculate(run));
+        return detailForSections(run, calculate(run), sections);
     }
 
     /** Cambia el día en que se paga (feria local, cierre del banco). En borrador recalcula, porque define qué cargos entran. */
     public PayrollRunResponse changePayDate(Long id, LocalDate payDate) throws BusinessException, ResourceNotFoundException {
-        accessGuard.assertCanViewRuns();
-        PayrollRunEntity run = lock(id);
-        if (STATUS_DRAFT.equals(run.getStatus())) {
-            accessGuard.assertCanCreateRuns();
-        } else if (STATUS_APPROVED.equals(run.getStatus())) {
+        Set<String> sections = accessGuard.requireRunSections();
+        PayrollRunEntity run = lock(id, sections);
+        if (STATUS_APPROVED.equals(run.getStatus())) {
             accessGuard.assertCanApproveRuns();
         } else {
-            throw new BusinessException("La fecha de pago solo se cambia en una planilla en borrador o aprobada.");
+            requireStatus(run, STATUS_DRAFT, "La fecha de pago solo se cambia en una planilla en borrador o aprobada.");
         }
         run.setPayDate(validPayDate(run.getScheduledDate(), payDate));
         runRepository.save(run);
         List<PayrollRunLineEntity> lines = STATUS_DRAFT.equals(run.getStatus())
                 ? calculate(run) : lineRepository.findByRunIdOrderByEmployeeNameAscIdAsc(id);
-        return toDetail(run, lines);
+        return detailForSections(run, lines, sections);
     }
 
     /** Fija los montos y rebaja el saldo de los cargos descontados. */
     public PayrollRunResponse approve(Long id) throws BusinessException, ResourceNotFoundException {
         accessGuard.assertCanApproveRuns();
-        PayrollRunEntity run = lock(id);
+        PayrollRunEntity run = lock(id, accessGuard.requireRunSections());
         requireStatus(run, STATUS_DRAFT, "Solo se aprueba una planilla en borrador.");
         List<PayrollRunLineEntity> lines = lineRepository.findByRunIdOrderByEmployeeNameAscIdAsc(id);
         if (lines.isEmpty()) {
@@ -246,7 +290,7 @@ public class PayrollRunService {
     public PayrollRunResponse assignCheques(Long id, PayrollChequeAssignRequest request)
             throws BusinessException, ResourceNotFoundException {
         accessGuard.assertCanApproveRuns();
-        PayrollRunEntity run = lock(id);
+        PayrollRunEntity run = lock(id, accessGuard.requireRunSections());
         requireStatus(run, STATUS_APPROVED, "Los cheques se numeran cuando la planilla está aprobada.");
         Matcher matcher = CHEQUE_NUMBER.matcher(compactCheque(request.getFirstChequeNumber()));
         if (!matcher.matches()) {
@@ -296,7 +340,7 @@ public class PayrollRunService {
     /** Registra que la planilla se pagó y genera su partida contable. */
     public PayrollRunResponse pay(Long id) throws BusinessException, ResourceNotFoundException {
         accessGuard.assertCanApproveRuns();
-        PayrollRunEntity run = lock(id);
+        PayrollRunEntity run = lock(id, accessGuard.requireRunSections());
         requireStatus(run, STATUS_APPROVED, "Solo se paga una planilla aprobada.");
         List<PayrollRunLineEntity> lines = lineRepository.findByRunIdOrderByEmployeeNameAscIdAsc(id);
         long missingCheques = lines.stream()
@@ -316,7 +360,7 @@ public class PayrollRunService {
     /** Libera lo reservado; si ya estaba aprobada, devuelve el saldo a los cargos descontados. */
     public PayrollRunResponse annul(Long id, String reason) throws BusinessException, ResourceNotFoundException {
         accessGuard.assertCanApproveRuns();
-        PayrollRunEntity run = lock(id);
+        PayrollRunEntity run = lock(id, accessGuard.requireRunSections());
         if (!STATUS_DRAFT.equals(run.getStatus()) && !STATUS_APPROVED.equals(run.getStatus())) {
             throw new BusinessException(STATUS_PAID.equals(run.getStatus())
                     ? "Una planilla pagada no se anula; registre el ajuste en la siguiente."
@@ -397,6 +441,7 @@ public class PayrollRunService {
                     .employeeName(EmployeeChargeService.fullName(employee))
                     .position(employee.getPosition())
                     .departmentId(employee.getDepartmentId())
+                    .paySection(employee.getPayGroup())
                     .costCenterId(employee.getCostCenterId())
                     .employmentType(employee.getEmploymentType())
                     // Variantes como «Cheque» o «Efectivo» se guardan en su forma estándar; una que no se reconoce
@@ -460,8 +505,11 @@ public class PayrollRunService {
             if (!isPayable(employee, run.getPeriodStart(), run.getPeriodEnd())) {
                 continue;
             }
-            boolean ownGroup = run.getPayGroup().equals(employee.getPayGroup());
-            if (!ownGroup && !closedGroups.contains(employee.getPayGroup())) {
+            boolean kiosk = PayrollRules.GROUP_KIOSCOS.equals(employee.getPayGroup());
+            boolean ownGroup = run.getPayGroup().equals(employee.getPayGroup()) || (kiosk && run.isIncludesKiosks());
+            // Kioscos tiene una preparación independiente aunque cierre el mismo día que Administración.
+            if (!ownGroup && (kiosk || PayrollRules.GROUP_KIOSCOS.equals(run.getPayGroup())
+                    || !closedGroups.contains(employee.getPayGroup()))) {
                 continue;
             }
             if (paidElsewhere.contains(employee.getId())) {
@@ -555,6 +603,7 @@ public class PayrollRunService {
                 .append('|').append(e.getTerminationDate()).append('|').append(e.getStatus())
                 .append('|').append(e.getPosition()).append('|').append(EmployeeChargeService.fullName(e))
                 .append('|').append(e.getDepartmentId()).append('|').append(e.getCostCenterId())
+                .append(run.getPayGroup().equals(e.getPayGroup()) ? "" : "|grupo=" + e.getPayGroup())
                 // Solo se suman cuando están apagados, para que las planillas en borrador de antes no queden desactualizadas.
                 .append(Boolean.FALSE.equals(e.getIgssEnabled()) ? "|sinIGSS" : "")
                 .append(Boolean.FALSE.equals(e.getIrtraEnabled()) ? "|sinIRTRA" : "")
@@ -747,8 +796,26 @@ public class PayrollRunService {
         return applications;
     }
 
-    private PayrollRunEntity lock(Long id) throws ResourceNotFoundException {
-        return runRepository.findByIdForUpdate(id).orElseThrow(() -> new ResourceNotFoundException("PayrollRun", id));
+    private PayrollRunEntity lock(Long id, Set<String> sections) throws ResourceNotFoundException {
+        PayrollRunEntity run = runRepository.findByIdForUpdate(id).orElseThrow(() -> new ResourceNotFoundException("PayrollRun", id));
+        if (!visibleIn(run, sections) || partiallyVisibleLegacyRun(run, sections)
+                || (!sections.containsAll(PayrollRules.PAY_GROUPS)
+                    && !lineRepository.findRunIdsWithOtherSections(List.of(id), sections).isEmpty())) {
+            throw sectionDenied();
+        }
+        return run;
+    }
+
+    private static boolean visibleIn(PayrollRunEntity run, Set<String> sections) {
+        return sections.contains(run.getPayGroup()) || (run.isIncludesKiosks() && sections.contains(PayrollRules.GROUP_KIOSCOS));
+    }
+
+    private static boolean partiallyVisibleLegacyRun(PayrollRunEntity run, Set<String> sections) {
+        return run.isIncludesKiosks() && !(sections.contains(PayrollRules.GROUP_ADMINISTRACION) && sections.contains(PayrollRules.GROUP_KIOSCOS));
+    }
+
+    private static AccessDeniedException sectionDenied() {
+        return new AccessDeniedException("La cuenta no tiene acceso a toda la planilla solicitada.");
     }
 
     private static void requireStatus(PayrollRunEntity run, String status, String message) throws BusinessException {
@@ -760,7 +827,7 @@ public class PayrollRunService {
     private static String validGroup(String payGroup) throws BusinessException {
         String group = PayrollRules.normalize(payGroup);
         if (group == null || !PayrollRules.PAY_GROUPS.contains(group)) {
-            throw new BusinessException("Grupo de pago inválido. Use PLANTA o ADMINISTRACION.");
+            throw new BusinessException("Grupo de pago inválido. Use PLANTA, ADMINISTRACION o KIOSCOS.");
         }
         return group;
     }
@@ -806,8 +873,32 @@ public class PayrollRunService {
         return response;
     }
 
+    private PayrollRunResponse detailForSections(PayrollRunEntity run, List<PayrollRunLineEntity> lines, Set<String> sections) {
+        if (sections.containsAll(PayrollRules.PAY_GROUPS)) return toDetail(run, lines);
+        // Los traslados entre Planta y Administración todavía pueden producir líneas de otro grupo.
+        // Solo una cuenta con acceso a todos los grupos de la corrida puede operarla.
+        List<PayrollRunLineEntity> visible = lines.stream()
+                .filter(line -> line.getPaySection() != null && sections.contains(line.getPaySection()))
+                .toList();
+        if (visible.size() == lines.size() && !partiallyVisibleLegacyRun(run, sections)) return toDetail(run, lines);
+        var totals = lineRepository.totalsBySection(List.of(run.getId()), sections).stream().findFirst().orElse(null);
+        return partialResponse(run, sections, visible, totals);
+    }
+
+    private PayrollRunResponse partialResponse(PayrollRunEntity run, Set<String> sections, List<PayrollRunLineEntity> lines,
+                                              PayrollRunLineRepository.SectionTotals totals) {
+        PayrollRunResponse response = toResponse(run, lines);
+        response.setReadOnly(true);
+        if (!sections.contains(run.getPayGroup())) response.setPayGroup(PayrollRules.GROUP_KIOSCOS);
+        response.setNotes(null);
+        response.setCancellationReason(null);
+        response.setTotalGross(totals == null ? BigDecimal.ZERO : totals.getGross());
+        response.setTotalDeductions(totals == null ? BigDecimal.ZERO : totals.getDeductions());
+        response.setTotalNet(totals == null ? BigDecimal.ZERO : totals.getNet());
+        return response;
+    }
+
     private PayrollRunResponse toResponse(PayrollRunEntity run, List<PayrollRunLineEntity> lines) {
-        // Departamento de cada línea: Administración y kioscos comparten fechas pero se ven por separado.
         Map<Long, DepartmentEntity> departments = new HashMap<>();
         if (lines != null) {
             departmentRepository.findAllById(lines.stream().map(PayrollRunLineEntity::getDepartmentId)
@@ -845,7 +936,8 @@ public class PayrollRunService {
                 .position(line.getPosition())
                 .departmentId(line.getDepartmentId())
                 .departmentName(department == null ? null : department.getName())
-                .kiosk(department != null && PayrollRules.isKiosk(department.getName(), department.getCode()))
+                .paySection(line.getPaySection())
+                .kiosk(PayrollRules.GROUP_KIOSCOS.equals(line.getPaySection()))
                 .employmentType(line.getEmploymentType())
                 .paymentMethod(line.getPaymentMethod())
                 .bankAccount(line.getBankAccount())
