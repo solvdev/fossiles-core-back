@@ -12,9 +12,11 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -31,13 +33,31 @@ public class LeatherRequirementService {
     private final TaskRepository taskRepository;
     private final TaskItemRepository taskItemRepository;
 
-    public record LeatherNeed(Long materialId, BigDecimal qtyFt2, String reason) {
+    /** Un cuero y los ft² que pide de él. */
+    public record Part(Long materialId, BigDecimal qtyFt2) {}
+
+    /**
+     * Cuero que pide una línea: normalmente un solo cuero; un color combinado X/Y sin receta propia pide dos
+     * (mitad y mitad). {@link #qtyFt2()} es el total de ft².
+     */
+    public record LeatherNeed(List<Part> parts, String reason) {
+        public LeatherNeed {
+            parts = parts == null ? List.of() : parts.stream()
+                    .filter(p -> p != null && p.materialId() != null && p.qtyFt2() != null
+                            && p.qtyFt2().compareTo(BigDecimal.ZERO) > 0)
+                    .toList();
+        }
+
         public static LeatherNeed ok(Long materialId, BigDecimal qty) {
-            return new LeatherNeed(materialId, qty, null);
+            return new LeatherNeed(List.of(new Part(materialId, qty)), null);
+        }
+
+        public static LeatherNeed ok(List<Part> parts) {
+            return new LeatherNeed(parts, null);
         }
 
         public static LeatherNeed blocked(String reason) {
-            return new LeatherNeed(null, BigDecimal.ZERO, reason);
+            return new LeatherNeed(List.of(), reason);
         }
 
         public boolean blocked() {
@@ -45,8 +65,41 @@ public class LeatherRequirementService {
         }
 
         public boolean noneRequired() {
-            return reason == null && (materialId == null || qtyFt2 == null
-                    || qtyFt2.compareTo(BigDecimal.ZERO) <= 0);
+            return reason == null && parts.isEmpty();
+        }
+
+        /** El cuero si la receta es de uno solo; null si no pide cuero o si pide dos (combinado). */
+        public Long materialId() {
+            return parts.size() == 1 ? parts.get(0).materialId() : null;
+        }
+
+        /** Total de ft² entre todos los cueros. */
+        public BigDecimal qtyFt2() {
+            return parts.stream().map(Part::qtyFt2).reduce(BigDecimal.ZERO, BigDecimal::add);
+        }
+
+        public boolean usesMaterial(Long materialId) {
+            return materialId != null && parts.stream().anyMatch(p -> materialId.equals(p.materialId()));
+        }
+
+        /** ft² de ese cuero (0 si no lo usa). */
+        public BigDecimal qtyOf(Long materialId) {
+            return parts.stream().filter(p -> Objects.equals(p.materialId(), materialId))
+                    .map(Part::qtyFt2).reduce(BigDecimal.ZERO, BigDecimal::add);
+        }
+
+        /** Suma cada cuero a la reserva del plan. */
+        public void reserveInto(Map<Long, BigDecimal> reserved) {
+            for (Part p : parts) {
+                reserved.merge(p.materialId(), p.qtyFt2(), BigDecimal::add);
+            }
+        }
+
+        /** Devuelve a la reserva lo que {@link #reserveInto} sumó. */
+        public void releaseFrom(Map<Long, BigDecimal> reserved) {
+            for (Part p : parts) {
+                reserved.merge(p.materialId(), p.qtyFt2().negate(), BigDecimal::add);
+            }
         }
     }
 
@@ -59,10 +112,7 @@ public class LeatherRequirementService {
             return LeatherNeed.blocked("Sin receta de cuero (product_variant_leather) para "
                     + product.getCode());
         }
-        LeatherRecipeCatalog.LeatherRecipe row = mapping.get();
-        BigDecimal perUnit = row.qtyPerUnit() != null ? row.qtyPerUnit() : BigDecimal.ONE;
-        BigDecimal needed = perUnit.multiply(BigDecimal.valueOf(quantity)).setScale(3, RoundingMode.HALF_UP);
-        return LeatherNeed.ok(row.leatherMaterialId(), needed);
+        return LeatherNeed.ok(parts(mapping.get(), BigDecimal.valueOf(quantity), true));
     }
 
     /** Receta de una pieza sin redondear (reportes que multiplican después). Mismo criterio que {@link #resolveNeed}. */
@@ -75,9 +125,7 @@ public class LeatherRequirementService {
             return LeatherNeed.blocked("Sin receta de cuero (product_variant_leather) para "
                     + product.getCode());
         }
-        LeatherRecipeCatalog.LeatherRecipe row = mapping.get();
-        BigDecimal perUnit = row.qtyPerUnit() != null ? row.qtyPerUnit() : BigDecimal.ONE;
-        return LeatherNeed.ok(row.leatherMaterialId(), perUnit);
+        return LeatherNeed.ok(parts(mapping.get(), BigDecimal.ONE, false));
     }
 
     public Map<Long, BigDecimal> committedFt2ByMaterial() {
@@ -109,37 +157,60 @@ public class LeatherRequirementService {
                 if (mapping.isEmpty()) {
                     continue;
                 }
-                LeatherRecipeCatalog.LeatherRecipe row = mapping.get();
-                BigDecimal perUnit = row.qtyPerUnit() != null ? row.qtyPerUnit() : BigDecimal.ONE;
-                BigDecimal qty = perUnit.multiply(BigDecimal.valueOf(item.getQuantity()));
-                committed.merge(row.leatherMaterialId(), qty, BigDecimal::add);
+                LeatherNeed.ok(parts(mapping.get(), BigDecimal.valueOf(item.getQuantity()), false))
+                        .reserveInto(committed);
             }
         }
         return committed;
     }
 
     public boolean canCover(LeatherNeed need, Map<Long, BigDecimal> reservedThisRun) {
-        if (need == null || need.blocked() || need.noneRequired()) {
-            return !need.blocked();
+        if (need == null || need.noneRequired()) {
+            return true;
         }
-        BigDecimal available = leatherInventoryRepository.findByMaterialId(need.materialId())
-                .map(LeatherInventoryEntity::getQuantityAvailable)
-                .orElse(BigDecimal.ZERO);
-        BigDecimal reserved = reservedThisRun.getOrDefault(need.materialId(), BigDecimal.ZERO);
-        return available.subtract(reserved).compareTo(need.qtyFt2()) >= 0;
+        if (need.blocked()) {
+            return false;
+        }
+        return firstShortPart(need, reservedThisRun) == null;
     }
 
     public String shortageMessage(LeatherNeed need, Map<Long, BigDecimal> reservedThisRun) {
         if (need.blocked()) {
             return need.reason();
         }
-        BigDecimal available = leatherInventoryRepository.findByMaterialId(need.materialId())
+        Part shortPart = firstShortPart(need, reservedThisRun);
+        Part part = shortPart != null ? shortPart : need.parts().get(0);
+        BigDecimal free = available(part.materialId())
+                .subtract(reservedThisRun.getOrDefault(part.materialId(), BigDecimal.ZERO));
+        return "Cuero insuficiente: se necesitan " + part.qtyFt2()
+                + " ft² y hay " + free.max(BigDecimal.ZERO) + " ft² disponibles.";
+    }
+
+    private Part firstShortPart(LeatherNeed need, Map<Long, BigDecimal> reservedThisRun) {
+        for (Part part : need.parts()) {
+            BigDecimal reserved = reservedThisRun.getOrDefault(part.materialId(), BigDecimal.ZERO);
+            if (available(part.materialId()).subtract(reserved).compareTo(part.qtyFt2()) < 0) {
+                return part;
+            }
+        }
+        return null;
+    }
+
+    private BigDecimal available(Long materialId) {
+        return leatherInventoryRepository.findByMaterialId(materialId)
                 .map(LeatherInventoryEntity::getQuantityAvailable)
                 .orElse(BigDecimal.ZERO);
-        BigDecimal reserved = reservedThisRun.getOrDefault(need.materialId(), BigDecimal.ZERO);
-        BigDecimal free = available.subtract(reserved);
-        return "Cuero insuficiente: se necesitan " + need.qtyFt2()
-                + " ft² y hay " + free.max(BigDecimal.ZERO) + " ft² disponibles.";
+    }
+
+    /** Cada cuero de la receta por {@code multiplier} piezas; con {@code round}, a 3 decimales. */
+    private static List<Part> parts(LeatherRecipeCatalog.LeatherRecipe recipe, BigDecimal multiplier, boolean round) {
+        List<Part> out = new ArrayList<>();
+        for (LeatherRecipeCatalog.Portion portion : recipe.portions()) {
+            BigDecimal perUnit = portion.qtyPerUnit() != null ? portion.qtyPerUnit() : BigDecimal.ONE;
+            BigDecimal qty = perUnit.multiply(multiplier);
+            out.add(new Part(portion.leatherMaterialId(), round ? qty.setScale(3, RoundingMode.HALF_UP) : qty));
+        }
+        return out;
     }
 
     /** Receta guardada o derivada; ver {@link LeatherRecipeCatalog}. */

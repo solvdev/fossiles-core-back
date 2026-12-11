@@ -66,14 +66,15 @@ public class TaskDayPlanController {
         return ResponseEntity.ok(maquilaDispatchService.send(request));
     }
 
-    /** Paso 1: OPs con restante, solo resumen (sin ítems), en el orden del planificador. */
+    /** OPs con restante en el orden del planificador; con {@code withItems}, cada una con sus ítems. */
     @GetMapping("/orders")
     public ResponseEntity<DayPlanOrderSummaryResponse.Page> orders(
             @RequestParam(defaultValue = "ALL") String type,
             @RequestParam(required = false) String search,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "30") int size) throws BusinessException {
-        return ResponseEntity.ok(orderQueryService.listOrders(type, search, page, size));
+            @RequestParam(defaultValue = "30") int size,
+            @RequestParam(defaultValue = "false") boolean withItems) throws BusinessException {
+        return ResponseEntity.ok(orderQueryService.listOrders(type, search, page, size, withItems));
     }
 
     /** Ítems de UNA OP (con restante), paginados, para cargarlos al abrirla. */

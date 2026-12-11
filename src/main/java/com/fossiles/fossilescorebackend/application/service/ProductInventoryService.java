@@ -20,6 +20,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -375,6 +376,84 @@ public class ProductInventoryService {
             throw new BusinessException(
                     "Stock insuficiente en Devoluciones / Bodega PT (faltan " + remaining + " unidades).");
         }
+    }
+
+    /** Lo que un documento sacó de una bodega y sigue fuera (salida neta positiva). */
+    public record NetOutflow(Long productId, Long colorId, String sizeLabel, Long locationId, String locationName,
+                             BigDecimal quantity) {
+    }
+
+    /**
+     * Salida neta del documento por producto, color, talla y bodega (lo ya devuelto se resta).
+     * Solo lectura: sirve para avisar qué regresa antes de anular.
+     */
+    @Transactional(readOnly = true)
+    public List<NetOutflow> netOutflowsByLocation(String referenceType, Long referenceId) {
+        if (referenceType == null || referenceId == null) {
+            return List.of();
+        }
+        Map<String, BigDecimal> net = new LinkedHashMap<>();
+        Map<String, ProductInventoryKardex> sample = new LinkedHashMap<>();
+        for (ProductInventoryKardex k : productInventoryKardexRepository
+                .findByReferenceTypeAndReferenceId(referenceType, referenceId)) {
+            if (k.getQuantity() == null) {
+                continue;
+            }
+            String key = k.getProductId() + "|" + k.getColorId() + "|"
+                    + (k.getSizeLabel() == null ? "" : k.getSizeLabel().trim()) + "|" + k.getLocationId();
+            net.merge(key, k.getQuantity(), BigDecimal::add);
+            sample.putIfAbsent(key, k);
+        }
+        List<NetOutflow> out = new ArrayList<>();
+        Map<Long, String> names = new HashMap<>();
+        for (Map.Entry<String, BigDecimal> e : net.entrySet()) {
+            if (e.getValue().compareTo(BigDecimal.ZERO) >= 0) {
+                continue;
+            }
+            ProductInventoryKardex k = sample.get(e.getKey());
+            String locName = k.getLocationId() == null ? null
+                    : names.computeIfAbsent(k.getLocationId(), id -> locationRepository.findById(id)
+                            .map(LocationEntity::getName).orElse(null));
+            out.add(new NetOutflow(k.getProductId(), k.getColorId(), k.getSizeLabel(), k.getLocationId(), locName,
+                    e.getValue().negate()));
+        }
+        return out;
+    }
+
+    /** Salida neta de un documento por producto, sumando sus bodegas, colores y tallas. */
+    @Transactional(readOnly = true)
+    public Map<Long, BigDecimal> netOutflowByProduct(String referenceType, Long referenceId) {
+        Map<Long, BigDecimal> byProduct = new HashMap<>();
+        for (NetOutflow outflow : netOutflowsByLocation(referenceType, referenceId)) {
+            byProduct.merge(outflow.productId(), outflow.quantity(), BigDecimal::add);
+        }
+        return byProduct;
+    }
+
+    /**
+     * Piezas producidas de una venta en línea que «Preparar envío» ya sacó del inventario, por producto: lo
+     * preparado menos lo que la venta pidió despachar desde inventario ({@code dispatchRouteQtyByProduct}).
+     * En una venta mixta lo preparado es solo la línea de inventario, así que la pieza producida no queda
+     * cubierta y debe descontarse al despachar.
+     */
+    @Transactional(readOnly = true)
+    public Map<Long, BigDecimal> producedUnitsCoveredByPrepare(
+            Long onlineSaleId, Map<Long, BigDecimal> dispatchRouteQtyByProduct) {
+        Map<Long, BigDecimal> covered = new HashMap<>();
+        for (Map.Entry<Long, BigDecimal> prepared : netOutflowByProduct(REF_ONLINE_SALE_PREPARE, onlineSaleId).entrySet()) {
+            BigDecimal fromStock = dispatchRouteQtyByProduct == null ? BigDecimal.ZERO
+                    : dispatchRouteQtyByProduct.getOrDefault(prepared.getKey(), BigDecimal.ZERO);
+            BigDecimal surplus = prepared.getValue().subtract(fromStock);
+            if (surplus.signum() > 0) {
+                covered.put(prepared.getKey(), surplus);
+            }
+        }
+        return covered;
+    }
+
+    /** Bodega PT (producto terminado). */
+    public LocationEntity getBodegaPtLocation() throws BusinessException {
+        return requireBodegaPtLocation();
     }
 
     /**
@@ -875,6 +954,115 @@ public class ProductInventoryService {
                         .name("Reserva Luis Felipe (vendido)")
                         .categoria("RESERVA")
                         .build()));
+    }
+
+    public static final String MOVEMENT_RESERVE_TRANSFER_IN = "RESERVE_TRANSFER_IN";
+    public static final String MOVEMENT_RESERVE_TRANSFER_OUT = "RESERVE_TRANSFER_OUT";
+    /** Paso de una venta directa de Luis Felipe por su bodega: referencia el envío, no una pieza de orden. */
+    public static final String REF_DIRECT_SALE_RESERVE = "DIRECT_SALE_RESERVE";
+
+    /**
+     * Venta directa de Luis Felipe (envío sin OP): lo que sale de Bodega PT/Devoluciones para el envío se
+     * registra entrando a la bodega de Luis Felipe y saliendo de ella hacia el cliente, para que todo lo que
+     * él vende pase por el kardex de su bodega. Entra y sale lo mismo, así que el saldo de la bodega no
+     * cambia ni se toca la pieza de ninguna orden. Idempotente por línea: lo ya entregado no se repite.
+     */
+    public void passDirectSaleLineThroughReserve(
+            Long shipmentId,
+            String shipmentNumber,
+            Long shipmentLineId,
+            Long productId,
+            Long colorId,
+            String sizeLabel,
+            BigDecimal quantity,
+            String destination) throws BusinessException {
+        if (shipmentId == null || productId == null || quantity == null || quantity.signum() <= 0) {
+            return;
+        }
+        LocationEntity reserve = getOrCreateReserveLocation();
+        BigDecimal delivered = getNetConsumedForLine(
+                REF_DIRECT_SALE_RESERVE, shipmentId, MOVEMENT_RESERVE_RELEASE,
+                productId, reserve.getId(), colorId, shipmentLineId);
+        BigDecimal pending = quantity.subtract(delivered);
+        if (pending.signum() <= 0) {
+            return;
+        }
+        String document = shipmentNumber == null || shipmentNumber.isBlank() ? "envío directo" : shipmentNumber.trim();
+        String customer = destination == null || destination.isBlank() ? "cliente" : destination.trim();
+        String inDescription = "Entra a bodega Luis Felipe para el envío directo " + document;
+        String outDescription = "Entrega al cliente en envío directo " + document + ": " + customer;
+        try {
+            BigDecimal before = readQuantity(productId, reserve.getId(), colorId);
+            incrementInventory(productId, reserve.getId(), colorId, pending, null,
+                    REF_DIRECT_SALE_RESERVE, shipmentId, shipmentNumber, inDescription, sizeLabel);
+            BigDecimal after = readQuantity(productId, reserve.getId(), colorId);
+            recordMovement(productId, reserve.getId(), colorId, MOVEMENT_RESERVE_TRANSFER_IN, pending,
+                    before, after, null, REF_DIRECT_SALE_RESERVE, shipmentId, shipmentNumber, inDescription,
+                    sizeLabel, shipmentLineId);
+            decrementInventory(productId, reserve.getId(), colorId, pending,
+                    REF_DIRECT_SALE_RESERVE, shipmentId, shipmentNumber, outDescription, sizeLabel,
+                    MOVEMENT_RESERVE_RELEASE, shipmentLineId);
+        } catch (ResourceNotFoundException e) {
+            throw new BusinessException(
+                    "No se pudo registrar el paso por la bodega de Luis Felipe: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Deshace el paso por la bodega de Luis Felipe de una venta directa que se regresa o se anula: lo
+     * entregado vuelve a su bodega y de ahí sale de regreso a la bodega de origen (que recibe su parte con la
+     * reversión normal del envío). El saldo de la bodega de Luis Felipe queda igual.
+     */
+    public void reverseDirectSaleThroughReserve(Long shipmentId, String shipmentNumber) throws BusinessException {
+        if (shipmentId == null) {
+            return;
+        }
+        List<ProductInventoryKardex> rows = productInventoryKardexRepository.findByReferenceAndMovementTypes(
+                REF_DIRECT_SALE_RESERVE, shipmentId, movementFamily(MOVEMENT_RESERVE_RELEASE));
+        Map<String, ProductInventoryKardex> groups = new LinkedHashMap<>();
+        for (ProductInventoryKardex row : rows) {
+            groups.putIfAbsent(reversalGroupKey(row), row);
+        }
+        Map<String, BigDecimal> deliveredByGroup = new LinkedHashMap<>();
+        for (Map.Entry<String, ProductInventoryKardex> group : groups.entrySet()) {
+            ProductInventoryKardex sample = group.getValue();
+            BigDecimal delivered = getNetConsumedForLine(
+                    REF_DIRECT_SALE_RESERVE, shipmentId, MOVEMENT_RESERVE_RELEASE,
+                    sample.getProductId(), sample.getLocationId(), sample.getColorId(), sample.getReferenceLineId());
+            if (delivered.signum() > 0) {
+                deliveredByGroup.put(group.getKey(), delivered);
+            }
+        }
+        if (deliveredByGroup.isEmpty()) {
+            return;
+        }
+        String document = shipmentNumber == null || shipmentNumber.isBlank() ? "envío directo" : shipmentNumber.trim();
+        reverseDispatchOutflows(REF_DIRECT_SALE_RESERVE, shipmentId, MOVEMENT_RESERVE_RELEASE, shipmentNumber,
+                "Regresa a bodega Luis Felipe: envío directo " + document + " revertido");
+        String outDescription = "Sale de bodega Luis Felipe de regreso a su bodega de origen: envío directo "
+                + document + " revertido";
+        for (Map.Entry<String, BigDecimal> group : deliveredByGroup.entrySet()) {
+            ProductInventoryKardex sample = groups.get(group.getKey());
+            BigDecimal quantity = group.getValue();
+            ProductInventoryLocation entity = findRowForUpdate(
+                    sample.getProductId(), sample.getLocationId(), sample.getColorId())
+                    .orElseThrow(() -> new BusinessException(
+                            "No se encontró el stock en la bodega de Luis Felipe para revertir " + document));
+            ProductEntity product = productRepository.findById(sample.getProductId()).orElse(null);
+            BigDecimal before = entity.getQuantity() != null ? entity.getQuantity() : BigDecimal.ZERO;
+            applyFossDecrementToEntity(entity, product, quantity, sample.getSizeLabel());
+            BigDecimal after = entity.getQuantity() != null ? entity.getQuantity() : BigDecimal.ZERO;
+            productInventoryLocationRepository.save(entity);
+            try {
+                recordMovement(sample.getProductId(), sample.getLocationId(), sample.getColorId(),
+                        MOVEMENT_RESERVE_TRANSFER_OUT, quantity.negate(), before, after, null,
+                        REF_DIRECT_SALE_RESERVE, shipmentId, shipmentNumber, outDescription,
+                        sample.getSizeLabel(), sample.getReferenceLineId());
+            } catch (ResourceNotFoundException e) {
+                throw new BusinessException(
+                        "No se pudo registrar la reversión en la bodega de Luis Felipe: " + e.getMessage());
+            }
+        }
     }
 
     /** Devoluciones dañadas o usadas: se guardan aparte para que no se despachen. */
@@ -1986,45 +2174,35 @@ public class ProductInventoryService {
      * Obtiene el kardex de un producto
      */
     public List<ProductInventoryKardexResponse> getKardexByProduct(Long productId) {
-        return productInventoryKardexRepository.findByProductId(productId).stream()
-                .map(this::toProductInventoryKardexResponse)
-                .collect(Collectors.toList());
+        return toProductInventoryKardexResponses(productInventoryKardexRepository.findByProductId(productId));
     }
 
     /**
      * Obtiene el kardex de una ubicación
      */
     public List<ProductInventoryKardexResponse> getKardexByLocation(Long locationId) {
-        return productInventoryKardexRepository.findByLocationId(locationId).stream()
-                .map(this::toProductInventoryKardexResponse)
-                .collect(Collectors.toList());
+        return toProductInventoryKardexResponses(productInventoryKardexRepository.findByLocationId(locationId));
     }
 
     /**
      * Obtiene el kardex de un producto en una ubicación específica
      */
     public List<ProductInventoryKardexResponse> getKardexByProductAndLocation(Long productId, Long locationId) {
-        return productInventoryKardexRepository.findByProductIdAndLocationId(productId, locationId).stream()
-                .map(this::toProductInventoryKardexResponse)
-                .collect(Collectors.toList());
+        return toProductInventoryKardexResponses(productInventoryKardexRepository.findByProductIdAndLocationId(productId, locationId));
     }
 
     /**
      * Obtiene el kardex por tipo de movimiento
      */
     public List<ProductInventoryKardexResponse> getKardexByMovementType(String movementType) {
-        return productInventoryKardexRepository.findByMovementType(movementType).stream()
-                .map(this::toProductInventoryKardexResponse)
-                .collect(Collectors.toList());
+        return toProductInventoryKardexResponses(productInventoryKardexRepository.findByMovementType(movementType));
     }
 
     /**
      * Obtiene el kardex por referencia (ej: orden de producción, orden de venta)
      */
     public List<ProductInventoryKardexResponse> getKardexByReference(String referenceType, Long referenceId) {
-        return productInventoryKardexRepository.findByReferenceTypeAndReferenceId(referenceType, referenceId).stream()
-                .map(this::toProductInventoryKardexResponse)
-                .collect(Collectors.toList());
+        return toProductInventoryKardexResponses(productInventoryKardexRepository.findByReferenceTypeAndReferenceId(referenceType, referenceId));
     }
 
     // ========== CRITICAL INVENTORY ==========
@@ -2493,14 +2671,84 @@ public class ProductInventoryService {
         return null;
     }
 
-    private ProductInventoryKardexResponse toProductInventoryKardexResponse(ProductInventoryKardex entity) {
-        ProductEntity product = productRepository.findById(entity.getProductId()).orElse(null);
-        LocationEntity location = locationRepository.findById(entity.getLocationId()).orElse(null);
+    /**
+     * Cachés de una consulta de kardex: producto, ubicación, color y lotes se buscan una vez por id o serie,
+     * no una vez por fila.
+     */
+    private final class KardexLookups {
+        private final Map<Long, Optional<ProductEntity>> products = new HashMap<>();
+        private final Map<Long, Optional<LocationEntity>> locations = new HashMap<>();
+        private final Map<Long, Optional<ColorEntity>> colors = new HashMap<>();
+        private final Map<String, Optional<Long>> inferredColor = new HashMap<>();
+        private final Map<String, List<ProductInventoryKardexResponse.FifoBatchInfo>> lots = new HashMap<>();
 
-        Long colorIdForFifoAndName = resolveKardexColorId(entity);
-        ColorEntity color = colorIdForFifoAndName != null
-                ? colorRepository.findById(colorIdForFifoAndName).orElse(null)
-                : null;
+        void preload(List<ProductInventoryKardex> rows) {
+            Set<Long> productIds = rows.stream().map(ProductInventoryKardex::getProductId).filter(Objects::nonNull)
+                    .collect(Collectors.toSet());
+            Set<Long> locationIds = rows.stream().map(ProductInventoryKardex::getLocationId).filter(Objects::nonNull)
+                    .collect(Collectors.toSet());
+            Set<Long> colorIds = rows.stream().map(ProductInventoryKardex::getColorId).filter(Objects::nonNull)
+                    .collect(Collectors.toSet());
+            productRepository.findAllById(productIds).forEach(p -> products.put(p.getId(), Optional.of(p)));
+            locationRepository.findAllById(locationIds).forEach(l -> locations.put(l.getId(), Optional.of(l)));
+            colorRepository.findAllById(colorIds).forEach(c -> colors.put(c.getId(), Optional.of(c)));
+        }
+
+        ProductEntity product(Long id) {
+            return id == null ? null : products.computeIfAbsent(id, productRepository::findById).orElse(null);
+        }
+
+        LocationEntity location(Long id) {
+            return id == null ? null : locations.computeIfAbsent(id, locationRepository::findById).orElse(null);
+        }
+
+        ColorEntity color(Long id) {
+            return id == null ? null : colors.computeIfAbsent(id, colorRepository::findById).orElse(null);
+        }
+
+        Long colorId(ProductInventoryKardex entity) {
+            if (entity.getColorId() != null) {
+                return entity.getColorId();
+            }
+            return inferredColor.computeIfAbsent(entity.getProductId() + "|" + entity.getLocationId(),
+                    k -> Optional.ofNullable(resolveKardexColorId(entity))).orElse(null);
+        }
+
+        List<ProductInventoryKardexResponse.FifoBatchInfo> lots(Long productId, Long locationId, Long colorId) {
+            return lots.computeIfAbsent(productId + "|" + locationId + "|" + colorId, k -> productFifoBatchRepository
+                    .findAvailableBatchesByProductAndLocationAndColor(productId, locationId, colorId).stream()
+                    .map(batch -> ProductInventoryKardexResponse.FifoBatchInfo.builder()
+                            .fechaEntrada(batch.getEntryDate())
+                            .cantidad(batch.getQuantityAvailable())
+                            .costoUnitario(batch.getUnitCost())
+                            .total(batch.getQuantityAvailable().multiply(batch.getUnitCost()))
+                            .build())
+                    .collect(Collectors.toList()));
+        }
+    }
+
+    /** Mapea el kardex en lote (sin consultas por fila). */
+    private List<ProductInventoryKardexResponse> toProductInventoryKardexResponses(List<ProductInventoryKardex> rows) {
+        KardexLookups lookups = new KardexLookups();
+        lookups.preload(rows);
+        List<ProductInventoryKardexResponse> out = new ArrayList<>(rows.size());
+        for (ProductInventoryKardex row : rows) {
+            out.add(toProductInventoryKardexResponse(row, lookups));
+        }
+        return out;
+    }
+
+    private ProductInventoryKardexResponse toProductInventoryKardexResponse(ProductInventoryKardex entity) {
+        return toProductInventoryKardexResponse(entity, new KardexLookups());
+    }
+
+    private ProductInventoryKardexResponse toProductInventoryKardexResponse(ProductInventoryKardex entity,
+                                                                           KardexLookups lookups) {
+        ProductEntity product = lookups.product(entity.getProductId());
+        LocationEntity location = lookups.location(entity.getLocationId());
+
+        Long colorIdForFifoAndName = lookups.colorId(entity);
+        ColorEntity color = lookups.color(colorIdForFifoAndName);
 
         // Separar entradas y salidas para método FIFO
         BigDecimal cantidadEntrada = null;
@@ -2525,18 +2773,8 @@ public class ProductInventoryService {
         }
 
         // Lotes FIFO alineados con el color del movimiento (o inferencia conservadora en histórico)
-        List<ProductFifoBatch> availableBatches = productFifoBatchRepository
-                .findAvailableBatchesByProductAndLocationAndColor(
-                        entity.getProductId(), entity.getLocationId(), colorIdForFifoAndName);
-        
-        List<ProductInventoryKardexResponse.FifoBatchInfo> lotesFifo = availableBatches.stream()
-                .map(batch -> ProductInventoryKardexResponse.FifoBatchInfo.builder()
-                        .fechaEntrada(batch.getEntryDate())
-                        .cantidad(batch.getQuantityAvailable())
-                        .costoUnitario(batch.getUnitCost())
-                        .total(batch.getQuantityAvailable().multiply(batch.getUnitCost()))
-                        .build())
-                .collect(Collectors.toList());
+        List<ProductInventoryKardexResponse.FifoBatchInfo> lotesFifo =
+                lookups.lots(entity.getProductId(), entity.getLocationId(), colorIdForFifoAndName);
 
         return ProductInventoryKardexResponse.builder()
                 .id(entity.getId())

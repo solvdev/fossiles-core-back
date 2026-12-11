@@ -10,6 +10,7 @@ import java.time.temporal.ChronoUnit;
 /**
  * Cálculo de una línea de planilla quincenal. La quincena completa son 15 días de un mes comercial de 30;
  * un ingreso o una baja dentro del período paga la parte proporcional de los días calendario trabajados.
+ * El IGSS del colaborador se descuenta completo (sobre el sueldo mensual) en la primera quincena; la segunda no descuenta.
  * SERVICIOS no lleva bonificación, IGSS, ISR ni cuotas patronales: solo admite el descuento de compras de colaborador.
  */
 public final class PayrollCalculator {
@@ -83,8 +84,14 @@ public final class PayrollCalculator {
             BigDecimal none = BigDecimal.ZERO.setScale(2);
             boolean igssOn = !Boolean.FALSE.equals(input.igssEnabled());
             boolean irtraOn = !Boolean.FALSE.equals(input.irtraEnabled());
+            // El IGSS del colaborador se descuenta completo en la primera quincena del mes y la segunda va sin descuento.
+            BigDecimal employeeIgss = !igssOn ? none
+                    : isFirstFortnight(input.periodEnd())
+                            ? PayrollIgssCalculator.percent(base.multiply(BigDecimal.valueOf(2)).add(extraPay),
+                                    parameters.igssEmployeePct())
+                            : none;
             igss = new PayrollIgssCalculator.Contributions(
-                    igssOn ? all.employee() : none, igssOn ? all.employer() : none,
+                    employeeIgss, igssOn ? all.employer() : none,
                     irtraOn ? all.irtra() : none, irtraOn ? all.intecap() : none);
             isr = PayrollIsrCalculator.perPayPeriod(monthlySalary, daysPaid, parameters, igssOn);
         }
@@ -100,6 +107,16 @@ public final class PayrollCalculator {
 
         return new Result(daysPaid, base, bonification, igss.employee(), isr, opi, otherDeductions, net,
                 igss.employer(), igss.irtra(), igss.intecap(), extraPay);
+    }
+
+    /**
+     * Primera quincena del mes: la que cierra del 1 al 15 (administración y kioscos: del 1 al 15; planta: del 21 al 5).
+     * En ella se descuenta el IGSS de todo el mes: el porcentaje sobre el sueldo mensual (el doble de lo ganado en la
+     * quincena, por si entró o faltó días) más las horas extra de esa quincena. La segunda quincena no descuenta IGSS.
+     * Las cuotas patronales, IRTRA e INTECAP se siguen calculando en cada quincena sobre lo ganado en ella.
+     */
+    public static boolean isFirstFortnight(LocalDate periodEnd) {
+        return periodEnd != null && periodEnd.getDayOfMonth() <= 15;
     }
 
     /** 15 si trabajó todo el período; si entró o salió dentro de él, la proporción de días calendario trabajados. */

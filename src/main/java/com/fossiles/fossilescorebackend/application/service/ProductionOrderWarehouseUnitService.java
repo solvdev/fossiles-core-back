@@ -117,6 +117,193 @@ public class ProductionOrderWarehouseUnitService {
         return moved;
     }
 
+    /** Tareas cuyo trabajo de producción ya terminó (la que espera a bodega también ya está hecha). */
+    private static final Set<String> PRODUCED_TASK_STATUSES =
+            Set.of("COMPLETED", ProductionTaskLifecycleService.STATUS_AWAITING_WAREHOUSE);
+
+    /**
+     * Al anular una venta en línea, lo que producción ya terminó pero Bodega nunca recibió (la OPL quedó
+     * lista para despacho sin pasar por recepción) entra a Devoluciones: se recibe la pieza como lo haría
+     * Bodega y, por estar la venta cerrada, cae en Devoluciones. Lo que no se produjo no se toca.
+     * Llamar con la venta ya en ANULADA. Idempotente: solo recibe piezas aún pendientes.
+     *
+     * @return piezas ingresadas a Devoluciones en esta llamada
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int receiveProducedUnitsToReturns(Long onlineSaleId) throws BusinessException, ResourceNotFoundException {
+        return receiveProducedUnitsOfClosedSale(onlineSaleId, false);
+    }
+
+    /**
+     * Igual que {@link #receiveProducedUnitsToReturns}, pero quien anula elige la bodega: con
+     * {@code toFinishedGoods} las piezas entran a Bodega PT en lugar de Devoluciones.
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int receiveProducedUnitsOfClosedSale(Long onlineSaleId, boolean toFinishedGoods)
+            throws BusinessException, ResourceNotFoundException {
+        if (onlineSaleId == null || !isClosedOnlineSale(onlineSaleId)) {
+            return 0;
+        }
+        List<ProductionOrderItemEntity> saleItems = productionOrderItemRepository.findByOnlineSaleId(onlineSaleId);
+        if (saleItems == null || saleItems.isEmpty()) {
+            return 0;
+        }
+        LocationEntity bodega = getFinishedGoodsLocation();
+        LocationEntity forcedTarget = toFinishedGoods ? bodega : null;
+        Long userId = securityUtil.getCurrentUserId();
+        LocalDateTime now = LocalDateTime.now();
+        int receivedTotal = 0;
+
+        for (ProductionOrderItemEntity item : saleItems) {
+            if (item.getProductId() == null || item.getProductionOrderId() == null) {
+                continue;
+            }
+            int produced = producedQuantity(item);
+            if (produced <= 0) {
+                continue;
+            }
+            ProductionOrderEntity po = productionOrderRepository.findById(item.getProductionOrderId()).orElse(null);
+            if (po == null) {
+                continue;
+            }
+            // Solo las piezas de esta línea: crear las de toda la OP haría esperar a bodega a otras ventas.
+            reconcileUnitsForItem(po, item);
+            List<ProductionOrderWarehouseUnitEntity> units =
+                    unitRepository.findByProductionOrderItemIdOrderBySizeKeyAscUnitSeqAsc(item.getId());
+            long alreadyIn = units.stream()
+                    .filter(u -> u.getShippedAt() != null
+                            || STATUS_RECEIVED.equals(normalizeReceiptStatus(u.getReceiptStatus())))
+                    .count();
+            int toReceive = (int) Math.max(0, produced - alreadyIn);
+            if (toReceive == 0) {
+                continue;
+            }
+            ProductEntity product = productRepository.findById(item.getProductId()).orElse(null);
+            int receivedHere = 0;
+            for (ProductionOrderWarehouseUnitEntity unit : units) {
+                if (receivedHere >= toReceive) {
+                    break;
+                }
+                if (unit.getShippedAt() != null
+                        || !STATUS_PENDING.equals(normalizeReceiptStatus(unit.getReceiptStatus()))) {
+                    continue;
+                }
+                receiveSingleUnit(po, item, product, unit, bodega, userId, now, forcedTarget);
+                receivedHere++;
+            }
+            if (receivedHere > 0) {
+                syncItemReceivedQty(item);
+                productionOrderItemRepository.save(item);
+                productionTaskLifecycleService.tryCompleteTasksAfterWarehouseReceipt(po.getId(), item.getId(), now);
+                receivedTotal += receivedHere;
+            }
+        }
+        return receivedTotal;
+    }
+
+    /**
+     * Piezas de la línea que producción ya terminó: suma de sus tareas hechas, sin contar reprocesos
+     * (rehacen una pieza ya contada) y sin pasar de lo pedido.
+     */
+    private int producedQuantity(ProductionOrderItemEntity item) {
+        List<Long> taskIds = taskItemRepository.findDistinctTaskIdsByProductionOrderItemIdIn(List.of(item.getId()));
+        if (taskIds == null || taskIds.isEmpty()) {
+            return 0;
+        }
+        Set<Long> doneTaskIds = taskRepository.findAllById(taskIds).stream()
+                .filter(t -> t.getStatus() != null && PRODUCED_TASK_STATUSES.contains(t.getStatus().trim()))
+                .filter(t -> t.getObservations() == null || !t.getObservations().startsWith("REPROCESO"))
+                .map(TaskEntity::getId)
+                .collect(Collectors.toSet());
+        if (doneTaskIds.isEmpty()) {
+            return 0;
+        }
+        int produced = taskItemRepository.findByTaskIdIn(new ArrayList<>(doneTaskIds)).stream()
+                .filter(ti -> Objects.equals(ti.getProductionOrderItemId(), item.getId()))
+                .mapToInt(ti -> ti.getQuantity() != null ? Math.max(ti.getQuantity(), 0) : 0)
+                .sum();
+        int ordered = item.getQuantity() != null ? Math.max(item.getQuantity(), 0) : 0;
+        return Math.min(produced, ordered);
+    }
+
+    /** Cómo va cada línea de OPL de una venta: lo pedido, lo producido y dónde está físicamente. */
+    public record SaleProductionLine(
+            Long productionOrderItemId,
+            Long onlineSaleItemId,
+            String productionOrderCode,
+            Long productId,
+            Long colorId,
+            int ordered,
+            int produced,
+            /* Recibidas en Bodega PT y sin salir. */
+            int inFinishedGoods,
+            /* Recibidas directo en Devoluciones (venta ya cerrada al recibir). */
+            int inReturns,
+            /* Producidas que Bodega todavía no ha recibido. */
+            int producedNotReceived,
+            int shipped) {
+    }
+
+    /** Estado de producción y recepción de las líneas de OPL de una venta en línea (solo lectura). */
+    @Transactional(readOnly = true)
+    public List<SaleProductionLine> productionStatusForSale(Long onlineSaleId) throws BusinessException {
+        if (onlineSaleId == null) {
+            return List.of();
+        }
+        List<ProductionOrderItemEntity> items = productionOrderItemRepository.findByOnlineSaleId(onlineSaleId);
+        if (items == null || items.isEmpty()) {
+            return List.of();
+        }
+        LocationEntity bodega = getFinishedGoodsLocation();
+        Map<Long, String> codes = new HashMap<>();
+        List<SaleProductionLine> out = new ArrayList<>();
+        for (ProductionOrderItemEntity item : items) {
+            if (item.getProductId() == null) {
+                continue;
+            }
+            String code = item.getProductionOrderId() == null ? null
+                    : codes.computeIfAbsent(item.getProductionOrderId(), id -> productionOrderRepository.findById(id)
+                            .map(ProductionOrderEntity::getCode).orElse(null));
+            int inPt = 0;
+            int inReturns = 0;
+            int shipped = 0;
+            for (ProductionOrderWarehouseUnitEntity unit
+                    : unitRepository.findByProductionOrderItemIdOrderBySizeKeyAscUnitSeqAsc(item.getId())) {
+                if (unit.getShippedAt() != null) {
+                    shipped++;
+                    continue;
+                }
+                if (!STATUS_RECEIVED.equals(normalizeReceiptStatus(unit.getReceiptStatus()))) {
+                    continue;
+                }
+                boolean enteredPt = productInventoryService.hasProductKardexMovement(
+                        "PRODUCTION_ORDER_WH_UNIT", unit.getId(), "PRODUCTION_ENTRY",
+                        item.getProductId(), bodega.getId(), item.getColorId());
+                if (enteredPt) {
+                    inPt++;
+                } else {
+                    inReturns++;
+                }
+            }
+            int ordered = item.getQuantity() != null ? Math.max(item.getQuantity(), 0) : 0;
+            int received = inPt + inReturns + shipped;
+            int produced = Math.max(producedQuantity(item), Math.min(received, ordered));
+            out.add(new SaleProductionLine(
+                    item.getId(),
+                    item.getOnlineSaleItemId(),
+                    code,
+                    item.getProductId(),
+                    item.getColorId(),
+                    ordered,
+                    produced,
+                    inPt,
+                    inReturns,
+                    Math.max(0, produced - received),
+                    shipped));
+        }
+        return out;
+    }
+
     private static final int LF_RECEIPT_LIST_LIMIT = 60;
 
     /** La orden está completa cuando todas sus piezas ya se recibieron (las rechazadas no cuentan). */
@@ -525,15 +712,144 @@ public class ProductionOrderWarehouseUnitService {
         return released;
     }
 
+    /**
+     * La pieza sigue entregada desde esa ubicación: su salida menos lo que se haya regresado al anular o
+     * regresar el envío. Así una pieza regresada a la reserva puede volver a salir.
+     */
     private boolean releasedFrom(
             ProductionOrderWarehouseUnitEntity unit, ProductionOrderItemEntity item, LocationEntity location) {
-        return productInventoryService.hasProductKardexMovement(
+        return productInventoryService.getNetConsumedForLine(
                 "PRODUCTION_ORDER_WH_UNIT",
                 unit.getId(),
                 ProductInventoryService.MOVEMENT_RESERVE_RELEASE,
                 item.getProductId(),
                 location.getId(),
-                item.getColorId());
+                item.getColorId(),
+                unit.getId()).compareTo(BigDecimal.ZERO) > 0;
+    }
+
+    /** La pieza entró a la reserva (al recibirse, o trasladada desde Bodega PT cuando se creó la reserva). */
+    private boolean enteredReserve(
+            ProductionOrderWarehouseUnitEntity unit, ProductionOrderItemEntity item, LocationEntity reserve) {
+        return productInventoryService.hasProductKardexMovement(
+                        "PRODUCTION_ORDER_WH_UNIT", unit.getId(), "PRODUCTION_ENTRY",
+                        item.getProductId(), reserve.getId(), item.getColorId())
+                || productInventoryService.hasProductKardexMovement(
+                        "PRODUCTION_ORDER_WH_UNIT", unit.getId(), "RESERVE_TRANSFER_IN",
+                        item.getProductId(), reserve.getId(), item.getColorId());
+    }
+
+    /**
+     * Despacho de un envío de una OPV/OPC de Luis Felipe: sus piezas ya se entregan al vendedor, así que salen
+     * de la reserva en ese momento, sin esperar a que alguien cierre la recepción en bodega. Solo salen las
+     * piezas de este envío que entraron a la reserva y siguen ahí; nunca el stock de otra orden. No bloquea el
+     * despacho: una pieza que no está en la reserva se salta. Idempotente por pieza, igual que el cierre de
+     * recepción (que después las encuentra ya entregadas).
+     *
+     * @param wholeOrder el envío es el documento de toda la orden (envío histórico sin líneas): lleva todas
+     *                   las piezas recibidas que aún no salieron
+     * @return piezas descargadas de la reserva en esta llamada
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int releaseReserveForProductShipment(
+            Long productionOrderId, Long shipmentId, String shipmentNumber, boolean wholeOrder)
+            throws BusinessException, ResourceNotFoundException {
+        if (productionOrderId == null || shipmentId == null) {
+            return 0;
+        }
+        ProductionOrderEntity po = productionOrderRepository.findById(productionOrderId).orElse(null);
+        if (!isReserveOrder(po)) {
+            return 0;
+        }
+        Long userId = securityUtil.getCurrentUserId();
+        // Piezas recibidas después de confirmar el envío: se ligan ahora (las ya ligadas no se repiten).
+        markUnitsShippedForProductShipment(productionOrderId, shipmentId, userId);
+        if (wholeOrder) {
+            LocalDateTime now = LocalDateTime.now();
+            for (ProductionOrderWarehouseUnitEntity unit : unitRepository
+                    .findByProductionOrderIdOrderByProductionOrderItemIdAscSizeKeyAscUnitSeqAsc(productionOrderId)) {
+                if (STATUS_RECEIVED.equals(normalizeReceiptStatus(unit.getReceiptStatus()))
+                        && unit.getShippedAt() == null) {
+                    unit.setShipmentRefType(REF_PRODUCT_SHIPMENT);
+                    unit.setShipmentRefId(shipmentId);
+                    unit.setShippedAt(now);
+                    unit.setShippedBy(userId);
+                    unitRepository.save(unit);
+                }
+            }
+        }
+        LocationEntity reserve = productInventoryService.getOrCreateReserveLocation();
+        Map<Long, ProductionOrderItemEntity> itemsById = productionOrderItemRepository
+                .findByProductionOrderId(productionOrderId).stream()
+                .collect(Collectors.toMap(ProductionOrderItemEntity::getId, i -> i, (a, b) -> a));
+        String document = shipmentNumber == null || shipmentNumber.isBlank() ? "envío" : shipmentNumber.trim();
+        int released = 0;
+        for (ProductionOrderWarehouseUnitEntity unit : unitRepository
+                .findByProductionOrderIdAndShipmentRefTypeAndShipmentRefId(
+                        productionOrderId, REF_PRODUCT_SHIPMENT, shipmentId)) {
+            if (!STATUS_RECEIVED.equals(normalizeReceiptStatus(unit.getReceiptStatus()))) {
+                continue;
+            }
+            ProductionOrderItemEntity item = itemsById.get(unit.getProductionOrderItemId());
+            if (item == null || item.getProductId() == null) {
+                continue;
+            }
+            if (!enteredReserve(unit, item, reserve) || releasedFrom(unit, item, reserve)) {
+                continue;
+            }
+            String sizeKey = unit.getSizeKey() == null || unit.getSizeKey().isBlank() ? null : unit.getSizeKey();
+            if (productInventoryService
+                    .getAvailableQuantity(item.getProductId(), reserve.getId(), item.getColorId(), sizeKey)
+                    .compareTo(BigDecimal.ONE) < 0) {
+                continue;
+            }
+            productInventoryService.decrementInventory(
+                    item.getProductId(),
+                    reserve.getId(),
+                    item.getColorId(),
+                    BigDecimal.ONE,
+                    "PRODUCTION_ORDER_WH_UNIT",
+                    unit.getId(),
+                    po.getCode() + "-WH-UNIT-" + unit.getId(),
+                    "Entrega a vendedor al despachar " + document + ": " + unit.getUnitLabel(),
+                    sizeKey,
+                    ProductInventoryService.MOVEMENT_RESERVE_RELEASE,
+                    unit.getId());
+            released++;
+        }
+        return released;
+    }
+
+    /**
+     * Anular o regresar un envío ya despachado de una OPV/OPC de Luis Felipe: las piezas que salieron de la
+     * reserva vuelven a ella (cada una a la ubicación de donde salió). Debe llamarse antes de quitarles la
+     * marca del envío.
+     *
+     * @return piezas devueltas a la reserva
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int restoreReserveForProductShipment(Long productionOrderId, Long shipmentId, String shipmentNumber)
+            throws BusinessException {
+        if (productionOrderId == null || shipmentId == null) {
+            return 0;
+        }
+        ProductionOrderEntity po = productionOrderRepository.findById(productionOrderId).orElse(null);
+        if (!isReserveOrder(po)) {
+            return 0;
+        }
+        String document = shipmentNumber == null || shipmentNumber.isBlank() ? "envío" : shipmentNumber.trim();
+        BigDecimal restored = BigDecimal.ZERO;
+        for (ProductionOrderWarehouseUnitEntity unit : unitRepository
+                .findByProductionOrderIdAndShipmentRefTypeAndShipmentRefId(
+                        productionOrderId, REF_PRODUCT_SHIPMENT, shipmentId)) {
+            restored = restored.add(productInventoryService.reverseDispatchOutflows(
+                    "PRODUCTION_ORDER_WH_UNIT",
+                    unit.getId(),
+                    ProductInventoryService.MOVEMENT_RESERVE_RELEASE,
+                    po.getCode() + "-WH-UNIT-" + unit.getId(),
+                    "Regresa a reserva: " + document + " anulado o regresado: " + unit.getUnitLabel()));
+        }
+        return restored.intValue();
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -600,6 +916,12 @@ public class ProductionOrderWarehouseUnitService {
                 .stream()
                 .collect(Collectors.toMap(ProductionOrderItemEntity::getId, i -> i, (a, b) -> a));
         LocalDateTime now = LocalDateTime.now();
+        // Piezas ya ligadas a este envío (al confirmarlo): cuentan para su línea y no se marcan otras de más
+        // si se vuelve a llamar al despachar.
+        List<ProductionOrderWarehouseUnitEntity> alreadyLinked = unitRepository
+                .findByProductionOrderIdAndShipmentRefTypeAndShipmentRefId(
+                        productionOrderId, REF_PRODUCT_SHIPMENT, shipmentId);
+        Set<Long> countedLinked = new HashSet<>();
         int count = 0;
         for (ProductShipmentDetailEntity detail : details) {
             List<ProductionOrderItemEntity> matchingItems = itemsById.values().stream()
@@ -611,6 +933,23 @@ public class ProductionOrderWarehouseUnitService {
             }
             String sizeKey = normalizeUnitSizeKey(detail.getSizeLabel());
             int needed = detail.getQuantity() != null ? detail.getQuantity().intValue() : 0;
+            for (ProductionOrderWarehouseUnitEntity linked : alreadyLinked) {
+                if (needed <= 0) {
+                    break;
+                }
+                if (countedLinked.contains(linked.getId())) {
+                    continue;
+                }
+                ProductionOrderItemEntity linkedItem = matchingItems.stream()
+                        .filter(i -> Objects.equals(i.getId(), linked.getProductionOrderItemId()))
+                        .findFirst()
+                        .orElse(null);
+                if (linkedItem == null || !unitMatchesShipmentSize(linkedItem, linked, sizeKey)) {
+                    continue;
+                }
+                countedLinked.add(linked.getId());
+                needed--;
+            }
             for (ProductionOrderItemEntity item : matchingItems) {
                 List<ProductionOrderWarehouseUnitEntity> candidates = unitRepository
                         .findByProductionOrderItemIdOrderBySizeKeyAscUnitSeqAsc(item.getId())
@@ -691,6 +1030,20 @@ public class ProductionOrderWarehouseUnitService {
             Long userId,
             LocalDateTime now
     ) throws BusinessException, ResourceNotFoundException {
+        receiveSingleUnit(po, item, product, unit, bodega, userId, now, null);
+    }
+
+    /** {@code forcedTarget}: bodega elegida al anular la venta; null = la que corresponde por regla. */
+    private void receiveSingleUnit(
+            ProductionOrderEntity po,
+            ProductionOrderItemEntity item,
+            ProductEntity product,
+            ProductionOrderWarehouseUnitEntity unit,
+            LocationEntity bodega,
+            Long userId,
+            LocalDateTime now,
+            LocationEntity forcedTarget
+    ) throws BusinessException, ResourceNotFoundException {
         if (item.getProductId() == null) {
             throw new BusinessException("La pieza no tiene producto válido para inventario.");
         }
@@ -712,9 +1065,11 @@ public class ProductionOrderWarehouseUnitService {
         boolean closedSale = isClosedOnlineSale(item.getOnlineSaleId());
         // OPI (orden interna): la pieza se hizo para un colaborador y el ENVI interno sale solo de Devoluciones.
         boolean internalOpi = "INTERNA".equalsIgnoreCase(po.getOrderType() == null ? "" : po.getOrderType().trim());
-        LocationEntity target = isReserveOrder(po)
-                ? productInventoryService.getOrCreateReserveLocation()
-                : ((closedSale || internalOpi) ? returnsWarehouseLocator.find().orElse(bodega) : bodega);
+        LocationEntity target = forcedTarget != null ? forcedTarget
+                : (isReserveOrder(po)
+                        ? productInventoryService.getOrCreateReserveLocation()
+                        : ((closedSale || internalOpi) ? returnsWarehouseLocator.find().orElse(bodega) : bodega));
+        boolean toReturns = !Objects.equals(target.getId(), bodega.getId());
         boolean alreadyRecorded = productInventoryService.hasProductKardexMovement(
                 "PRODUCTION_ORDER_WH_UNIT",
                 unit.getId(),
@@ -737,7 +1092,8 @@ public class ProductionOrderWarehouseUnitService {
                     "PRODUCTION_ORDER_WH_UNIT",
                     unit.getId(),
                     receiptRefNumber,
-                    closedSale ? "Ingreso pieza de venta anulada a Devoluciones"
+                    closedSale ? (toReturns ? "Ingreso pieza de venta anulada a Devoluciones"
+                                    : "Ingreso pieza de venta anulada a Bodega PT")
                             : (internalOpi ? "Ingreso pieza OPI a Devoluciones" : "Ingreso pieza bodega PT"),
                     sizeKey != null && !sizeKey.isBlank() ? sizeKey : null
             );
@@ -756,7 +1112,10 @@ public class ProductionOrderWarehouseUnitService {
                     "PRODUCTION_ORDER_WH_UNIT",
                     unit.getId(),
                     receiptRefNumber,
-                    "Recepción pieza " + unit.getUnitLabel()
+                    "Recepción pieza " + unit.getUnitLabel(),
+                    // Con la talla, el kardex por talla del cincho cuadra con su entrada.
+                    sizeKey != null && !sizeKey.isBlank() ? sizeKey : null,
+                    null
             );
         }
         unit.setReceiptStatus(STATUS_RECEIVED);
@@ -796,8 +1155,20 @@ public class ProductionOrderWarehouseUnitService {
         if (!"ENVIADO".equals(status) && !"ENTREGADO".equals(status)) {
             return;
         }
-        // Si «Preparar envío» ya sacó la venta completa del inventario, esta pieza ya está descontada.
-        if (productInventoryService.hasNetOutboundForReference(ProductInventoryService.REF_ONLINE_SALE_PREPARE, saleId)) {
+        // Si «Preparar envío» ya sacó esta pieza del inventario, ya está descontada. En una venta mixta lo
+        // preparado es solo la línea de inventario: la pieza producida no queda cubierta y sí se descuenta.
+        Map<Long, BigDecimal> fromStockByProduct = new HashMap<>();
+        for (OnlineSaleItemEntity saleItem : onlineSaleItemRepository.findByOnlineSaleIdOrderByIdAsc(saleId)) {
+            if (saleItem.getProductId() != null && saleItem.getFulfillmentRoute() != null
+                    && "DISPATCH".equalsIgnoreCase(saleItem.getFulfillmentRoute().trim())) {
+                int qty = saleItem.getQuantity() != null ? saleItem.getQuantity() : 1;
+                if (qty > 0) {
+                    fromStockByProduct.merge(saleItem.getProductId(), BigDecimal.valueOf(qty), BigDecimal::add);
+                }
+            }
+        }
+        if (productInventoryService.producedUnitsCoveredByPrepare(saleId, fromStockByProduct)
+                .getOrDefault(item.getProductId(), BigDecimal.ZERO).compareTo(BigDecimal.ONE) >= 0) {
             return;
         }
         String ref = sale.getShipmentNumber() != null && !sale.getShipmentNumber().isBlank()

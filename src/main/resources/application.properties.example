@@ -31,6 +31,9 @@ spring.jpa.properties.hibernate.use_sql_comments=true
 # ============================================
 server.port=8080
 
+# Tareas programadas: un hilo por tarea para que una lenta (p. ej. el chatbot esperando a la IA) no atrase a las demas
+spring.task.scheduling.pool.size=4
+
 # ============================================
 # JWT CONFIGURATION
 # ============================================
@@ -101,8 +104,8 @@ fel.emission.required=false
 # sandbox-only=true bloquea notas sobre facturas de producción hasta validar el flujo en pruebas.
 fel.emission.credit-debit-notes-enabled=false
 fel.emission.credit-debit-notes-sandbox-only=true
-# Frase 9-22 en notas con factura origen de más de 2 meses: la SAT la pospuso (nov-2026). Encender cuando entre en vigencia.
-fel.emission.late-note-frase-enabled=false
+# Frase 9-22 en NCRE con factura origen de mas de 2 meses calendario: vigente desde 17-nov-2026. Apagar solo si la SAT la pospone.
+fel.emission.late-note-frase-enabled=true
 fel.emission.sign-url=https://signer-emisores.feel.com.gt/sign_solicitud_firmas/firma_xml
 fel.emission.certify-url=https://certificador.feel.com.gt/fel/certificacion/v2/dte/
 

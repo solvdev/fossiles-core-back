@@ -531,7 +531,8 @@ public class OnlineSaleLedgerService {
 
     static String normalizeSocial(String raw) {
         String t = foldUpper(raw);
-        if (t.startsWith("WHATS") || t.equals("WA") || t.equals("WSP")) return "WHATSAPP";
+        // Dos líneas de WhatsApp: WHATSAPP (WhatsApp 1, la de siempre) y WHATSAPP_2.
+        if (t.startsWith("WHATS") || t.matches("(WA|WSP) ?[12]?")) return t.endsWith("2") ? "WHATSAPP_2" : "WHATSAPP";
         if (t.startsWith("FACE") || t.equals("FB")) return "FACEBOOK";
         if (t.startsWith("INSTA") || t.equals("IG")) return "INSTAGRAM";
         if (t.startsWith("TIK")) return "TIKTOK";
@@ -551,13 +552,14 @@ public class OnlineSaleLedgerService {
             Map.entry("ANULADO", "ANULADA"),
             Map.entry("ANULADA", "ANULADA"),
             Map.entry("DEVOLUCION", "DEVOLUCION"),
-            Map.entry("DEVUELTO", "DEVOLUCION"));
+            Map.entry("DEVUELTO", "DEVOLUCION"),
+            Map.entry("CAMBIO", "CAMBIO"));
 
     static String normalizeStatus(String raw) {
         String code = STATUS_ALIASES.get(foldUpper(raw));
         if (code == null) {
             throw new IllegalArgumentException("Estado: «" + raw + "» no es un estado. Use Pendiente, En producción, "
-                    + "Producido, Enviado, Entregado, Cancelado, Anulado o Devolución.");
+                    + "Producido, Enviado, Entregado, Cancelado, Anulado, Devolución o Cambio.");
         }
         return code;
     }

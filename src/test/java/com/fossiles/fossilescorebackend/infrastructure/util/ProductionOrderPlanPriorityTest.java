@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -45,5 +46,23 @@ class ProductionOrderPlanPriorityTest {
         assertThat(opl.getSchedulingPriority()).isEqualTo(0);
         assertThat(opck.getSchedulingPriority()).isEqualTo(1);
         assertThat(opk.getSchedulingPriority()).isEqualTo(100);
+    }
+
+    @Test
+    void opckConPrioridadManualGuardadaSigueAntesQueLasDemas() {
+        // Armar el día guardaba prioridad manual también en las OPCK: no debe dejarlas atrás.
+        ProductionOrderEntity opck = ProductionOrderEntity.builder()
+                .id(2L).code("OPCK-7").orderType("CLIENTE_KIOSKO").schedulingPriority(9)
+                .createdAt(LocalDateTime.of(2026, 8, 20, 9, 0)).build();
+        ProductionOrderEntity opkManual = ProductionOrderEntity.builder()
+                .id(1L).code("OPK-29").orderType("NORMAL").schedulingPriority(2)
+                .createdAt(LocalDateTime.of(2026, 8, 1, 8, 0)).build();
+
+        List<ProductionOrderEntity> sorted = List.of(opkManual, opck).stream()
+                .sorted(ProductionOrderPlanPriority.comparator(Map.of(2L, 3)))
+                .toList();
+
+        assertThat(sorted).extracting(ProductionOrderEntity::getCode).containsExactly("OPCK-7", "OPK-29");
+        assertThat(ProductionOrderPlanPriority.effective(opck, Map.of())).isEqualTo(1);
     }
 }

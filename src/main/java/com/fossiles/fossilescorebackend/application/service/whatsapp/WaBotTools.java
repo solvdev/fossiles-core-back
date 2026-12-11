@@ -1,0 +1,2183 @@
+package com.fossiles.fossilescorebackend.application.service.whatsapp;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fossiles.fossilescorebackend.application.dto.response.TaxpayerLookupResponse;
+import com.fossiles.fossilescorebackend.application.exception.BusinessException;
+import com.fossiles.fossilescorebackend.application.service.FelReceptorLookupService;
+import com.fossiles.fossilescorebackend.application.util.KioscoInventoryInitRules;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+
+import java.math.BigDecimal;
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+
+/**
+ * Herramientas con las que la IA del chatbot consulta el sistema por su cuenta (en vez de recibir todo en el prompt):
+ * catálogo, detalle con existencias por color y talla, fotos, formas de pago y envío con tiempos reales de despacho,
+ * kioscos, pedidos y garantías del cliente, y pasar a un asesor.
+ * Todo es de solo lectura salvo las fotos (se envían después del texto) y el paso a asesor; ambos quedan en {@link Session}.
+ */
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class WaBotTools {
+
+    static final int MAX_PHOTOS_PER_ANSWER = 10;
+    private static final int MAX_GROUPS = 60;
+    private static final String NORM = "LOWER(TRANSLATE(%s, 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))";
+    /** Días (con decimales) entre la compra y el despacho; sirve igual si las columnas son date o timestamp. */
+    private static final String DAYS_TO_DISPATCH = "EXTRACT(EPOCH FROM (CAST(dispatched_at AS timestamp) "
+            + "- CAST(CAST(sale_date AS date) AS timestamp))) / 86400.0";
+    /** Para quién, como lo dice el cliente: cinchos de niño con «caballero» = niño, con «dama» = niña. */
+    private static final String AUDIENCE_LABEL = "(CASE WHEN COALESCE(p.cincho_for_kids, false) THEN "
+            + "(CASE UPPER(COALESCE(p.audience_category, '')) WHEN 'DAMA' THEN 'niña' WHEN 'CABALLERO' THEN 'niño' "
+            + "ELSE 'niño o niña' END) ELSE LOWER(p.audience_category) END)";
+    private static final long BRANDS_TTL_MS = 10 * 60 * 1000L;
+
+    private final JdbcTemplate jdbc;
+    private final ObjectMapper objectMapper;
+    private final WaSettingsService settings;
+    private final WaInfoTopicService infoTopics;
+    private final WaProductPhotoService productPhotos;
+    private final FelReceptorLookupService felReceptor;
+    private final WaBotRuleService botRules;
+
+    private volatile List<String> brands;
+    private volatile String brandRegex;
+    private volatile long brandsLoadedAt;
+
+    /** Estado de una respuesta: a quién se contesta, fotos por enviar, paso a asesor y bitácora para el probador. */
+    public static class Session {
+        final Long contactId;
+        final String phone;
+        final List<Photo> photos = new ArrayList<>();
+        final List<Map<String, Object>> trace = new ArrayList<>();
+        boolean handoff;
+        String handoffReason;
+        /** Resumen del pedido que dejó listo el bot (registrar_pedido), para que el asesor lo confirme. */
+        String order;
+        /** El mismo pedido con productos, colores y tallas ya resueltos contra el sistema (para crear la venta). */
+        BotOrder orderDraft;
+        /** Catálogo nativo de WhatsApp (productos ya sincronizados al catálogo de Meta); va antes que el menú. */
+        NativeCatalog nativeCatalog;
+
+        public NativeCatalog nativeCatalog() {
+            return nativeCatalog;
+        }
+
+
+        public String order() {
+            return order;
+        }
+
+        public BotOrder orderDraft() {
+            return orderDraft;
+        }
+
+        public Session(Long contactId, String phone) {
+            this.contactId = contactId;
+            this.phone = phone;
+        }
+
+        public List<Photo> photos() {
+            return photos;
+        }
+
+        public List<Map<String, Object>> trace() {
+            return trace;
+        }
+
+        public boolean handoff() {
+            return handoff;
+        }
+    }
+
+    public record Photo(String code, String url, String caption) {
+    }
+
+    /** Un producto del pedido, ya buscado en el sistema (precio de hoy, con descuento si tiene). */
+    public record BotOrderItem(long productId, String code, String name, Long colorId, String colorName, String size,
+                               int quantity, BigDecimal unitPrice) {
+    }
+
+    /** paymentMethod: CONTRA_ENTREGA, DEPOSITO o VISALINK. shipping sigue la regla de ventas en línea (Q30 / Q15). */
+    /** nitStatus: CF, VERIFICADO (la SAT lo encontró y el cliente confirmó el nombre) o SIN_VERIFICAR (no se pudo consultar). */
+    public record BotOrder(String paymentMethod, String customerName, String address, String department, String directions,
+                           String phone, String phone2, String nit, String email, boolean giftWrap, String notes,
+                           List<BotOrderItem> items, BigDecimal net, BigDecimal shipping, String invoiceName,
+                           String nitStatus) {
+        public BigDecimal total() {
+            return net.add(shipping);
+        }
+    }
+
+    /** Catálogo nativo de WhatsApp: encabezado y secciones con los productos (retailerId = código en el catálogo de Meta). */
+    public record NativeCatalog(String header, List<NativeSection> sections) {
+        public List<NativeItem> items() {
+            return sections.stream().flatMap(sec -> sec.items().stream()).toList();
+        }
+    }
+
+    public record NativeSection(String title, List<NativeItem> items) {
+    }
+
+    /** label, price e imageUrl son para la bitácora y el historial; a Meta solo va retailerId. */
+    public record NativeItem(String retailerId, String label, String price, String imageUrl) {
+    }
+
+    public record Row(String id, String title, String description) {
+    }
+
+    // ------------------------------------------------------------------ definiciones
+
+    public List<AiChatClient.ToolDef> definitions() {
+        return List.of(
+                new AiChatClient.ToolDef("buscar_productos",
+                        "Busca en el catálogo de Fossiles (productos activos con precio). Agrupa por nombre: cada línea trae "
+                                + "categoría, códigos, rango de precio, en cuántos kioscos hay y si tiene foto. "
+                                + "Sin texto ni categoría devuelve el resumen por categoría. Úsala para catálogos, precios y "
+                                + "«qué tienen de…».",
+                        schema(Map.of(
+                                "texto", prop("string", "Lo que busca el cliente: estilo, nombre o código (p. ej. «cincho casual», «Adriano», «L-38»)."),
+                                "categoria", prop("string", "Categoría, p. ej. CINCHOS, BILLETERAS, BOLSOS, LLAVEROS."),
+                                "para", prop("string", "CABALLERO, DAMA, UNISEX, NIÑO o NIÑA."),
+                                "precio_min", prop("number", "Precio mínimo en quetzales."),
+                                "precio_max", prop("number", "Precio máximo en quetzales.")), List.of())),
+                new AiChatClient.ToolDef("ver_producto",
+                        "Detalle de un producto por su nombre (como lo dice el cliente) o código: precio, descuento, foto, "
+                                + "colores y tallas en que se fabrica y kioscos que lo tienen. "
+                                + "Si el nombre coincide con varios productos, los lista para que preguntes cuál.",
+                        schema(Map.of("producto", prop("string", "Nombre como lo escribe el cliente (p. ej. «billetera Giorgio», "
+                                + "«el Bob») o código (p. ej. B-56).")), List.of("producto"))),
+                new AiChatClient.ToolDef("enviar_fotos",
+                        "Envía al cliente por WhatsApp la foto de cada producto, con nombre y precio. Acepta el nombre tal como "
+                                + "lo dice el cliente (no hace falta el código). Cada foto va en su propio mensaje justo después de "
+                                + "tu texto. Si un nombre coincide con varios productos, te dice cuáles para "
+                                + "que preguntes. Con «color» manda la foto de ese color si ya está cargada. Máximo "
+                                + MAX_PHOTOS_PER_ANSWER + " fotos por respuesta.",
+                        schema(Map.of("productos", Map.of("type", "array", "items", Map.of("type", "string"),
+                                "description", "Nombres o códigos, p. ej. [\"billetera Giorgio\", \"cincho Bob\"]."),
+                                "color", prop("string", "Color que pidió el cliente (opcional), p. ej. «café».")),
+                                List.of("productos"))),
+                new AiChatClient.ToolDef("mostrar_catalogo",
+                        "Manda fotos de productos que coinciden (categoría, para quién, estilo, color o precio): cada foto "
+                                + "llega en su propio mensaje con nombre y precio, después de tu texto. Úsala cuando pidan "
+                                + "opciones, «qué tienen de…», «muéstrame billeteras» o «uno de cada uno» (una vez por tipo). "
+                                + "Sin filtros no manda fotos: devuelve las categorías para que preguntes qué busca.",
+                        schema(Map.of(
+                                "texto", prop("string", "Estilo, nombre o color que busca (p. ej. «billetera de dama», «café»)."),
+                                "categoria", prop("string", "Categoría, p. ej. CINCHOS, BILLETERAS, BOLSOS, LLAVEROS."),
+                                "para", prop("string", "CABALLERO, DAMA, UNISEX, NIÑO o NIÑA."),
+                                "precio_min", prop("number", "Precio mínimo en quetzales."),
+                                "precio_max", prop("number", "Precio máximo en quetzales."),
+                                "cantidad", prop("number", "Cuántas fotos (1 a " + CATALOG_MAX_PHOTOS + "; si no lo dice, "
+                                        + CATALOG_DEFAULT_PHOTOS + ")."),
+                                "omitir", Map.of("type", "array", "items", Map.of("type", "string"), "description",
+                                        "Nombres que ya le mostraste en esta conversación, para mandarle otros cuando pide más.")),
+                                List.of())),
+                new AiChatClient.ToolDef("ver_colores",
+                        "Colores de un producto: manda la foto de cada color que ya esté cargada, cada una en su propio "
+                                + "mensaje (si ninguno tiene, la foto de referencia). Úsala cuando pregunten «¿en qué colores "
+                                + "viene?» o elijan un producto de los que le mostraste.",
+                        schema(Map.of("producto", prop("string", "Nombre como lo dice el cliente o código.")),
+                                List.of("producto"))),
+                new AiChatClient.ToolDef("formas_pago_y_envio",
+                        "Formas de pago, paqueterías y costo de envío que se usan en las ventas en línea, y cuántos días tarda "
+                                + "en despacharse un pedido, según los pedidos reales recientes. Solo para cuando va a comprar o pregunta cuándo le llega.",
+                        schema(Map.of(), List.of())),
+                new AiChatClient.ToolDef("buscar_kioscos",
+                        "Kioscos de Fossiles con su dirección. Filtra por lugar (departamento, municipio, centro comercial o "
+                                + "zona) y, si das un producto, solo los que lo tienen con sus unidades por color y talla "
+                                + "(úsala para «¿cuántos hay en tal kiosco?»).",
+                        schema(Map.of(
+                                "lugar", prop("string", "Departamento, municipio, centro comercial o zona."),
+                                "producto", prop("string", "Nombre o código del producto para ver en qué kioscos hay.")), List.of())),
+                new AiChatClient.ToolDef("pedidos_del_cliente",
+                        "Pedidos en línea de este cliente (estado, paquetería, guía, fecha de despacho), sus compras en kioscos "
+                                + "y sus garantías vigentes. Úsala si pregunta por su pedido, su compra o su garantía.",
+                        schema(Map.of(), List.of())),
+                new AiChatClient.ToolDef("promociones_vigentes",
+                        "Promociones vigentes hoy en kioscos (nombre, descuento, fechas y en qué kioscos) y productos con "
+                                + "precio rebajado. Úsala si preguntan por ofertas, descuentos o promociones.",
+                        schema(Map.of(), List.of())),
+                new AiChatClient.ToolDef("cotizar",
+                        "Calcula cuánto le sale al cliente: precio de cada producto (con descuento si tiene), subtotal, envío "
+                                + "más común y total aproximado. Úsala cuando pregunte «cuánto sería todo» o antes de registrar "
+                                + "un pedido.",
+                        schema(Map.of("productos", Map.of("type", "array", "description", "Productos y cantidades.",
+                                "items", Map.of("type", "object", "properties", Map.of(
+                                        "producto", prop("string", "Nombre o código."),
+                                        "cantidad", prop("integer", "Cantidad, 1 si no la dice.")),
+                                        "required", List.of("producto")))), List.of("productos"))),
+                new AiChatClient.ToolDef("recomendar",
+                        "Sugerencias a partir de un producto: alternativas parecidas (misma categoría y precio cercano, con "
+                                + "existencia) y productos que combinan con él. Úsala para «qué me recomiendas», «algo parecido» o "
+                                + "«algo más barato».",
+                        schema(Map.of("producto", prop("string", "Nombre o código del producto de referencia.")),
+                                List.of("producto"))),
+                new AiChatClient.ToolDef("mas_vendidos",
+                        "Los productos que más se venden (últimos 90 días), solo nombres y precios, sin cifras de venta. "
+                                + "Filtra por categoría o para quién. Úsala para «qué es lo más pedido» o para recomendar regalos.",
+                        schema(Map.of(
+                                "categoria", prop("string", "Categoría, p. ej. CINCHOS o BILLETERAS."),
+                                "para", prop("string", "CABALLERO, DAMA, UNISEX, NIÑO o NIÑA.")), List.of())),
+                new AiChatClient.ToolDef("registrar_pedido",
+                        "Registra el pedido cuando el cliente ya decidió y te dio sus datos. Contra entrega queda como venta "
+                                + "confirmada; depósito y VisaLink quedan para que un asesor confirme el pago. Si falta un dato, "
+                                + "color o talla, te dice qué preguntar. Lo que le digas al cliente sale del resultado.",
+                        schema(Map.ofEntries(
+                                Map.entry("nombre", prop("string", "Nombre completo de quien recibe.")),
+                                Map.entry("productos", Map.of("type", "array", "description",
+                                        "Cada producto que pidió, con el color y la talla que eligió.",
+                                        "items", Map.of("type", "object", "properties", Map.of(
+                                                "producto", prop("string", "Nombre o código del producto."),
+                                                "color", prop("string", "Color que eligió."),
+                                                "talla", prop("string", "Talla (solo cinchos)."),
+                                                "cantidad", prop("integer", "Cantidad, 1 si no la dice.")),
+                                                "required", List.of("producto")))),
+                                Map.entry("direccion", prop("string", "Dirección exacta de entrega.")),
+                                Map.entry("departamento", prop("string", "Municipio y departamento.")),
+                                Map.entry("indicaciones", prop("string", "Referencias para encontrar la dirección.")),
+                                Map.entry("telefono", prop("string", "Celular 1, solo el número de 8 dígitos. Si dice "
+                                        + "«este», «el mismo», «de aquí» o no lo da, déjalo vacío: se usa el de este WhatsApp.")),
+                                Map.entry("telefono2", prop("string", "Celular 2 (opcional), solo el número.")),
+                                Map.entry("nit", prop("string", "NIT para la factura o CF.")),
+                                Map.entry("nit_confirmado", prop("boolean",
+                                        "true solo cuando el cliente ya confirmó que la factura va al nombre que dio la SAT.")),
+                                Map.entry("correo", prop("string", "Correo para la factura.")),
+                                Map.entry("forma_pago", Map.of("type", "string",
+                                        "enum", List.of("CONTRA_ENTREGA", "DEPOSITO", "VISALINK"),
+                                        "description", "Contra entrega (efectivo al recibir), depósito/transferencia o tarjeta por VisaLink.")),
+                                Map.entry("empaque_regalo", prop("string", "Sí o No.")),
+                                Map.entry("notas", prop("string", "Cualquier otro detalle."))),
+                                List.of("nombre", "productos", "direccion", "forma_pago"))),
+                new AiChatClient.ToolDef("info_tienda",
+                        "Texto y fotos de un tema de la tienda (los temas están en TEMAS DE LA TIENDA: guía de tallas, "
+                                + "términos y condiciones, cuentas para depósito…). Las fotos del tema se mandan solas después "
+                                + "de tu respuesta: no las describas ni repitas su contenido, solo di que ahí van.",
+                        schema(Map.of("tema", prop("string", "Título del tema, p. ej. «Guía de tallas».")), List.of("tema"))),
+                new AiChatClient.ToolDef("pasar_a_asesor",
+                        "Pasa la conversación a un asesor humano y pausa el bot para este cliente. Úsala si pide una persona, "
+                                + "tiene un reclamo, quiere cerrar una compra con datos de pago, o no puedes resolver con el sistema.",
+                        schema(Map.of("motivo", prop("string", "Motivo breve para el asesor.")), List.of("motivo"))));
+    }
+
+    // ------------------------------------------------------------------ ejecución
+
+    public String run(Session session, String name, JsonNode args) {
+        String result;
+        try {
+            result = switch (name) {
+                case "buscar_productos" -> searchProducts(text(args, "texto"), text(args, "categoria"), text(args, "para"),
+                        number(args, "precio_min"), number(args, "precio_max"));
+                case "ver_producto" -> productDetail(firstText(args, "producto", "codigo", "nombre"));
+                case "enviar_fotos" -> queuePhotos(session, firstNode(args, "productos", "codigos", "producto", "codigo", "nombre"),
+                        text(args, "color"));
+                case "mostrar_catalogo" -> showCatalog(session, text(args, "texto"), text(args, "categoria"), text(args, "para"),
+                        number(args, "precio_min"), number(args, "precio_max"), number(args, "cantidad"), args.get("omitir"));
+                case "ver_colores" -> showColors(session, firstText(args, "producto", "codigo", "nombre"));
+                case "formas_pago_y_envio" -> paymentAndShipping();
+                case "buscar_kioscos" -> kiosks(text(args, "lugar"), firstText(args, "producto", "codigo"));
+                case "pedidos_del_cliente" -> customerOrders(session);
+                case "promociones_vigentes" -> promotions();
+                case "cotizar" -> quote(firstNode(args, "productos", "producto"));
+                case "recomendar" -> recommend(firstText(args, "producto", "codigo", "nombre"));
+                case "mas_vendidos" -> bestSellers(text(args, "categoria"), text(args, "para"));
+                case "registrar_pedido" -> registerOrder(session, args);
+                case "info_tienda" -> storeTopic(session, firstText(args, "tema", "titulo", "nombre"));
+                case "pasar_a_asesor" -> {
+                    session.handoff = true;
+                    session.handoffReason = text(args, "motivo");
+                    yield "Listo: un asesor continuará esta conversación y el bot queda en pausa para este cliente. "
+                            + "Despídete en una frase diciendo que un asesor le escribe por aquí.";
+                }
+                default -> "Herramienta desconocida: " + name;
+            };
+        } catch (Exception ex) {
+            log.warn("Chatbot: la herramienta {} falló: {}", name, ex.getMessage());
+            result = "No se pudo consultar el sistema (" + name + "). Dile al cliente que un asesor lo confirma.";
+        }
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("tool", name);
+        entry.put("args", objectMapper.convertValue(args, Object.class));
+        entry.put("result", result.length() > 1500 ? result.substring(0, 1500) + "…" : result);
+        session.trace.add(entry);
+        return result;
+    }
+
+    // ------------------------------------------------------------------ catálogo
+
+    // ------------------------------------------------------------------ catálogo (fotos separadas) y fotos por color
+
+    /** Fotos de mostrar_catalogo: cada una va en su propio mensaje, con nombre y precio. */
+    static final int CATALOG_DEFAULT_PHOTOS = 4;
+    static final int CATALOG_MAX_PHOTOS = 6;
+    /** Límites del catálogo nativo de WhatsApp (product_list). */
+    static final int NATIVE_MAX_PRODUCTS = 30;
+    static final int NATIVE_MAX_SECTIONS = 10;
+
+    /**
+     * mostrar_catalogo: fotos de los productos que coinciden (agrupados por nombre), cada una en su mensaje. Sin filtros
+     * solo devuelve las categorías para que la IA pregunte. Si hay catálogo de Meta configurado, arma también el
+     * catálogo nativo de WhatsApp, que sale en lugar de las fotos.
+     */
+    String showCatalog(Session session, String text, String category, String audience, BigDecimal minPrice, BigDecimal maxPrice,
+                       BigDecimal amount, JsonNode skip) {
+        boolean noFilters = isBlank(text) && category == null && audience == null && minPrice == null && maxPrice == null;
+        if (noFilters) {
+            return categorySummary() + "\nNo se mandaron fotos. Pregúntale en una línea qué busca (billetera, bolso, cincho…) "
+                    + "y para quién, y luego usa mostrar_catalogo con eso.";
+        }
+        List<Map<String, Object>> found = searchRows(text, category, audience, minPrice, maxPrice, 60);
+        if (found.isEmpty()) {
+            return "No hay productos que coincidan; no se mandaron fotos. Ofrece alternativas con buscar_productos.";
+        }
+        Set<String> omit = new LinkedHashSet<>();
+        if (skip != null && skip.isArray()) {
+            skip.forEach(n -> omit.add(WaChatbotService.plain(n.asText(""))));
+        }
+        int want = amount == null ? CATALOG_DEFAULT_PHOTOS : Math.max(1, Math.min(CATALOG_MAX_PHOTOS, amount.intValue()));
+        String title = !isBlank(text) ? titleCase(text) : category != null ? titleCase(category) : "Nuestros estilos";
+        session.nativeCatalog = nativeCatalog(title, found);
+
+        List<String> sent = new ArrayList<>();
+        int available = 0;
+        for (Map<String, Object> r : found) {
+            String name = String.valueOf(r.get("name"));
+            String plainName = WaChatbotService.plain(name);
+            if (omit.stream().anyMatch(o -> !o.isBlank() && (plainName.contains(o) || o.contains(plainName)))) {
+                continue;
+            }
+            String url = (String) r.get("image_url");
+            if (url == null) {
+                continue;
+            }
+            available++;
+            if (sent.size() >= want || session.photos.size() >= MAX_PHOTOS_PER_ANSWER
+                    || session.photos.stream().anyMatch(ph -> ph.url().equals(url))) {
+                continue;
+            }
+            BigDecimal min = (BigDecimal) r.get("min_price");
+            String price = r.get("min_discount") instanceof BigDecimal d ? money(d) + " (oferta)" : money(min);
+            String code = String.valueOf(r.get("codes")).split(",")[0].trim();
+            session.photos.add(new Photo(code, url, photoCaption(name, null, price)));
+            sent.add(WaMenuImageService.display(titleCase(name)));
+        }
+        if (session.nativeCatalog != null) {
+            List<String> names = session.nativeCatalog.items().stream().map(NativeItem::label).toList();
+            return "Se enviará el catálogo de WhatsApp (tarjetas con foto y precio que el cliente toca) con " + names.size()
+                    + " productos: " + String.join(", ", names) + ". Tu texto va dentro del catálogo: una sola línea con una "
+                    + "pregunta, sin repetir nombres ni precios.";
+        }
+        if (sent.isEmpty()) {
+            return "No hay fotos de esos productos (o ya se las mostraste todas). Si hay, menciona hasta 3 por nombre y "
+                    + "precio, uno por línea con un emoji; si no, ofrece otro estilo.";
+        }
+        int more = available - sent.size();
+        return "Se enviarán " + sent.size() + " fotos, cada una en su propio mensaje con nombre y precio: "
+                + String.join(", ", sent) + "."
+                + (more > 0 ? " Hay " + more + " estilos más con foto; si pide más, usa mostrar_catalogo con «omitir» "
+                + "los que ya vio." : "")
+                + " Tu texto va ANTES de las fotos: una sola línea (p. ej. «Mira estas billeteras de dama 👇 ¿Cuál te "
+                + "gusta?»), sin repetir nombres ni precios.";
+    }
+
+    /** «Billetera Aldo · Café · Q 355.00»: leyenda de cada foto. */
+    static String photoCaption(Object name, String color, String price) {
+        return WaMenuImageService.display(titleCase(name)) + (color == null ? "" : " · " + color) + " · " + price;
+    }
+
+    /**
+     * Catálogo nativo con los grupos encontrados: por cada nombre, el primer código que ya está en el catálogo de Meta.
+     * null si no hay catálogo configurado o ningún producto está sincronizado (entonces sale el menú con fotos).
+     */
+    private NativeCatalog nativeCatalog(String title, List<Map<String, Object>> found) {
+        if (settings.get(WaSettingsService.CATALOG_ID).isBlank()) {
+            return null;
+        }
+        Set<String> synced = syncedIds();
+        if (synced.isEmpty()) {
+            return null;
+        }
+        Map<String, List<NativeItem>> byCategory = new LinkedHashMap<>();
+        int count = 0;
+        for (Map<String, Object> r : found) {
+            if (count >= NATIVE_MAX_PRODUCTS) {
+                break;
+            }
+            String code = null;
+            for (String c : String.valueOf(r.get("codes")).split(",\\s*")) {
+                if (synced.contains(c.trim())) {
+                    code = c.trim();
+                    break;
+                }
+            }
+            String cat = cut(titleCase(r.get("category")), 24);
+            if (code == null || (!byCategory.containsKey(cat) && byCategory.size() >= NATIVE_MAX_SECTIONS)) {
+                continue;
+            }
+            BigDecimal min = (BigDecimal) r.get("min_price");
+            String price = r.get("min_discount") instanceof BigDecimal d ? "Oferta " + money(d) : money(min);
+            byCategory.computeIfAbsent(cat, k -> new ArrayList<>())
+                    .add(new NativeItem(code, titleCase(r.get("name")), price, (String) r.get("image_url")));
+            count++;
+        }
+        if (byCategory.isEmpty()) {
+            return null;
+        }
+        List<NativeSection> sections = new ArrayList<>();
+        byCategory.forEach((cat, list) -> sections.add(new NativeSection(cat, list)));
+        return new NativeCatalog(cut(WaMenuImageService.display(title), 60), sections);
+    }
+
+    /** Códigos que ya se mandaron al catálogo de Meta (los guarda {@link WaCatalogSyncService}). */
+    Set<String> syncedIds() {
+        Set<String> out = new LinkedHashSet<>();
+        for (String c : settings.get(WaSettingsService.CATALOG_SYNCED_IDS).split(",")) {
+            if (!c.isBlank()) {
+                out.add(c.trim());
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Productos para el catálogo de Meta: los mismos que el bot puede ofrecer (activos, sin marcas de terceros, sin
+     * cinchos Z ni lo que es solo de Entrecueros) y que tienen foto, porque Meta no acepta productos sin imagen.
+     */
+    public List<Map<String, Object>> catalogFeed() {
+        return jdbc.queryForList("SELECT p.code, " + pname() + " AS name, p.sale_price, p.discounted_price, p.image_url, "
+                + "COALESCE(c.name, 'Otros') AS category, " + AUDIENCE_LABEL + " AS audience_label FROM product p "
+                + "LEFT JOIN product_category c ON c.id = p.category_id WHERE " + active()
+                + " AND p.image_url LIKE 'http%' AND p.code IS NOT NULL ORDER BY p.code");
+    }
+
+    /** «B-14» → «Billetera Aldo», para que lo que el cliente pide desde el catálogo de WhatsApp se lea con nombre. */
+    public String productLabel(String code) {
+        if (code == null || code.isBlank()) {
+            return "";
+        }
+        List<String> names = jdbc.queryForList("SELECT " + pname() + " FROM product p WHERE UPPER(p.code) = UPPER(?) LIMIT 1",
+                String.class, code.trim());
+        return names.isEmpty() ? code : WaMenuImageService.display(titleCase(names.get(0)));
+    }
+
+    /**
+     * ver_colores: colores en que se fabrica un producto y la foto de cada color que ya esté cargada (wa_product_photo).
+     * Si ningún color tiene foto, manda la foto de referencia del producto.
+     */
+    String showColors(Session session, String codeOrName) {
+        if (codeOrName == null) {
+            return "Indica el producto.";
+        }
+        List<Map<String, Object>> products = findProducts(codeOrName);
+        if (products.isEmpty()) {
+            return "No encontré un producto activo con «" + codeOrName + "». Usa buscar_productos.";
+        }
+        String ambiguous = ambiguity(codeOrName, products);
+        if (ambiguous != null) {
+            return ambiguous;
+        }
+        Map<String, Object> first = products.get(0);
+        String name = titleCase(first.get("name"));
+        String price = money((BigDecimal) first.get("sale_price"));
+        List<Long> ids = products.stream().map(p -> ((Number) p.get("id")).longValue()).toList();
+        List<Map<String, Object>> photos = productPhotos.photosOf(ids);
+
+        // Colores: los que se fabrican + los que ya tienen foto cargada (por si Marketing subió uno extra).
+        Map<String, String> colors = new LinkedHashMap<>();
+        for (String c : productionColors(first)) {
+            colors.put(WaChatbotService.plain(c), c);
+        }
+        for (Map<String, Object> ph : photos) {
+            if (ph.get("color_name") != null) {
+                colors.putIfAbsent(WaChatbotService.plain(ph.get("color_name").toString()), titleCase(ph.get("color_name")));
+            }
+        }
+        List<String> withPhoto = new ArrayList<>();
+        List<String> withoutPhoto = new ArrayList<>();
+        for (Map.Entry<String, String> color : colors.entrySet()) {
+            Map<String, Object> photo = photos.stream()
+                    .filter(ph -> ph.get("color_name") != null
+                            && WaChatbotService.plain(ph.get("color_name").toString()).equals(color.getKey()))
+                    .findFirst().orElse(null);
+            if (photo != null && session.photos.size() < MAX_PHOTOS_PER_ANSWER) {
+                session.photos.add(new Photo(String.valueOf(first.get("code")), String.valueOf(photo.get("image_url")),
+                        photoCaption(name, color.getValue(), price)));
+                withPhoto.add(color.getValue());
+            } else {
+                withoutPhoto.add(color.getValue());
+            }
+        }
+        StringBuilder sb = new StringBuilder(name).append(" (").append(price).append(").");
+        String rules = " No hables de bodega, existencias ni de si se fabrica.";
+        if (!withPhoto.isEmpty()) {
+            sb.append(" Se enviarán ").append(withPhoto.size()).append(withPhoto.size() == 1 ? " foto" : " fotos, una por color,")
+                    .append(" cada una en su propio mensaje con el nombre del color: ").append(String.join(", ", withPhoto)).append('.');
+            if (!withoutPhoto.isEmpty()) {
+                sb.append(" También se hace en ").append(String.join(", ", withoutPhoto))
+                        .append(" (sin foto todavía): menciónalos en pocas palabras solo si pregunta por otro color.");
+            }
+            return sb.append(" Tu texto va antes de las fotos: una línea con nombre, precio y una pregunta (p. ej. «La ")
+                    .append(WaMenuImageService.display(name)).append(" está en ").append(price)
+                    .append(" 💼 ¿Cuál color te gusta?»). No enumeres los colores que van en las fotos.").append(rules).toString();
+        }
+        sb.append(colors.isEmpty() ? " No tiene colores registrados." : " Colores: " + String.join(", ", colors.values()) + ".");
+        String general = photos.stream().filter(ph -> ph.get("color_name") == null)
+                .map(ph -> String.valueOf(ph.get("image_url"))).findFirst()
+                .orElse(isUrl(first.get("image_url")) ? String.valueOf(first.get("image_url")) : null);
+        if (general != null && session.photos.size() < MAX_PHOTOS_PER_ANSWER) {
+            session.photos.add(new Photo(String.valueOf(first.get("code")), general, photoCaption(name, null, price)));
+            sb.append(" Se enviará la foto de referencia del producto (todavía no hay fotos por color).");
+        } else {
+            sb.append(" No hay fotos cargadas; no prometas fotos.");
+        }
+        return sb.append(" Tu texto va antes de la foto: una o dos líneas con nombre, precio y los colores UNA sola vez, y ")
+                .append("una pregunta.").append(rules).toString();
+    }
+
+    /** Foto de un color concreto para enviar_fotos con «color»; null si ese color no tiene foto cargada. */
+    private String colorPhoto(List<Long> productIds, String color) {
+        String wanted = WaChatbotService.plain(color);
+        return productPhotos.photosOf(productIds).stream()
+                .filter(ph -> ph.get("color_name") != null
+                        && WaChatbotService.plain(ph.get("color_name").toString()).contains(wanted))
+                .map(ph -> String.valueOf(ph.get("image_url"))).findFirst().orElse(null);
+    }
+
+    /** Colores de un producto (para la pantalla de fotos por color). */
+    public List<String> colorsOf(long productId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT p.id, p.cincho_type, p.cincho_for_kids, "
+                + "COALESCE(c.name, 'sin categoría') AS category FROM product p "
+                + "LEFT JOIN product_category c ON c.id = p.category_id WHERE p.id = ?", productId);
+        return rows.isEmpty() ? List.of() : productionColors(rows.get(0));
+    }
+
+    private static String cut(String value, int max) {
+        if (value == null) {
+            return "";
+        }
+        return value.length() <= max ? value : value.substring(0, max - 1).trim() + "…";
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    /** Productos agrupados por nombre que coinciden con la búsqueda (lo usan buscar_productos y mostrar_catalogo). */
+    private List<Map<String, Object>> searchRows(String text, String category, String audience, BigDecimal minPrice,
+                                                 BigDecimal maxPrice, int limit) {
+        Set<String> words = nameWords(text);
+        String exactCode = text == null ? null : text.trim().toUpperCase(Locale.ROOT);
+        if (words.isEmpty() && exactCode != null && exactCode.length() < 4) {
+            exactCode = exactCode.isEmpty() ? null : exactCode;
+        }
+        List<Object> args = new ArrayList<>();
+        StringBuilder score = new StringBuilder("0");
+        for (String w : words) {
+            score.append(" + CASE WHEN ").append(String.format(NORM, pname())).append(" LIKE ? OR ")
+                    .append(String.format(NORM, "COALESCE(c.name, '')")).append(" LIKE ? OR LOWER(p.code) LIKE ? OR ")
+                    .append(String.format(NORM, "COALESCE(p.cincho_type, '')")).append(" LIKE ? OR ")
+                    .append(String.format(NORM, "COALESCE(" + AUDIENCE_LABEL + ", '')")).append(" LIKE ? OR ")
+                    .append(colorText()).append(" LIKE ? THEN 1 ELSE 0 END");
+            for (int i = 0; i < 6; i++) {
+                args.add("%" + w + "%");
+            }
+        }
+        if (exactCode != null) {
+            score.append(" + CASE WHEN UPPER(p.code) = ? THEN 5 ELSE 0 END");
+            args.add(exactCode);
+        }
+        StringBuilder where = new StringBuilder(active());
+        if (category != null) {
+            where.append(" AND ").append(String.format(NORM, "COALESCE(c.name, '')")).append(" LIKE ?");
+            args.add("%" + WaChatbotService.plain(singular(category)) + "%");
+        }
+        appendAudience(where, args, audience);
+        if (minPrice != null) {
+            where.append(" AND COALESCE(NULLIF(p.discounted_price, 0), p.sale_price) >= ?");
+            args.add(minPrice);
+        }
+        if (maxPrice != null) {
+            where.append(" AND COALESCE(NULLIF(p.discounted_price, 0), p.sale_price) <= ?");
+            args.add(maxPrice);
+        }
+        boolean hasText = !words.isEmpty() || exactCode != null;
+        return jdbc.queryForList("WITH m AS (SELECT p.id, p.code, " + pname() + " AS name, p.sale_price, p.discounted_price, "
+                + "p.image_url, " + AUDIENCE_LABEL + " AS audience_label, p.cincho_type, COALESCE(c.name, 'sin categoría') AS category, (" + score + ") AS score "
+                + "FROM product p LEFT JOIN product_category c ON c.id = p.category_id WHERE " + where + ") "
+                + "SELECT m.category, m.name, COUNT(*) AS n, STRING_AGG(m.code, ', ' ORDER BY m.code) AS codes, "
+                + "MIN(m.sale_price) AS min_price, MAX(m.sale_price) AS max_price, "
+                + "MIN(CASE WHEN m.discounted_price > 0 AND m.discounted_price < m.sale_price THEN m.discounted_price END) AS min_discount, "
+                + "COUNT(*) FILTER (WHERE m.image_url LIKE 'http%') AS photos, "
+                + "MIN(m.image_url) FILTER (WHERE m.image_url LIKE 'http%') AS image_url, MAX(m.audience_label) AS audience, MAX(m.cincho_type) AS style, "
+                + "(SELECT COUNT(DISTINCT ks.location_id) FROM kiosco_stock ks JOIN locations l ON l.id = ks.location_id "
+                + "WHERE ks.product_id = ANY(ARRAY_AGG(m.id)) AND ks.current_stock > 0 AND " + realKiosk() + ") AS kiosks, "
+                + "MAX(m.score) AS score, COUNT(*) OVER () AS total_groups FROM m "
+                + (hasText ? "WHERE m.score > 0 " : "")
+                + "GROUP BY m.category, m.name ORDER BY MAX(m.score) DESC, m.category, m.name LIMIT " + limit, args.toArray());
+    }
+
+    String searchProducts(String text, String category, String audience, BigDecimal minPrice, BigDecimal maxPrice) {
+        if (isBlank(text) && category == null && audience == null && minPrice == null && maxPrice == null) {
+            return categorySummary();
+        }
+        List<Map<String, Object>> rows = searchRows(text, category, audience, minPrice, maxPrice, MAX_GROUPS);
+        if (rows.isEmpty()) {
+            return "No hay productos activos que coincidan. Resumen del catálogo para ofrecer alternativas:\n" + categorySummary();
+        }
+        StringBuilder sb = new StringBuilder("Productos que fabricamos, todos se pueden pedir (nombre; categoría; para; códigos; precio; kioscos; foto):");
+        for (Map<String, Object> r : rows) {
+            long n = ((Number) r.get("n")).longValue();
+            BigDecimal min = (BigDecimal) r.get("min_price");
+            BigDecimal max = (BigDecimal) r.get("max_price");
+            sb.append("\n- ").append(r.get("name")).append("; ").append(r.get("category"));
+            if (r.get("audience") != null) {
+                sb.append("; para ").append(r.get("audience"));
+            }
+            if (r.get("style") != null) {
+                sb.append("; estilo ").append(String.valueOf(r.get("style")).toLowerCase(Locale.ROOT));
+            }
+            sb.append("; ").append(n == 1 ? "código " : n + " códigos: ").append(WaChatbotService.shortCodes(String.valueOf(r.get("codes"))))
+                    .append("; ").append(money(min));
+            if (max != null && max.compareTo(min) != 0) {
+                sb.append(" a ").append(money(max));
+            }
+            if (r.get("min_discount") instanceof BigDecimal d) {
+                sb.append(" (con descuento desde ").append(money(d)).append(")");
+            }
+            long kiosks = ((Number) r.get("kiosks")).longValue();
+            if (kiosks > 0) {
+                sb.append("; en ").append(kiosks).append(kiosks == 1 ? " kiosco" : " kioscos");
+            }
+            long photos = ((Number) r.get("photos")).longValue();
+            sb.append("; ").append(photos == 0 ? "sin foto" : photos == n ? "con foto" : photos + " con foto");
+        }
+        long total = ((Number) rows.get(0).get("total_groups")).longValue();
+        if (total > rows.size()) {
+            sb.append("\n(Hay ").append(total - rows.size()).append(" productos más; filtra por categoría, para quién o precio.)");
+        }
+        return sb.toString();
+    }
+
+    private String categorySummary() {
+        List<Map<String, Object>> cats = jdbc.queryForList("SELECT COALESCE(c.name, 'Otros') AS category, COUNT(DISTINCT " + pname() + ") AS n, "
+                + "MIN(p.sale_price) AS min_price, MAX(p.sale_price) AS max_price FROM product p "
+                + "LEFT JOIN product_category c ON c.id = p.category_id WHERE " + active()
+                + " GROUP BY COALESCE(c.name, 'Otros') ORDER BY COUNT(*) DESC");
+        StringBuilder sb = new StringBuilder("Catálogo por categoría (estilos y rango de precio):");
+        for (Map<String, Object> c : cats) {
+            sb.append("\n- ").append(c.get("category")).append(": ").append(c.get("n")).append(" estilos, de ")
+                    .append(money((BigDecimal) c.get("min_price"))).append(" a ").append(money((BigDecimal) c.get("max_price")));
+        }
+        return sb.toString();
+    }
+
+    String productDetail(String codeOrName) {
+        if (codeOrName == null) {
+            return "Indica el código o el nombre del producto.";
+        }
+        List<Map<String, Object>> products = findProducts(codeOrName);
+        if (products.isEmpty()) {
+            return "No encontré un producto activo con «" + codeOrName + "». Usa buscar_productos.";
+        }
+        String ambiguous = ambiguity(codeOrName, products);
+        if (ambiguous != null) {
+            return ambiguous;
+        }
+        if (products.size() > 1) {
+            StringBuilder sb = new StringBuilder("«").append(products.get(0).get("name")).append("» tiene ").append(products.size())
+                    .append(" códigos; pide ver_producto con el código que interese:");
+            for (Map<String, Object> p : products.subList(0, Math.min(25, products.size()))) {
+                sb.append("\n- ").append(p.get("code")).append(": ").append(money((BigDecimal) p.get("sale_price")))
+                        .append(isUrl(p.get("image_url")) ? ", con foto" : ", sin foto");
+            }
+            return sb.toString();
+        }
+        Map<String, Object> p = products.get(0);
+        long id = ((Number) p.get("id")).longValue();
+        StringBuilder sb = new StringBuilder();
+        sb.append(p.get("name")).append(" (código ").append(p.get("code")).append(", ").append(p.get("category"));
+        String forWhom = audienceLabel(p);
+        if (forWhom != null) {
+            sb.append(", para ").append(forWhom);
+        }
+        if (p.get("cincho_type") != null) {
+            sb.append(", cincho ").append(String.valueOf(p.get("cincho_type")).toLowerCase(Locale.ROOT));
+        }
+        sb.append(")\nPrecio: ").append(money((BigDecimal) p.get("sale_price")));
+        if (p.get("discounted_price") instanceof BigDecimal d && d.signum() > 0 && d.compareTo((BigDecimal) p.get("sale_price")) < 0) {
+            sb.append(" (con descuento: ").append(money(d)).append(")");
+        }
+        sb.append("\nFoto: ").append(isUrl(p.get("image_url")) ? "sí (puedes enviarla con enviar_fotos)" : "no hay");
+        List<String> colors = productionColors(p);
+        if (!colors.isEmpty()) {
+            sb.append("\nSe fabrica en estos colores: ").append(String.join(", ", colors)).append('.');
+        }
+        List<String> madeSizes = productionSizes(p);
+        if (!madeSizes.isEmpty()) {
+            sb.append("\nTallas que se fabrican: ").append(String.join(", ", madeSizes)).append('.');
+        }
+
+        // Nada de bodega ni existencias: todo se ofrece igual (lo que no hay se fabrica). El tiempo de entrega sale de
+        // formas_pago_y_envio y solo se dice cuando va a comprar o pregunta cuándo le llega.
+        sb.append("\nSe puede pedir en cualquiera de esos colores y tallas. No hables de bodega ni de existencias.");
+        List<Map<String, Object>> kiosks = jdbc.queryForList("SELECT l.name AS kiosk, COALESCE(co.name, 'sin color') AS color, "
+                + "SUM(ks.current_stock) AS qty FROM kiosco_stock ks JOIN locations l ON l.id = ks.location_id "
+                + "LEFT JOIN colors co ON co.id = ks.color_id WHERE ks.product_id = ? AND ks.current_stock > 0 AND " + realKiosk()
+                + " GROUP BY l.name, COALESCE(co.name, 'sin color') ORDER BY l.name, 2", id);
+        if (!kiosks.isEmpty()) {
+            Map<String, List<String>> byKiosk = new TreeMap<>();
+            for (Map<String, Object> k : kiosks) {
+                byKiosk.computeIfAbsent(kioskName(k.get("kiosk")), x -> new ArrayList<>())
+                        .add(k.get("color") + " " + Math.round(((Number) k.get("qty")).doubleValue()) + " u.");
+            }
+            sb.append("\nKioscos que lo tienen (").append(byKiosk.size()).append("):");
+            int shown = 0;
+            for (Map.Entry<String, List<String>> e : byKiosk.entrySet()) {
+                if (shown++ >= 15) {
+                    sb.append("\n- y ").append(byKiosk.size() - 15).append(" kioscos más (usa buscar_kioscos con el lugar)");
+                    break;
+                }
+                sb.append("\n- ").append(e.getKey()).append(": ").append(String.join(", ", e.getValue()));
+            }
+        }
+        return sb.toString();
+    }
+
+    // ------------------------------------------------------------------ fotos
+
+    String queuePhotos(Session session, JsonNode requested, String color) {
+        List<String> wanted = new ArrayList<>();
+        if (requested != null && requested.isArray()) {
+            requested.forEach(c -> wanted.add(c.asText("").trim()));
+        } else if (requested != null && requested.isTextual()) {
+            wanted.add(requested.asText().trim());
+        }
+        List<String> queued = new ArrayList<>();
+        List<String> missing = new ArrayList<>();
+        List<String> ambiguous = new ArrayList<>();
+        for (String item : wanted) {
+            if (item.isEmpty()) {
+                continue;
+            }
+            List<Map<String, Object>> products = findProducts(item);
+            if (products.isEmpty()) {
+                missing.add(item + " (no existe en el catálogo)");
+                continue;
+            }
+            String many = ambiguity(item, products);
+            if (many != null) {
+                ambiguous.add(many);
+                continue;
+            }
+            if (color != null && !color.isBlank()) {
+                List<Long> ids = products.stream().map(p -> ((Number) p.get("id")).longValue()).toList();
+                String url = colorPhoto(ids, color);
+                Map<String, Object> p0 = products.get(0);
+                if (url != null && session.photos.size() < MAX_PHOTOS_PER_ANSWER
+                        && session.photos.stream().noneMatch(ph -> ph.url().equals(url))) {
+                    session.photos.add(new Photo(String.valueOf(p0.get("code")), url,
+                            photoCaption(p0.get("name"), titleCase(color), money((BigDecimal) p0.get("sale_price")))));
+                    queued.add(p0.get("name") + " en " + color);
+                    continue;
+                }
+                missing.add(p0.get("name") + " en " + color + " (todavía no hay foto de ese color; va la de referencia, "
+                        + "dilo así)");
+            }
+            // Un mismo nombre puede tener varios códigos (colores/variantes): hasta 3 fotos distintas.
+            Set<String> urls = new LinkedHashSet<>();
+            int before = session.photos.size();
+            for (Map<String, Object> p : products) {
+                if (!isUrl(p.get("image_url")) || urls.size() >= 3) {
+                    continue;
+                }
+                String url = String.valueOf(p.get("image_url"));
+                String code = String.valueOf(p.get("code"));
+                if (!urls.add(url) || session.photos.stream().anyMatch(ph -> ph.url().equals(url))) {
+                    continue;
+                }
+                if (session.photos.size() >= MAX_PHOTOS_PER_ANSWER) {
+                    missing.add(p.get("name") + " (límite de " + MAX_PHOTOS_PER_ANSWER + " fotos por mensaje)");
+                    break;
+                }
+                session.photos.add(new Photo(code, url, photoCaption(p.get("name"), null, money((BigDecimal) p.get("sale_price")))));
+                queued.add(p.get("name") + " (" + code + ")");
+            }
+            if (session.photos.size() == before && urls.isEmpty()) {
+                // Sin foto de referencia: usa la primera foto cargada en «fotos por color», si hay.
+                List<Long> ids = products.stream().map(p -> ((Number) p.get("id")).longValue()).toList();
+                Map<String, Object> any = productPhotos.photosOf(ids).stream().findFirst().orElse(null);
+                Map<String, Object> p0 = products.get(0);
+                if (any != null && session.photos.size() < MAX_PHOTOS_PER_ANSWER) {
+                    String c = any.get("color_name") == null ? null : titleCase(any.get("color_name"));
+                    session.photos.add(new Photo(String.valueOf(p0.get("code")), String.valueOf(any.get("image_url")),
+                            photoCaption(p0.get("name"), c, money((BigDecimal) p0.get("sale_price")))));
+                    queued.add(p0.get("name") + (c == null ? "" : " " + c));
+                } else {
+                    missing.add(p0.get("name") + " (no tiene foto cargada)");
+                }
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        if (!queued.isEmpty()) {
+            sb.append("Se enviarán después de tu mensaje las fotos de: ").append(String.join(", ", queued)).append(".");
+        }
+        if (!missing.isEmpty()) {
+            sb.append(sb.length() > 0 ? " " : "").append("Sin foto: ").append(String.join(", ", missing))
+                    .append(". No prometas esas fotos; ofrece que un asesor las consiga.");
+        }
+        for (String a : ambiguous) {
+            sb.append(sb.length() > 0 ? "\n" : "").append(a);
+        }
+        return sb.length() == 0 ? "No se indicó ningún producto." : sb.toString();
+    }
+
+    // ------------------------------------------------------------------ pago, envío y tiempos
+
+    String paymentAndShipping() {
+        Timestamp sixMonths = Timestamp.valueOf(LocalDateTime.now().minusMonths(6));
+        Timestamp threeMonths = Timestamp.valueOf(LocalDateTime.now().minusMonths(3));
+        StringBuilder sb = new StringBuilder("Formas de pago en ventas en línea (últimos 6 meses):");
+        List<Map<String, Object>> pays = jdbc.queryForList("SELECT REGEXP_REPLACE(UPPER(payment_method), '_(PAGADO|PENDIENTE|LISTO)$', '') "
+                + "AS method, COUNT(*) AS n FROM online_sale WHERE payment_method IS NOT NULL AND sale_date >= ? "
+                + "AND COALESCE(status, '') NOT IN ('ANULADA') GROUP BY 1 ORDER BY 2 DESC", sixMonths);
+        // Solo qué formas hay (de la más usada a la menos): sin conteos ni porcentajes, que son cifras del negocio.
+        Set<String> payLabels = new LinkedHashSet<>();
+        for (Map<String, Object> r : pays) {
+            payLabels.add(paymentLabel(String.valueOf(r.get("method"))));
+        }
+        for (String label : payLabels) {
+            sb.append("\n- ").append(label);
+        }
+
+        sb.append("\n\nPaqueterías y costo de envío cobrado (últimos 3 meses):");
+        List<Map<String, Object>> carriers = jdbc.queryForList("SELECT shipping_carrier AS carrier, shipping_cost AS cost, COUNT(*) AS n "
+                + "FROM online_sale WHERE shipping_carrier IS NOT NULL AND sale_date >= ? AND COALESCE(status, '') NOT IN ('ANULADA') "
+                + "GROUP BY 1, 2 ORDER BY 1, 3 DESC", threeMonths);
+        Map<String, List<String>> byCarrier = new LinkedHashMap<>();
+        Map<String, Long> carrierTotals = new LinkedHashMap<>();
+        for (Map<String, Object> r : carriers) {
+            carrierTotals.merge(String.valueOf(r.get("carrier")), ((Number) r.get("n")).longValue(), Long::sum);
+        }
+        for (Map<String, Object> r : carriers) {
+            String c = String.valueOf(r.get("carrier"));
+            long n = ((Number) r.get("n")).longValue();
+            if (n * 20 < carrierTotals.get(c)) {
+                continue; // menos del 5 %: casos sueltos
+            }
+            // Los costos van del más común al menos común (la consulta ya los ordena), sin porcentajes.
+            byCarrier.computeIfAbsent(c, x -> new ArrayList<>()).add(money((BigDecimal) r.get("cost")));
+        }
+        for (Map.Entry<String, List<String>> e : byCarrier.entrySet()) {
+            List<String> costs = e.getValue();
+            sb.append("\n- ").append(carrierLabel(e.getKey())).append(": ").append(costs.get(0))
+                    .append(costs.size() > 1 ? " (el más común; también " + String.join(", ", costs.subList(1, costs.size())) + ")" : "");
+        }
+        sb.append("\nSi hay más de un costo y la INFORMACIÓN DE LA TIENDA no dice cuándo aplica cada uno, menciona el más "
+                + "común y que el asesor lo confirma al cerrar.");
+
+        sb.append("\n\nTiempo desde la compra hasta que se despacha (pedidos de los últimos 4 meses):");
+        List<Map<String, Object>> times = jdbc.queryForList("SELECT COALESCE(in_production_order, false) AS produced, COUNT(*) AS n, "
+                + "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY " + DAYS_TO_DISPATCH + ") AS median, "
+                + "PERCENTILE_CONT(0.8) WITHIN GROUP (ORDER BY " + DAYS_TO_DISPATCH + ") AS p80 "
+                + "FROM online_sale WHERE dispatched_at IS NOT NULL AND sale_date >= ? AND CAST(dispatched_at AS timestamp) >= CAST(CAST(sale_date AS date) AS timestamp) "
+                + "GROUP BY 1 ORDER BY 1", Timestamp.valueOf(LocalDateTime.now().minusMonths(4)));
+        // Un solo rango (de lo más rápido a lo que tarda la mayoría): al cliente no se le explica si se fabrica o no.
+        Double fastest = null;
+        Double slowest = null;
+        for (Map<String, Object> r : times) {
+            if (r.get("median") instanceof Number m) {
+                fastest = fastest == null ? m.doubleValue() : Math.min(fastest, m.doubleValue());
+            }
+            if (r.get("p80") instanceof Number p80) {
+                slowest = slowest == null ? p80.doubleValue() : Math.max(slowest, p80.doubleValue());
+            }
+        }
+        if (fastest != null && slowest != null) {
+            sb.append("\n- Normalmente de ").append(days(fastest)).append(" a ").append(days(slowest))
+                    .append(". Dilo así, sin explicar por qué varía.");
+        }
+        sb.append("\nA eso súmale el tránsito de la paquetería; si la INFORMACIÓN DE LA TIENDA no lo dice, no lo inventes. "
+                + "Datos bancarios para depósito: solo los de la INFORMACIÓN DE LA TIENDA.");
+        return sb.toString();
+    }
+
+    // ------------------------------------------------------------------ kioscos
+
+    String kiosks(String place, String code) {
+        List<Object> args = new ArrayList<>();
+        StringBuilder where = new StringBuilder(realKiosk());
+        Set<String> words = WaChatbotService.keywords(place);
+        if (place != null && words.isEmpty()) {
+            words = new LinkedHashSet<>(List.of(WaChatbotService.plain(place.trim())));
+        }
+        if (!words.isEmpty()) {
+            String haystack = String.format(NORM, "CONCAT_WS(' ', l.name, l.departamento, l.municipio, l.fel_municipio, "
+                    + "l.fel_departamento, l.fel_address_line, 'zona ' || l.zona)");
+            List<String> ors = new ArrayList<>();
+            for (String w : words) {
+                ors.add(haystack + " LIKE ?");
+                args.add("%" + w + "%");
+            }
+            where.append(" AND (").append(String.join(" OR ", ors)).append(")");
+        }
+        Long[] productIds = null;
+        String productName = null;
+        if (code != null) {
+            List<Map<String, Object>> products = findProducts(code);
+            if (products.isEmpty()) {
+                return "No encontré el producto «" + code + "».";
+            }
+            String many = ambiguity(code, products);
+            if (many != null) {
+                return many;
+            }
+            productName = String.valueOf(products.get(0).get("name"));
+            productIds = products.stream().map(p -> ((Number) p.get("id")).longValue()).toArray(Long[]::new);
+            where.append(" AND EXISTS (SELECT 1 FROM kiosco_stock ks WHERE ks.location_id = l.id AND ks.current_stock > 0 "
+                    + "AND ks.product_id = ANY(?))");
+            args.add(productIds);
+        }
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT l.id, l.name, l.departamento, l.municipio, l.fel_address_line "
+                + "FROM locations l WHERE " + where + " ORDER BY l.departamento, l.name", args.toArray());
+        if (rows.isEmpty()) {
+            return code != null ? "Ningún kiosco tiene ese producto" + (place != null ? " en " + place : "") + "."
+                    : "No hay kioscos que coincidan con «" + place + "».";
+        }
+        // Con producto: unidades en cada kiosco por color y talla (las de kiosco sí se le dicen al cliente).
+        Map<Long, List<String>> stockByKiosk = new LinkedHashMap<>();
+        if (productIds != null) {
+            for (Map<String, Object> k : jdbc.queryForList("SELECT ks.location_id, COALESCE(co.name, 'sin color') AS color, "
+                    + "SUM(ks.current_stock) AS qty, STRING_AGG(ks.sizes_data, '|') AS sizes FROM kiosco_stock ks "
+                    + "LEFT JOIN colors co ON co.id = ks.color_id WHERE ks.product_id = ANY(?) AND ks.current_stock > 0 "
+                    + "GROUP BY ks.location_id, COALESCE(co.name, 'sin color') ORDER BY 2", (Object) productIds)) {
+                String sizes = sizes((String) k.get("sizes"), true);
+                stockByKiosk.computeIfAbsent(((Number) k.get("location_id")).longValue(), x -> new ArrayList<>())
+                        .add(k.get("color") + " " + Math.round(((Number) k.get("qty")).doubleValue()) + " u."
+                                + (sizes.isEmpty() ? "" : " (tallas " + sizes + ")"));
+            }
+        }
+        StringBuilder sb = new StringBuilder(productName != null ? productName + " en " : "")
+                .append(rows.size()).append(rows.size() == 1 ? " kiosco:" : " kioscos:");
+        boolean withAddress = rows.size() <= 12;
+        for (Map<String, Object> r : rows) {
+            sb.append("\n- ").append(kioskName(r.get("name"))).append(" (").append(r.get("municipio")).append(", ")
+                    .append(r.get("departamento")).append(")");
+            List<String> stock = stockByKiosk.get(((Number) r.get("id")).longValue());
+            if (stock != null) {
+                sb.append(" — ").append(String.join("; ", stock));
+            }
+            if (withAddress && r.get("fel_address_line") != null) {
+                sb.append(": ").append(String.valueOf(r.get("fel_address_line")).replaceAll("\\s+", " ").trim());
+            }
+        }
+        if (!withAddress) {
+            sb.append("\n(Para la dirección exacta, busca con el lugar.)");
+        }
+        return sb.toString();
+    }
+
+    // ------------------------------------------------------------------ cliente
+
+    String customerOrders(Session session) {
+        if (session.phone == null || session.phone.length() < 8) {
+            return "No hay número del cliente para buscar sus pedidos (en el probador, escribe un teléfono).";
+        }
+        String last8 = "%" + session.phone.substring(session.phone.length() - 8);
+        StringBuilder sb = new StringBuilder();
+        List<Map<String, Object>> online = jdbc.queryForList("SELECT sale_number, sale_date, product_name, color_name, size, quantity, "
+                + "status, shipping_carrier, guide_number, dispatched_at, total_amount FROM online_sale "
+                + "WHERE REGEXP_REPLACE(COALESCE(phone, ''), '\\D', '', 'g') LIKE ? OR REGEXP_REPLACE(COALESCE(phone2, ''), '\\D', '', 'g') LIKE ? "
+                + "ORDER BY sale_date DESC, id DESC LIMIT 8", last8, last8);
+        if (online.isEmpty()) {
+            sb.append("Pedidos en línea: ninguno con este número.");
+        } else {
+            sb.append("Pedidos en línea:");
+            for (Map<String, Object> r : online) {
+                sb.append("\n- ").append(r.get("sale_number") != null ? r.get("sale_number") : "sin número").append(" del ")
+                        .append(String.valueOf(r.get("sale_date")).substring(0, 10)).append(": ").append(stripBrand(r.get("product_name")));
+                if (r.get("color_name") != null) {
+                    sb.append(" ").append(r.get("color_name"));
+                }
+                if (r.get("size") != null && !String.valueOf(r.get("size")).isBlank()) {
+                    sb.append(" talla ").append(r.get("size"));
+                }
+                sb.append(" — ").append(orderStatus(String.valueOf(r.get("status"))));
+                if (r.get("dispatched_at") != null) {
+                    sb.append(", despachado el ").append(String.valueOf(r.get("dispatched_at")).substring(0, 10));
+                }
+                if (r.get("shipping_carrier") != null) {
+                    sb.append(" por ").append(carrierLabel(String.valueOf(r.get("shipping_carrier"))));
+                }
+                if (r.get("guide_number") != null && !String.valueOf(r.get("guide_number")).isBlank()) {
+                    sb.append(", guía ").append(r.get("guide_number"));
+                }
+            }
+        }
+        List<Map<String, Object>> kiosk = jdbc.queryForList("SELECT s.sale_date, i.product_name, i.color_name, l.name AS kiosk "
+                + "FROM kiosk_sale s JOIN kiosk_sale_item i ON i.kiosk_sale_id = s.id LEFT JOIN locations l ON l.id = s.kiosk_location_id "
+                + "WHERE s.phone IS NOT NULL AND REGEXP_REPLACE(s.phone, '\\D', '', 'g') LIKE ? AND COALESCE(s.status, '') <> 'VOID' "
+                + "ORDER BY s.sale_date DESC LIMIT 6", last8);
+        if (!kiosk.isEmpty()) {
+            sb.append("\nCompras en kioscos:");
+            for (Map<String, Object> r : kiosk) {
+                sb.append("\n- ").append(String.valueOf(r.get("sale_date")).substring(0, 10)).append(": ").append(stripBrand(r.get("product_name")));
+                if (r.get("color_name") != null) {
+                    sb.append(" ").append(r.get("color_name"));
+                }
+                if (r.get("kiosk") != null) {
+                    sb.append(" en ").append(kioskName(r.get("kiosk")));
+                }
+            }
+        }
+        if (session.contactId != null) {
+            List<Map<String, Object>> warranties = jdbc.queryForList("SELECT invoice_label, ends_on, token FROM wa_warranty "
+                    + "WHERE contact_id = ? AND status = 'ACTIVA' ORDER BY ends_on DESC LIMIT 5", session.contactId);
+            if (!warranties.isEmpty()) {
+                String base = settings.get(WaSettingsService.PUBLIC_BASE_URL).trim().replaceAll("/+$", "");
+                sb.append("\nGarantías vigentes:");
+                for (Map<String, Object> w : warranties) {
+                    sb.append("\n- Factura ").append(w.get("invoice_label")).append(", vale hasta ").append(w.get("ends_on"));
+                    if (!base.isEmpty() && w.get("token") != null) {
+                        sb.append(". Su factura y garantía: ").append(base).append("/api/public/whatsapp/garantia/").append(w.get("token"));
+                    }
+                }
+                sb.append("\nPara usarla, el cliente lleva el producto y su factura a cualquier kiosco.");
+            }
+        }
+        List<Map<String, Object>> returns = jdbc.queryForList("SELECT s.sale_number, r.created_at, r.return_reason, "
+                + "r.exchange_shipment_number FROM online_sale_return r JOIN online_sale s ON s.id = r.online_sale_id "
+                + "WHERE REGEXP_REPLACE(COALESCE(s.phone, ''), '\\D', '', 'g') LIKE ? OR REGEXP_REPLACE(COALESCE(s.phone2, ''), '\\D', '', 'g') LIKE ? "
+                + "ORDER BY r.created_at DESC LIMIT 5", last8, last8);
+        if (!returns.isEmpty()) {
+            sb.append("\nDevoluciones o cambios registrados:");
+            for (Map<String, Object> r : returns) {
+                sb.append("\n- Pedido ").append(r.get("sale_number")).append(", registrado el ")
+                        .append(String.valueOf(r.get("created_at")).substring(0, 10));
+                if (r.get("return_reason") != null) {
+                    sb.append(" (").append(r.get("return_reason")).append(")");
+                }
+                if (r.get("exchange_shipment_number") != null) {
+                    sb.append(", cambio enviado con ").append(r.get("exchange_shipment_number"));
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    // ------------------------------------------------------------------ promociones, cotización, sugerencias, pedido
+
+    String promotions() {
+        StringBuilder sb = new StringBuilder();
+        List<Map<String, Object>> promos = jdbc.queryForList("SELECT id, name, description, discount_type, discount_value, "
+                + "start_date, end_date, audience_category, combo_buy_qty, combo_pay_qty, kiosk_location_id, kiosk_location_ids "
+                + "FROM kiosk_promotion WHERE active AND UPPER(COALESCE(status, 'APPROVED')) = 'APPROVED' "
+                + "AND CURRENT_DATE BETWEEN CAST(start_date AS date) AND CAST(end_date AS date) ORDER BY end_date, id");
+        if (promos.isEmpty()) {
+            sb.append("Promociones en kioscos: ninguna vigente hoy.");
+        } else {
+            Long totalKiosks = jdbc.queryForObject("SELECT COUNT(*) FROM locations l WHERE " + realKiosk(), Long.class);
+            sb.append("Promociones vigentes en kioscos:");
+            for (Map<String, Object> p : promos) {
+                sb.append("\n- ").append(p.get("name")).append(": ").append(promoText(p))
+                        .append(" (hasta el ").append(String.valueOf(p.get("end_date")).substring(0, 10)).append(")");
+                if (p.get("audience_category") != null) {
+                    sb.append(", para ").append(String.valueOf(p.get("audience_category")).toLowerCase(Locale.ROOT));
+                }
+                sb.append("; ").append(promoKiosks(p, totalKiosks == null ? 0 : totalKiosks));
+                if (p.get("description") != null && !String.valueOf(p.get("description")).isBlank()) {
+                    sb.append(". ").append(p.get("description"));
+                }
+            }
+            sb.append("\nSon promociones de kiosco; para compras en línea, que un asesor confirme si aplican.");
+        }
+        List<Map<String, Object>> discounted = jdbc.queryForList("SELECT " + pname() + " AS name, MIN(p.sale_price) AS price, "
+                + "MIN(p.discounted_price) AS discounted FROM product p WHERE " + active() + " AND p.discounted_price > 0 "
+                + "AND p.discounted_price < p.sale_price GROUP BY " + pname() + " ORDER BY MIN(p.discounted_price) LIMIT 15");
+        if (discounted.isEmpty()) {
+            sb.append("\nProductos con precio rebajado: ninguno.");
+        } else {
+            sb.append("\nProductos con precio rebajado:");
+            for (Map<String, Object> d : discounted) {
+                sb.append("\n- ").append(d.get("name")).append(": ").append(money((BigDecimal) d.get("discounted")))
+                        .append(" (antes ").append(money((BigDecimal) d.get("price"))).append(")");
+            }
+        }
+        return sb.toString();
+    }
+
+    private String promoText(Map<String, Object> p) {
+        String type = String.valueOf(p.get("discount_type")).toUpperCase(Locale.ROOT);
+        BigDecimal value = p.get("discount_value") instanceof BigDecimal b ? b : BigDecimal.ZERO;
+        if (p.get("combo_buy_qty") instanceof Number buy && p.get("combo_pay_qty") instanceof Number pay && buy.intValue() > 0) {
+            return "lleva " + buy.intValue() + " y paga " + pay.intValue();
+        }
+        return switch (type) {
+            case "PERCENT" -> value.stripTrailingZeros().toPlainString() + " % de descuento";
+            case "AMOUNT", "FIXED" -> money(value) + " de descuento";
+            case "TIERED_PERCENT" -> {
+                List<String> tiers = new ArrayList<>();
+                for (Map<String, Object> t : jdbc.queryForList("SELECT t.audience_category, t.discount_value, c.name AS category "
+                        + "FROM kiosk_promotion_tier t LEFT JOIN product_category c ON c.id = t.category_id "
+                        + "WHERE t.promotion_id = ? ORDER BY t.discount_value DESC", ((Number) p.get("id")).longValue())) {
+                    String target = t.get("category") != null ? String.valueOf(t.get("category"))
+                            : t.get("audience_category") != null ? String.valueOf(t.get("audience_category")) : "todo";
+                    tiers.add(((BigDecimal) t.get("discount_value")).stripTrailingZeros().toPlainString() + " % en "
+                            + target.toLowerCase(Locale.ROOT));
+                }
+                yield tiers.isEmpty() ? "descuento por categoría" : String.join(", ", tiers);
+            }
+            default -> "promoción especial (el detalle lo confirman en el kiosco)";
+        };
+    }
+
+    private String promoKiosks(Map<String, Object> p, long totalKiosks) {
+        Set<Long> ids = new LinkedHashSet<>();
+        if (p.get("kiosk_location_ids") != null) {
+            for (String part : String.valueOf(p.get("kiosk_location_ids")).split(",")) {
+                if (part.trim().matches("\\d+")) {
+                    ids.add(Long.parseLong(part.trim()));
+                }
+            }
+        }
+        if (ids.isEmpty() && p.get("kiosk_location_id") instanceof Number n) {
+            ids.add(n.longValue());
+        }
+        if (ids.isEmpty() || ids.size() >= totalKiosks) {
+            return "en todos los kioscos";
+        }
+        List<String> names = jdbc.queryForList("SELECT l.name FROM locations l WHERE l.id = ANY(?) AND " + realKiosk()
+                + " ORDER BY l.name", String.class, (Object) ids.toArray(Long[]::new));
+        if (names.size() > 8) {
+            return "en " + names.size() + " kioscos";
+        }
+        return "en " + String.join(", ", names.stream().map(WaBotTools::kioskName).toList());
+    }
+
+    /** Más de esto ya es compra por mayor: precio y tiempo los da un asesor. */
+    static final int BIG_ORDER_UNITS = 20;
+
+    String quote(JsonNode items) {
+        List<String[]> wanted = new ArrayList<>();
+        if (items != null && items.isArray()) {
+            for (JsonNode it : items) {
+                if (it.isTextual()) {
+                    wanted.add(new String[]{it.asText(), "1"});
+                } else {
+                    wanted.add(new String[]{firstText(it, "producto", "nombre", "codigo"), it.path("cantidad").asText("1")});
+                }
+            }
+        } else if (items != null && items.isTextual()) {
+            wanted.add(new String[]{items.asText(), "1"});
+        }
+        if (wanted.isEmpty()) {
+            return "Indica qué productos quiere cotizar.";
+        }
+        long units = 0;
+        for (String[] w : wanted) {
+            try {
+                units += Math.max(1, (long) Double.parseDouble(w[1]));
+            } catch (NumberFormatException ex) {
+                units += 1;
+            }
+        }
+        if (units > BIG_ORDER_UNITS) {
+            return "Pedido grande (" + units + " unidades): NO des total ni tiempo. Dile en una frase que para cantidades "
+                    + "así un asesor le arma el precio por mayor y el tiempo de entrega, y usa pasar_a_asesor.";
+        }
+        StringBuilder sb = new StringBuilder("Cotización:");
+        BigDecimal subtotal = BigDecimal.ZERO;
+        boolean approx = false;
+        List<String> problems = new ArrayList<>();
+        for (String[] w : wanted) {
+            if (w[0] == null || w[0].isBlank()) {
+                continue;
+            }
+            int qty;
+            try {
+                qty = Math.max(1, (int) Double.parseDouble(w[1]));
+            } catch (NumberFormatException ex) {
+                qty = 1;
+            }
+            List<Map<String, Object>> products = findProducts(w[0]);
+            if (products.isEmpty()) {
+                problems.add("«" + w[0] + "» no está en el catálogo");
+                continue;
+            }
+            String many = ambiguity(w[0], products);
+            if (many != null) {
+                problems.add(many);
+                continue;
+            }
+            BigDecimal min = null;
+            BigDecimal max = null;
+            for (Map<String, Object> p : products) {
+                BigDecimal price = effectivePrice(p);
+                min = min == null || price.compareTo(min) < 0 ? price : min;
+                max = max == null || price.compareTo(max) > 0 ? price : max;
+            }
+            BigDecimal line = min.multiply(BigDecimal.valueOf(qty));
+            subtotal = subtotal.add(line);
+            sb.append("\n- ").append(qty).append(" × ").append(products.get(0).get("name")).append(": ")
+                    .append(min.compareTo(max) == 0 ? money(min) : "desde " + money(min) + " (hasta " + money(max) + " según modelo)")
+                    .append(" = ").append(money(line));
+            approx |= min.compareTo(max) != 0;
+        }
+        if (subtotal.signum() == 0) {
+            return String.join("\n", problems);
+        }
+        BigDecimal shipping = jdbc.query("SELECT shipping_cost FROM online_sale WHERE shipping_cost > 0 AND sale_date >= ? "
+                        + "GROUP BY shipping_cost ORDER BY COUNT(*) DESC LIMIT 1",
+                rs -> rs.next() ? rs.getBigDecimal(1) : null, Timestamp.valueOf(LocalDateTime.now().minusMonths(3)));
+        sb.append("\nSubtotal: ").append(money(subtotal));
+        if (shipping != null) {
+            sb.append("\nEnvío más común: ").append(money(shipping)).append("\nTotal aproximado: ")
+                    .append(money(subtotal.add(shipping)));
+        }
+        sb.append(approx ? "\n(El precio exacto depende del modelo/color que elija.)" : "")
+                .append("\nEl asesor confirma el total final y el costo de envío al cerrar.");
+        for (String p : problems) {
+            sb.append("\n").append(p);
+        }
+        return sb.toString();
+    }
+
+    String recommend(String q) {
+        if (q == null) {
+            return "Indica el producto de referencia.";
+        }
+        List<Map<String, Object>> products = findProducts(q);
+        if (products.isEmpty()) {
+            return "No encontré «" + q + "». Usa buscar_productos o mas_vendidos.";
+        }
+        String many = ambiguity(q, products);
+        if (many != null) {
+            return many;
+        }
+        Map<String, Object> base = products.get(0);
+        long baseId = ((Number) base.get("id")).longValue();
+        Long categoryId = jdbc.query("SELECT category_id FROM product WHERE id = ?", rs -> rs.next() ? (Long) rs.getObject(1, Long.class) : null, baseId);
+        BigDecimal price = effectivePrice(base);
+        String audience = base.get("audience_category") == null ? null : String.valueOf(base.get("audience_category"));
+        String inStock = "(EXISTS (SELECT 1 FROM product_inventory_location x JOIN locations l ON l.id = x.location_id "
+                + "WHERE x.product_id = p.id AND l.code = 'BODEGA_PT' AND x.quantity > 0) OR EXISTS (SELECT 1 FROM kiosco_stock ks "
+                + "JOIN locations l ON l.id = ks.location_id WHERE ks.product_id = p.id AND ks.current_stock > 0 AND " + realKiosk() + "))";
+        String eff = "COALESCE(NULLIF(p.discounted_price, 0), p.sale_price)";
+        String audienceFilter = (audience == null ? "" : " AND UPPER(COALESCE(p.audience_category, 'UNISEX')) IN (UPPER(?), 'UNISEX')")
+                + " AND COALESCE(p.cincho_for_kids, false) = " + Boolean.TRUE.equals(base.get("cincho_for_kids"));
+        StringBuilder sb = new StringBuilder("Referencia: ").append(base.get("name")).append(" (").append(money(price)).append(")");
+
+        List<Object> args = new ArrayList<>(List.of(categoryId == null ? -1L : categoryId, base.get("name")));
+        if (audience != null) {
+            args.add(audience);
+        }
+        args.add(price.multiply(new BigDecimal("0.65")));
+        args.add(price.multiply(new BigDecimal("1.35")));
+        args.add(price);
+        List<Map<String, Object>> similar = jdbc.queryForList("SELECT " + pname() + " AS name, MIN(" + eff + ") AS min_price, MAX(" + eff + ") AS max_price, "
+                + "BOOL_OR(p.image_url LIKE 'http%') AS photo FROM product p WHERE " + active() + " AND p.category_id = ? AND " + pname() + " <> ?"
+                + audienceFilter + " AND " + eff + " BETWEEN ? AND ? AND " + inStock
+                + " GROUP BY " + pname() + " ORDER BY ABS(MIN(" + eff + ") - ?), " + pname() + " LIMIT 5", args.toArray());
+        appendSuggestions(sb, "Parecidos", similar);
+
+        List<Object> cheapArgs = new ArrayList<>(List.of(categoryId == null ? -1L : categoryId, base.get("name")));
+        if (audience != null) {
+            cheapArgs.add(audience);
+        }
+        cheapArgs.add(price.multiply(new BigDecimal("0.9")));
+        List<Map<String, Object>> cheaper = jdbc.queryForList("SELECT " + pname() + " AS name, MIN(" + eff + ") AS min_price, MAX(" + eff + ") AS max_price, "
+                + "BOOL_OR(p.image_url LIKE 'http%') AS photo FROM product p WHERE " + active() + " AND p.category_id = ? AND " + pname() + " <> ?"
+                + audienceFilter + " AND " + eff + " < ? AND p.sale_price > 10 AND " + inStock
+                + " GROUP BY " + pname() + " ORDER BY MIN(" + eff + ") DESC LIMIT 3", cheapArgs.toArray());
+        appendSuggestions(sb, "Más económicos", cheaper);
+
+        List<Map<String, Object>> rules = jdbc.queryForList("SELECT DISTINCT " + pname() + " AS name, " + eff + " AS min_price, " + eff + " AS max_price, "
+                + "p.image_url LIKE 'http%' AS photo, r.offer_text, p.audience_category AS target_audience, "
+                + "COALESCE(p.cincho_for_kids, false) AS target_kids, to_jsonb(r) ->> 'source_audience' AS source_audience "
+                + "FROM wa_cross_sell_rule r JOIN product p ON (p.id = r.target_product_id OR (r.target_product_id IS NULL "
+                + "AND p.category_id = (to_jsonb(r) ->> 'target_category_id')::bigint)) "
+                + "WHERE r.active AND " + active() + " AND p.id <> ? AND (r.source_product_id = ? OR r.source_category_id = ?) "
+                + "ORDER BY 1 LIMIT 300",
+                baseId, baseId, categoryId == null ? -1L : categoryId);
+        // Igual que la oferta por WhatsApp: no se cruza el público (dama/caballero/niño) del producto de referencia.
+        String baseAudience = WaAudience.of(audience, Boolean.TRUE.equals(base.get("cincho_for_kids")));
+        rules = rules.stream().filter(r -> {
+            String target = WaAudience.of((String) r.get("target_audience"), Boolean.TRUE.equals(r.get("target_kids")));
+            String ruleAudience = (String) r.get("source_audience");
+            return WaAudience.compatible(baseAudience, target) && WaAudience.compatible(ruleAudience, baseAudience)
+                    && WaAudience.compatible(ruleAudience, target);
+        }).limit(4).toList();
+        if (rules.isEmpty()) {
+            rules = bestSellerRows(null, audience, categoryId, 3);
+        }
+        appendSuggestions(sb, "Combina con", rules);
+        return sb.toString();
+    }
+
+    private void appendSuggestions(StringBuilder sb, String title, List<Map<String, Object>> rows) {
+        if (rows.isEmpty()) {
+            return;
+        }
+        sb.append("\n").append(title).append(":");
+        for (Map<String, Object> r : rows) {
+            BigDecimal min = (BigDecimal) r.get("min_price");
+            BigDecimal max = (BigDecimal) r.get("max_price");
+            sb.append("\n- ").append(r.get("name")).append(": ")
+                    .append(max == null || min.compareTo(max) == 0 ? money(min) : money(min) + " a " + money(max))
+                    .append(Boolean.TRUE.equals(r.get("photo")) ? " (con foto)" : "");
+            if (r.get("offer_text") != null && !String.valueOf(r.get("offer_text")).isBlank()) {
+                sb.append(" — ").append(r.get("offer_text"));
+            }
+        }
+    }
+
+    String bestSellers(String category, String audience) {
+        Long categoryId = null;
+        if (category != null) {
+            categoryId = jdbc.query("SELECT id FROM product_category c WHERE " + String.format(NORM, "c.name") + " LIKE ? LIMIT 1",
+                    rs -> rs.next() ? rs.getLong(1) : null, "%" + WaChatbotService.plain(singular(category)) + "%");
+            if (categoryId == null) {
+                return "No hay una categoría «" + category + "». " + categorySummary();
+            }
+        }
+        List<Map<String, Object>> rows = bestSellerRows(categoryId, audience, null, 8);
+        if (rows.isEmpty()) {
+            return "No hay ventas recientes con ese filtro.";
+        }
+        StringBuilder sb = new StringBuilder("Lo más vendido (últimos 90 días, de más a menos; no des cifras):");
+        for (Map<String, Object> r : rows) {
+            BigDecimal min = (BigDecimal) r.get("min_price");
+            BigDecimal max = (BigDecimal) r.get("max_price");
+            sb.append("\n- ").append(r.get("name")).append(" (").append(r.get("category")).append("): ")
+                    .append(min.compareTo(max) == 0 ? money(min) : money(min) + " a " + money(max))
+                    .append(Boolean.TRUE.equals(r.get("photo")) ? ", con foto" : "");
+        }
+        return sb.toString();
+    }
+
+    /** Más vendidos por unidades (kioscos + en línea, 90 días). Sin empaques (precio de Q10 o menos). */
+    private List<Map<String, Object>> bestSellerRows(Long categoryId, String audience, Long excludeCategoryId, int limit) {
+        Timestamp since = Timestamp.valueOf(LocalDateTime.now().minusDays(90));
+        List<Object> args = new ArrayList<>(List.of(since, since));
+        StringBuilder where = new StringBuilder(active()).append(" AND p.sale_price > 10");
+        if (categoryId != null) {
+            where.append(" AND p.category_id = ?");
+            args.add(categoryId);
+        }
+        if (excludeCategoryId != null) {
+            where.append(" AND COALESCE(p.category_id, -1) <> ?");
+            args.add(excludeCategoryId);
+        }
+        appendAudience(where, args, audience);
+        String eff = "COALESCE(NULLIF(p.discounted_price, 0), p.sale_price)";
+        return jdbc.queryForList("WITH sold AS (SELECT i.product_id, SUM(i.quantity) AS q FROM kiosk_sale_item i "
+                + "JOIN kiosk_sale s ON s.id = i.kiosk_sale_id WHERE s.sale_date >= ? AND COALESCE(s.status, '') <> 'VOID' "
+                + "GROUP BY i.product_id UNION ALL SELECT product_id, SUM(quantity) FROM online_sale WHERE sale_date >= ? "
+                + "AND COALESCE(status, '') NOT IN ('ANULADA', 'DEVOLUCION') GROUP BY product_id) "
+                + "SELECT " + pname() + " AS name, COALESCE(c.name, 'sin categoría') AS category, MIN(" + eff + ") AS min_price, MAX(" + eff + ") AS max_price, "
+                + "BOOL_OR(p.image_url LIKE 'http%') AS photo FROM sold JOIN product p ON p.id = sold.product_id "
+                + "LEFT JOIN product_category c ON c.id = p.category_id WHERE " + where
+                + " GROUP BY " + pname() + ", COALESCE(c.name, 'sin categoría') ORDER BY SUM(sold.q) DESC LIMIT " + limit, args.toArray());
+    }
+
+    String registerOrder(Session session, JsonNode args) {
+        String payment = paymentOf(text(args, "forma_pago"));
+        List<String> problems = new ArrayList<>();
+        List<BotOrderItem> items = resolveOrderItems(args.path("productos"), problems);
+        if (items == null) {
+            return "Pedido grande: NO lo registres. Dile en una frase que para cantidades así un asesor le arma el precio "
+                    + "por mayor y usa pasar_a_asesor.";
+        }
+        Map<String, String> fields = new LinkedHashMap<>();
+        fields.put("Nombre", text(args, "nombre"));
+        fields.put("Productos", items.isEmpty() ? null : orderLines(items));
+        fields.put("Dirección", text(args, "direccion"));
+        fields.put("Municipio y departamento", text(args, "departamento"));
+        fields.put("Indicaciones de entrega", text(args, "indicaciones"));
+        // La gente escribe «este», «el mismo» o pega otra cosa: si no es un celular válido, va el número de este WhatsApp.
+        String phone1 = orderPhone(text(args, "telefono"), text(args, "nit"));
+        if (phone1 == null && session.phone != null) {
+            phone1 = WaOrderService.localPhone(session.phone);
+        }
+        String phone2 = orderPhone(text(args, "telefono2"), text(args, "nit"));
+        if (phone2 != null && phone2.equals(phone1)) {
+            phone2 = null;
+        }
+        fields.put("Celular 1", phone1);
+        fields.put("Celular 2", phone2);
+        fields.put("NIT", text(args, "nit"));
+        fields.put("Correo", text(args, "correo"));
+        fields.put("Forma de pago", payment == null ? null : PAYMENT_LABEL.get(payment));
+        fields.put("Empaque de regalo", text(args, "empaque_regalo"));
+        fields.put("Notas", text(args, "notas"));
+        List<String> missing = new ArrayList<>();
+        for (String required : List.of("Nombre", "Productos", "Dirección", "Forma de pago")) {
+            if (fields.get(required) == null) {
+                missing.add(required.toLowerCase(Locale.ROOT));
+            }
+        }
+        if (fields.get("Celular 1") == null) {
+            // Messenger / Instagram: no hay número del chat al cual caer; sin celular no se puede entregar.
+            missing.add("celular");
+        }
+        if (!problems.isEmpty()) {
+            return "No se pudo registrar todavía: " + String.join("; ", problems) + ". Pregúntale al cliente en una línea "
+                    + "y vuelve a usar registrar_pedido con todo.";
+        }
+        if (!missing.isEmpty()) {
+            return "Faltan datos para registrar el pedido: " + String.join(", ", missing) + ". Pídeselos al cliente.";
+        }
+        // NIT: si no es CF se consulta en la SAT (por el certificador FEL) y el cliente confirma el nombre antes de registrar.
+        NitCheck nit = checkNit(text(args, "nit"));
+        if (nit.problem() != null) {
+            return nit.problem();
+        }
+        if ("VERIFICADO".equals(nit.status()) && !args.path("nit_confirmado").asBoolean(false)) {
+            return "El NIT " + nit.nit() + " está a nombre de " + nit.name() + ". Antes de registrar, pregúntale al cliente "
+                    + "en una línea si la factura va a ese nombre. Si dice que sí, vuelve a usar registrar_pedido con los "
+                    + "mismos datos y nit_confirmado=true. Si dice que no, pídele el NIT correcto o que sea CF.";
+        }
+        fields.put("NIT", "CF".equals(nit.status()) ? "CF" : nit.nit()
+                + ("VERIFICADO".equals(nit.status()) ? " (" + nit.name() + ", verificado en SAT)" : " (sin verificar en SAT)"));
+        BigDecimal net = BigDecimal.ZERO;
+        for (BotOrderItem it : items) {
+            net = net.add(it.unitPrice().multiply(BigDecimal.valueOf(it.quantity())));
+        }
+        BigDecimal shipping = "CONTRA_ENTREGA".equals(payment) ? new BigDecimal("30.00") : new BigDecimal("15.00");
+        String gift = text(args, "empaque_regalo");
+        session.orderDraft = new BotOrder(payment, text(args, "nombre"), text(args, "direccion"), text(args, "departamento"),
+                text(args, "indicaciones"), phone1, phone2, nit.nit(),
+                text(args, "correo"), gift != null && WaChatbotService.plain(gift).startsWith("s"), text(args, "notas"),
+                items, net, shipping, nit.name(), nit.status());
+        fields.put("Total", money(net.add(shipping)) + " (productos " + money(net) + " + envío " + money(shipping) + ")");
+        boolean live = "LIVE".equalsIgnoreCase(settings.get(WaSettingsService.SEND_MODE).trim());
+        boolean confirmedNow = "CONTRA_ENTREGA".equals(payment) && live;
+        StringBuilder summary = new StringBuilder(confirmedNow
+                ? "Venta contra entrega creada por el asistente:" : "Pedido por confirmar (lo tomó el asistente):");
+        fields.forEach((k, v) -> {
+            if (v != null) {
+                summary.append("\n").append(k).append(": ").append(v);
+            }
+        });
+        if (session.phone != null) {
+            summary.append("\nWhatsApp: ").append(WaPhone.pretty(session.phone));
+        }
+        session.order = summary.toString();
+        String total = money(net.add(shipping));
+        StringBuilder out;
+        if (confirmedNow) {
+            // Contra entrega: queda como venta en línea de una vez; el bot sigue atendiendo.
+            out = new StringBuilder("Pedido confirmado contra entrega. Total " + total + " (envío incluido), se paga en "
+                    + "efectivo al recibir. Díselo al cliente en una o dos líneas con lo que pidió y agradécele. No lo pases "
+                    + "a asesor.");
+        } else {
+            session.handoff = true;
+            session.handoffReason = "Pedido por confirmar pago";
+            String how = switch (payment) {
+                case "DEPOSITO" -> "le manda los datos para el depósito o transferencia";
+                case "VISALINK" -> "le manda el enlace de VisaLink para pagar con tarjeta";
+                default -> "lo confirma";
+            };
+            out = new StringBuilder("Pedido registrado por " + total + " (envío incluido). Un asesor " + how + " por este "
+                    + "chat y, cuando pague, confirma el pedido. Díselo al cliente en una o dos líneas y agradécele.");
+        }
+        for (Map<String, Object> topic : infoTopics.activeTopics()) {
+            if (Boolean.TRUE.equals(topic.get("send_on_order"))) {
+                int queued = queueTopicImages(session, topic);
+                out.append("\nSe le manda también «").append(topic.get("title")).append("»");
+                if (queued > 0) {
+                    out.append(" (").append(queued).append(queued == 1 ? " foto" : " fotos").append(", van solas)");
+                }
+                if (topic.get("body") != null) {
+                    out.append(": ").append(topic.get("body"));
+                }
+            }
+        }
+        return out.toString();
+    }
+
+    /** status: CF, VERIFICADO o SIN_VERIFICAR. problem: lo que el bot le tiene que decir al cliente (NIT malo). */
+    record NitCheck(String nit, String name, String status, String problem) {
+    }
+
+    /** Lo que significa «consumidor final»: vacío, CF, C/F, C-F, c.f., consumidor final. */
+    static boolean isFinalConsumer(String raw) {
+        if (raw == null) {
+            return true;
+        }
+        String k = WaChatbotService.plain(raw).replaceAll("[^a-z0-9]", "");
+        return k.isEmpty() || k.equals("cf") || k.equals("consumidorfinal") || k.equals("nit") || k.equals("no")
+                || k.equals("sinnit");
+    }
+
+    /** Dígito verificador del NIT de Guatemala (módulo 11, K = 10). Igual que en el POS de kioscos. */
+    static boolean validNitDigit(String nit) {
+        if (nit == null || nit.length() < 2) {
+            return false;
+        }
+        String body = nit.substring(0, nit.length() - 1);
+        char verifier = nit.charAt(nit.length() - 1);
+        if (!body.chars().allMatch(Character::isDigit)) {
+            return false;
+        }
+        int factor = body.length() + 1;
+        int total = 0;
+        for (char c : body.toCharArray()) {
+            total += Character.getNumericValue(c) * factor;
+            factor--;
+        }
+        int modulus = (11 - (total % 11)) % 11;
+        char expected = modulus == 10 ? 'K' : Character.forDigit(modulus, 10);
+        return Character.toUpperCase(verifier) == expected;
+    }
+
+    NitCheck checkNit(String raw) {
+        if (isFinalConsumer(raw)) {
+            return new NitCheck("CF", null, "CF", null);
+        }
+        String nit = raw.toUpperCase(Locale.ROOT).replaceAll("[^0-9K]", "");
+        if (!validNitDigit(nit)) {
+            return new NitCheck(nit, null, null, "El NIT «" + raw.trim() + "» no es válido (puede tener un número de más o "
+                    + "de menos). Pídele al cliente que lo revise en una línea, o si prefiere, la factura va a CF. No lo registres "
+                    + "todavía.");
+        }
+        try {
+            TaxpayerLookupResponse found = felReceptor.lookup(nit);
+            String name = found.getCustomerName();
+            if (name == null || name.isBlank()) {
+                return new NitCheck(nit, null, "SIN_VERIFICAR", null);
+            }
+            return new NitCheck(found.getTaxId() == null ? nit : found.getTaxId(), name.trim(), "VERIFICADO", null);
+        } catch (BusinessException ex) {
+            String msg = ex.getMessage() == null ? "" : ex.getMessage();
+            String m = WaChatbotService.plain(msg);
+            // El servicio no está configurado o no respondió: no se detiene la venta, el asesor revisa el NIT.
+            if (m.startsWith("no se pudo") || m.contains("no esta habilitada") || m.contains("credenciales")
+                    || m.contains("respuesta vacia") || m.contains("formato de respuesta") || m.contains("datos completos")) {
+                log.warn("Bot: no se pudo verificar el NIT {}: {}", nit, msg);
+                return new NitCheck(nit, null, "SIN_VERIFICAR", null);
+            }
+            return new NitCheck(nit, null, null, "La SAT no reconoce el NIT " + nit + " (" + msg + "). Pídele al cliente que "
+                    + "lo revise en una línea, o si prefiere, la factura va a CF. No lo registres todavía.");
+        }
+    }
+
+    /**
+     * Celular de Guatemala de 8 dígitos (empieza con 2 a 7), sin el 502. null si no lo es: «este», «el mismo», un NIT
+     * pegado en el campo equivocado, un número incompleto…
+     */
+    static String orderPhone(String raw, String nit) {
+        if (raw == null) {
+            return null;
+        }
+        String digits = raw.replaceAll("[^0-9]", "");
+        if (digits.length() == 11 && digits.startsWith("502")) {
+            digits = digits.substring(3);
+        }
+        if (digits.length() != 8 || digits.charAt(0) < '2' || digits.charAt(0) > '7') {
+            return null;
+        }
+        String nitDigits = nit == null ? "" : nit.replaceAll("[^0-9]", "");
+        return digits.equals(nitDigits) ? null : digits;
+    }
+
+    static final Map<String, String> PAYMENT_LABEL = Map.of(
+            "CONTRA_ENTREGA", "Contra entrega (efectivo)",
+            "DEPOSITO", "Depósito o transferencia",
+            "VISALINK", "Tarjeta por VisaLink");
+
+    /** CONTRA_ENTREGA, DEPOSITO, VISALINK o null si no se entiende. */
+    static String paymentOf(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String p = WaChatbotService.plain(raw);
+        if (p.contains("contra") || p.contains("efectivo")) {
+            return "CONTRA_ENTREGA";
+        }
+        if (p.contains("visa") || p.contains("tarjeta") || p.contains("link")) {
+            return "VISALINK";
+        }
+        if (p.contains("deposit") || p.contains("transfer")) {
+            return "DEPOSITO";
+        }
+        return null;
+    }
+
+    private static String orderLines(List<BotOrderItem> items) {
+        List<String> lines = new ArrayList<>();
+        for (BotOrderItem it : items) {
+            StringBuilder s = new StringBuilder().append(it.quantity()).append(" × ").append(it.name());
+            if (it.colorName() != null) {
+                s.append(" ").append(it.colorName());
+            }
+            if (it.size() != null) {
+                s.append(" talla ").append(it.size());
+            }
+            s.append(" (").append(it.code()).append(") a ").append(money(it.unitPrice()));
+            lines.add(s.toString());
+        }
+        return String.join("; ", lines);
+    }
+
+    /**
+     * Busca cada producto del pedido con su color y talla en el sistema. Lo que no cuadra va a problems para que el bot
+     * se lo pregunte al cliente. null = pedido grande (va a asesor).
+     */
+    private List<BotOrderItem> resolveOrderItems(JsonNode list, List<String> problems) {
+        List<BotOrderItem> items = new ArrayList<>();
+        if (list == null || !list.isArray() || list.isEmpty()) {
+            if (list != null && list.isTextual() && !list.asText().isBlank()) {
+                problems.add("manda los productos como lista, cada uno con producto, color, talla (cinchos) y cantidad");
+            }
+            return items;
+        }
+        long units = 0;
+        for (JsonNode it : list) {
+            units += Math.max(1, it.path("cantidad").asInt(1));
+        }
+        if (units > BIG_ORDER_UNITS) {
+            return null;
+        }
+        Map<String, Long> colorIds = new LinkedHashMap<>();
+        jdbc.query("SELECT id, name FROM colors", rs -> {
+            colorIds.putIfAbsent(WaChatbotService.plain(rs.getString("name")).trim(), rs.getLong("id"));
+        });
+        for (JsonNode it : list) {
+            String asked = it.isTextual() ? it.asText() : firstText(it, "producto", "codigo", "nombre");
+            if (isBlank(asked)) {
+                continue;
+            }
+            List<Map<String, Object>> found = findProducts(asked);
+            if (found.isEmpty()) {
+                problems.add("«" + asked + "» no está en el catálogo");
+                continue;
+            }
+            String many = ambiguity(asked, found);
+            if (many != null) {
+                problems.add(many);
+                continue;
+            }
+            Map<String, Object> p = found.get(0);
+            String name = String.valueOf(p.get("name"));
+            String color = it.isTextual() ? null : text(it, "color");
+            String colorName = null;
+            Long colorId = null;
+            List<String> colors = productionColors(p);
+            if (!colors.isEmpty()) {
+                if (isBlank(color)) {
+                    problems.add("falta el color de " + name + " (hay: " + String.join(", ", colors) + ")");
+                    continue;
+                }
+                String wanted = WaChatbotService.plain(color).trim();
+                colorName = colors.stream().filter(c -> WaChatbotService.plain(c).equals(wanted)).findFirst()
+                        .orElse(colors.stream().filter(c -> WaChatbotService.plain(c).contains(wanted)).findFirst().orElse(null));
+                if (colorName == null) {
+                    problems.add(name + " no se hace en " + color + " (hay: " + String.join(", ", colors) + ")");
+                    continue;
+                }
+                colorId = colorIds.get(WaChatbotService.plain(colorName).trim());
+            } else if (!isBlank(color)) {
+                colorName = titleCase(color);
+                colorId = colorIds.get(WaChatbotService.plain(color).trim());
+            }
+            String size = it.isTextual() ? null : text(it, "talla");
+            List<String> sizes = productionSizes(p);
+            if (!sizes.isEmpty()) {
+                if (isBlank(size)) {
+                    problems.add("falta la talla de " + name + " (de " + sizes.get(0) + " a " + sizes.get(sizes.size() - 1) + ")");
+                    continue;
+                }
+                String clean = size.replaceAll("[^0-9]", "");
+                if (!sizes.contains(clean)) {
+                    problems.add(name + " no viene en talla " + size + " (de " + sizes.get(0) + " a " + sizes.get(sizes.size() - 1) + ")");
+                    continue;
+                }
+                size = clean;
+            } else {
+                size = null;
+            }
+            int qty = it.isTextual() ? 1 : Math.max(1, it.path("cantidad").asInt(1));
+            items.add(new BotOrderItem(((Number) p.get("id")).longValue(), String.valueOf(p.get("code")), name, colorId,
+                    colorName, size, qty, effectivePrice(p)));
+        }
+        return items;
+    }
+
+    /** info_tienda: el texto del tema para la IA y sus fotos en cola. */
+    String storeTopic(Session session, String query) {
+        List<Map<String, Object>> topics = infoTopics.activeTopics();
+        if (topics.isEmpty()) {
+            return "No hay temas de la tienda cargados.";
+        }
+        Map<String, Object> best = null;
+        int bestScore = 0;
+        String q = WaChatbotService.plain(query == null ? "" : query);
+        for (Map<String, Object> t : topics) {
+            String title = WaChatbotService.plain(String.valueOf(t.get("title")));
+            String hay = title + " " + WaChatbotService.plain(String.valueOf(t.get("when_to_use")));
+            int score = title.equals(q) ? 100 : 0;
+            for (String w : nameWords(q)) {
+                if (hay.contains(w)) {
+                    score++;
+                }
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                best = t;
+            }
+        }
+        if (best == null) {
+            StringBuilder sb = new StringBuilder("No encontré ese tema. Los temas son:");
+            topics.forEach(t -> sb.append("\n- ").append(t.get("title")));
+            return sb.toString();
+        }
+        StringBuilder sb = new StringBuilder("Tema: ").append(best.get("title"));
+        if (best.get("body") != null) {
+            sb.append("\n").append(best.get("body"));
+        }
+        int queued = queueTopicImages(session, best);
+        if (queued > 0) {
+            sb.append("\n(Se le mandan ").append(queued).append(queued == 1 ? " foto" : " fotos")
+                    .append(" de este tema después de tu respuesta; no las describas.)");
+        }
+        return sb.toString();
+    }
+
+    private int queueTopicImages(Session session, Map<String, Object> topic) {
+        int queued = 0;
+        List<String> images = WaInfoTopicService.images(topic.get("images"));
+        for (int i = 0; i < images.size(); i++) {
+            if (session.photos.size() >= MAX_PHOTOS_PER_ANSWER) {
+                break;
+            }
+            String url = images.get(i);
+            if (session.photos.stream().anyMatch(p -> p.url().equals(url))) {
+                continue;
+            }
+            String caption = String.valueOf(topic.get("title")) + (images.size() > 1 ? " (" + (i + 1) + "/" + images.size() + ")" : "");
+            session.photos.add(new Photo("INFO-" + topic.get("id"), url, caption));
+            queued++;
+        }
+        return queued;
+    }
+
+    private static BigDecimal effectivePrice(Map<String, Object> p) {
+        BigDecimal sale = (BigDecimal) p.get("sale_price");
+        if (p.get("discounted_price") instanceof BigDecimal d && d.signum() > 0 && d.compareTo(sale) < 0) {
+            return d;
+        }
+        return sale;
+    }
+
+    // ------------------------------------------------------------------ utilidades
+
+    /**
+     * Productos por código, nombre exacto o, si no, por las palabras del nombre como las escribe el cliente
+     * («billetera giorgio», «el bob negro»): se quedan los que más palabras comparten con el nombre.
+     */
+    private List<Map<String, Object>> findProducts(String codeOrName) {
+        String q = codeOrName.trim();
+        String select = "SELECT p.id, p.code, " + pname() + " AS name, p.sale_price, p.discounted_price, p.image_url, p.audience_category, "
+                + "p.cincho_type, p.cincho_for_kids, COALESCE(c.name, 'sin categoría') AS category FROM product p "
+                + "LEFT JOIN product_category c ON c.id = p.category_id WHERE " + active();
+        List<Map<String, Object>> byCode = jdbc.queryForList(select + " AND UPPER(p.code) = UPPER(?)", q);
+        if (!byCode.isEmpty()) {
+            return byCode;
+        }
+        List<Map<String, Object>> byName = jdbc.queryForList(select + " AND " + String.format(NORM, pname()) + " = ? ORDER BY p.code",
+                WaChatbotService.plain(q));
+        if (!byName.isEmpty()) {
+            return byName;
+        }
+        Set<String> words = nameWords(q);
+        if (words.isEmpty()) {
+            return List.of();
+        }
+        StringBuilder score = new StringBuilder("0");
+        List<Object> args = new ArrayList<>();
+        for (String w : words) {
+            score.append(" + CASE WHEN ").append(String.format(NORM, pname())).append(" LIKE ? THEN 2 ")
+                    .append("WHEN ").append(String.format(NORM, "COALESCE(c.name, '')")).append(" LIKE ? THEN 1 ELSE 0 END");
+            args.add("%" + w + "%");
+            args.add("%" + w + "%");
+        }
+        List<Map<String, Object>> scored = jdbc.queryForList("SELECT * FROM (SELECT x.*, MAX(x.score) OVER () AS best FROM ("
+                + select.replace("SELECT p.id,", "SELECT (" + score + ") AS score, p.id,") + ") x) y "
+                + "WHERE y.score > 1 AND y.score = y.best ORDER BY y.name, y.code LIMIT 60", args.toArray());
+        return scored;
+    }
+
+    /** Si las coincidencias son de varios productos distintos (p. ej. billetera y cincho Giorgio), pide aclarar. */
+    private String ambiguity(String asked, List<Map<String, Object>> products) {
+        Map<String, List<Map<String, Object>>> byName = new LinkedHashMap<>();
+        for (Map<String, Object> p : products) {
+            byName.computeIfAbsent(String.valueOf(p.get("name")), k -> new ArrayList<>()).add(p);
+        }
+        if (byName.size() <= 1) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder("«").append(asked).append("» coincide con ").append(byName.size())
+                .append(" productos; pregunta al cliente cuál quiere:");
+        int shown = 0;
+        for (Map.Entry<String, List<Map<String, Object>>> e : byName.entrySet()) {
+            if (shown++ >= 12) {
+                sb.append("\n- y ").append(byName.size() - 12).append(" más");
+                break;
+            }
+            Map<String, Object> first = e.getValue().get(0);
+            sb.append("\n- ").append(e.getKey()).append(" (").append(first.get("category")).append(", ")
+                    .append(money((BigDecimal) first.get("sale_price"))).append(")");
+        }
+        return sb.toString();
+    }
+
+    private static final Set<String> NAME_STOP = Set.of("foto", "fotos", "imagen", "imagenes", "muestrame", "muestra",
+            "mandame", "manda", "enviame", "envia", "pasame", "quiero", "quisiera", "tienen", "tiene", "tienes", "hay", "del",
+            "las", "los", "una", "uno", "unos", "unas", "que", "con", "por", "sin", "mas", "muy", "ese", "esa", "eso", "este",
+            "esta", "esos", "esas", "estos", "estas", "precio", "cuanto", "cuesta", "vale", "modelo", "producto", "productos",
+            "ver", "verlo", "verla", "porfa", "favor", "hola", "gracias", "para", "como", "donde", "algun", "alguna",
+            "disponible", "color", "talla", "tallas", "colores", "bonito", "bonita", "otro", "otra");
+
+    /** Palabras para buscar por nombre: desde 3 letras (hay nombres como «Bob»), sin muletillas, en singular. */
+    static Set<String> nameWords(String text) {
+        Set<String> out = new LinkedHashSet<>();
+        if (text == null) {
+            return out;
+        }
+        for (String raw : WaChatbotService.plain(text).split("[^a-z0-9]+")) {
+            if (raw.length() < 3 || NAME_STOP.contains(raw)) {
+                continue;
+            }
+            out.add(stem(raw));
+            if (out.size() >= 6) {
+                break;
+            }
+        }
+        return out;
+    }
+
+    /** Quita el plural: «casuales» → «casual», «colores» → «color», «reversibles» → «reversible», «bolsas» → «bolsa». */
+    static String stem(String word) {
+        if (word.length() <= 4 || !word.endsWith("s")) {
+            return word;
+        }
+        int n = word.length();
+        if (word.endsWith("es") && n >= 6 && !isVowel(word.charAt(n - 3)) && isVowel(word.charAt(n - 4))) {
+            return word.substring(0, n - 2);
+        }
+        return word.substring(0, n - 1);
+    }
+
+    private static boolean isVowel(char c) {
+        return "aeiou".indexOf(c) >= 0;
+    }
+
+    private void appendAudience(StringBuilder where, List<Object> args, String audience) {
+        if (audience == null) {
+            return;
+        }
+        String a = WaChatbotService.plain(audience);
+        if (a.startsWith("nina")) {
+            where.append(" AND COALESCE(p.cincho_for_kids, false) AND UPPER(COALESCE(p.audience_category, '')) <> 'CABALLERO'");
+        } else if (a.equals("nino") || a.startsWith("nino ")) {
+            where.append(" AND COALESCE(p.cincho_for_kids, false) AND UPPER(COALESCE(p.audience_category, '')) <> 'DAMA'");
+        } else if (a.startsWith("nin") || a.contains("kid") || a.contains("infantil")) {
+            where.append(" AND COALESCE(p.cincho_for_kids, false)");
+        } else if (a.startsWith("caballero") || a.startsWith("hombre")) {
+            where.append(" AND UPPER(COALESCE(p.audience_category, '')) IN ('CABALLERO', 'UNISEX') AND NOT COALESCE(p.cincho_for_kids, false)");
+        } else if (a.startsWith("dama") || a.startsWith("mujer")) {
+            where.append(" AND UPPER(COALESCE(p.audience_category, '')) IN ('DAMA', 'UNISEX') AND NOT COALESCE(p.cincho_for_kids, false)");
+        } else if (a.startsWith("unisex")) {
+            where.append(" AND UPPER(COALESCE(p.audience_category, '')) = 'UNISEX'");
+        }
+    }
+
+    /**
+     * sizes_data trae {"talla": cantidad} por registro; junta y deja las tallas con existencia.
+     * withCounts=false da solo las tallas (bodega: las cantidades no se comparten con el cliente).
+     */
+    private String sizes(String joined, boolean withCounts) {
+        if (joined == null || joined.isBlank()) {
+            return "";
+        }
+        Map<String, Double> total = new TreeMap<>((a, b) -> {
+            try {
+                return Double.compare(Double.parseDouble(a), Double.parseDouble(b));
+            } catch (NumberFormatException ex) {
+                return a.compareTo(b);
+            }
+        });
+        for (String part : joined.split("\\|")) {
+            try {
+                JsonNode node = objectMapper.readTree(part);
+                node.fields().forEachRemaining(e -> total.merge(e.getKey(), e.getValue().asDouble(0), Double::sum));
+            } catch (Exception ignored) {
+                // registro sin tallas o con formato viejo
+            }
+        }
+        List<String> out = new ArrayList<>();
+        total.forEach((size, qty) -> {
+            if (qty > 0) {
+                out.add(withCounts ? size + " (" + Math.round(qty) + ")" : size);
+            }
+        });
+        return String.join(", ", out);
+    }
+
+    private static String paymentLabel(String method) {
+        return switch (method) {
+            case "CONTRA_ENTREGA" -> "Pago contra entrega (se paga al recibir)";
+            case "DEPOSITO" -> "Depósito o transferencia bancaria";
+            case "VISALINK" -> "Link de pago con tarjeta (VisaLink)";
+            case "TARJETA" -> "Tarjeta de crédito o débito";
+            default -> method.replace('_', ' ').toLowerCase(Locale.ROOT);
+        };
+    }
+
+    private static String carrierLabel(String carrier) {
+        return switch (carrier) {
+            case "FORZA_DELIVERY" -> "Forza Delivery";
+            case "GUATEX" -> "Guatex";
+            case "MOTORISTA" -> "Motorista de Fossiles";
+            default -> carrier.replace('_', ' ');
+        };
+    }
+
+    private static String orderStatus(String status) {
+        return switch (status) {
+            case "PENDIENTE" -> "pendiente de preparar";
+            case "EN_PRODUCCION" -> "en fabricación";
+            case "PRODUCIDO" -> "fabricado, por despachar";
+            case "ENVIADO" -> "enviado";
+            case "DEVOLUCION" -> "devuelto";
+            case "ANULADA" -> "anulado";
+            default -> status.toLowerCase(Locale.ROOT);
+        };
+    }
+
+    private static String kioskName(Object name) {
+        String n = String.valueOf(name);
+        return n.startsWith("CUEROGLAM ") ? "Kiosco " + n.substring("CUEROGLAM ".length()) : n;
+    }
+
+    private static String days(Object value) {
+        if (value == null) {
+            return "?";
+        }
+        double d = ((Number) value).doubleValue();
+        long r = Math.round(Math.ceil(d));
+        return r <= 1 ? "1 día" : r + " días";
+    }
+
+    /** Igual que AUDIENCE_LABEL, en Java. */
+    static String audienceLabel(Map<String, Object> p) {
+        String a = p.get("audience_category") == null ? "" : String.valueOf(p.get("audience_category")).toUpperCase(Locale.ROOT);
+        if (Boolean.TRUE.equals(p.get("cincho_for_kids"))) {
+            return "DAMA".equals(a) ? "niña" : "CABALLERO".equals(a) ? "niño" : "niño o niña";
+        }
+        return a.isEmpty() ? null : a.toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean isCincho(Map<String, Object> p) {
+        return String.valueOf(p.get("category")).toUpperCase(Locale.ROOT).startsWith("CINCHO")
+                || p.get("cincho_type") != null || Boolean.TRUE.equals(p.get("cincho_for_kids"));
+    }
+
+    /** Colores en que se fabrica: los de la regla de colores que le aplique; si ninguna, su receta de cuero por color. */
+    private List<String> productionColors(Map<String, Object> p) {
+        long productId = ((Number) p.get("id")).longValue();
+        // Reglas «Colores que se fabrican» (Configuración > Reglas del bot); si ninguna aplica, la receta de cuero.
+        List<String> byRule = jdbc.queryForList("SELECT " + rules().colorDisplay() + " FROM product p WHERE p.id = ?",
+                String.class, productId);
+        if (!byRule.isEmpty() && byRule.get(0) != null && !byRule.get(0).isBlank()) {
+            return List.of(byRule.get(0).split("\\|"));
+        }
+        return jdbc.queryForList("SELECT DISTINCT co.name FROM product_variant_leather v JOIN colors co ON co.id = v.color_id "
+                        + "WHERE v.product_id = ? ORDER BY co.name", String.class, ((Number) p.get("id")).longValue())
+                .stream().map(WaBotTools::titleCase).toList();
+    }
+
+    /** Tallas que se fabrican: solo cinchos (niño 16–30, adulto 30–46). */
+    private static List<String> productionSizes(Map<String, Object> p) {
+        if (!isCincho(p)) {
+            return List.of();
+        }
+        return Boolean.TRUE.equals(p.get("cincho_for_kids"))
+                ? KioscoInventoryInitRules.KIDS_CINCHO_SIZES
+                : KioscoInventoryInitRules.ADULT_CINCHO_SIZES;
+    }
+
+    /** «CINCHO DE NIÑO REVERSIBLE» → «Cincho de niño reversible» para lo que ve el cliente. */
+    static String titleCase(Object name) {
+        if (name == null) {
+            return "";
+        }
+        String lower = name.toString().trim().toLowerCase(Locale.ROOT);
+        return lower.isEmpty() ? lower : Character.toUpperCase(lower.charAt(0)) + lower.substring(1);
+    }
+
+
+    private static String money(BigDecimal value) {
+        return WaKioskRemarketingService.money(value);
+    }
+
+    /** Nombre del producto sin marcas de terceros, como expresión SQL sobre {@code p.name}. */
+    private String pname() {
+        return "TRIM(REGEXP_REPLACE(REGEXP_REPLACE(p.name, '" + brandRegex() + "', ' ', 'gi'), '\\s{2,}', ' ', 'g'))";
+    }
+
+    /** Lo mismo en Java, para nombres que llegan guardados en las ventas o en textos libres. */
+    String stripBrand(Object name) {
+        if (name == null) {
+            return "";
+        }
+        String out = name.toString();
+        for (String b : brands()) {
+            out = out.replaceAll("(?i)\\b" + WaBotRuleService.regexWord(b) + "\\b", " ");
+        }
+        return out.replaceAll("\\s{2,}", " ").trim();
+    }
+
+    // ------------------------------------------------------------------ reglas del bot (tabla wa_bot_rule)
+
+    /** Reglas que crea Marketing en Configuración > Reglas del bot, ya convertidas a SQL ({@link WaBotRuleService}). */
+    WaBotRuleService.Compiled rules() {
+        return botRules.compiled();
+    }
+
+    /** Qué puede ofrecer el bot: activo, con precio y sin lo que excluyen las reglas «No ofrecer» y «Marca». */
+    private String active() {
+        return rules().active();
+    }
+
+    /** Kioscos de verdad: fuera las ubicaciones de las reglas «Ubicación que no cuenta». */
+    private String realKiosk() {
+        return rules().realKiosk();
+    }
+
+    /** Colores en que se fabrica como texto normalizado («negro cafe gena»): por regla o por receta. */
+    private String colorText() {
+        return rules().colorText();
+    }
+
+    private String brandRegex() {
+        brands();
+        return brandRegex;
+    }
+
+    private List<String> brands() {
+        long now = System.currentTimeMillis();
+        WaBotRuleService.Compiled current = rules();
+        if (brands != null && now - brandsLoadedAt < BRANDS_TTL_MS && brandsLoadedAt >= current.builtAt()) {
+            return brands;
+        }
+        // Lo que se quita del nombre: reglas «Marca» y «Quitar palabra», más las marcas del stock de Entrecueros.
+        Set<String> all = new LinkedHashSet<>(current.stripWords());
+        try {
+            for (String raw : jdbc.queryForList("SELECT DISTINCT UPPER(TRIM(hardware_condition)) FROM kiosco_stock "
+                    + "WHERE hardware_condition IS NOT NULL AND TRIM(hardware_condition) <> ''", String.class)) {
+                for (String part : raw.split(":")) {
+                    String b = part.trim();
+                    // Solo letras, números y espacios: va dentro de un literal SQL y de una expresión regular.
+                    if (b.length() >= 3 && b.matches("[A-Z0-9 ]+") && !current.notBrands().contains(b)) {
+                        all.add(b);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("No se pudieron leer las marcas del stock: {}", e.getMessage());
+        }
+        // Las más largas primero, para que «TOMMY HILFIGER» se quite entera antes que «TOMMY».
+        List<String> sorted = new ArrayList<>(all);
+        sorted.sort((a, b) -> b.length() - a.length());
+        brandRegex = "\\y(" + String.join("|", sorted.stream().map(WaBotRuleService::regexWord).toList()) + ")\\y";
+        brands = sorted;
+        brandsLoadedAt = now;
+        return sorted;
+    }
+
+    private static boolean isUrl(Object value) {
+        return value != null && value.toString().startsWith("http");
+    }
+
+    private static String singular(String word) {
+        String w = word.trim();
+        return w.length() > 4 && (w.endsWith("s") || w.endsWith("S")) ? w.substring(0, w.length() - 1) : w;
+    }
+
+    private static String text(JsonNode args, String field) {
+        JsonNode n = args == null ? null : args.get(field);
+        if (n == null || n.isNull()) {
+            return null;
+        }
+        String s = n.asText("").trim();
+        return s.isEmpty() ? null : s;
+    }
+
+    private static String firstText(JsonNode args, String... fields) {
+        for (String f : fields) {
+            JsonNode n = args == null ? null : args.get(f);
+            if (n != null && n.isArray() && !n.isEmpty()) {
+                n = n.get(0);
+            }
+            if (n != null && !n.isNull() && !n.asText("").isBlank()) {
+                return n.asText().trim();
+            }
+        }
+        return null;
+    }
+
+    private static JsonNode firstNode(JsonNode args, String... fields) {
+        for (String f : fields) {
+            JsonNode n = args == null ? null : args.get(f);
+            if (n != null && !n.isNull()) {
+                return n;
+            }
+        }
+        return null;
+    }
+
+    private static BigDecimal number(JsonNode args, String field) {
+        JsonNode n = args == null ? null : args.get(field);
+        if (n == null || n.isNull()) {
+            return null;
+        }
+        if (n.isNumber()) {
+            return n.decimalValue();
+        }
+        try {
+            String s = n.asText("").replaceAll("[^0-9.]", "");
+            return s.isEmpty() ? null : new BigDecimal(s);
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    private static Map<String, Object> prop(String type, String description) {
+        return Map.of("type", type, "description", description);
+    }
+
+    private static Map<String, Object> schema(Map<String, Object> properties, List<String> required) {
+        Map<String, Object> s = new LinkedHashMap<>();
+        s.put("type", "object");
+        s.put("properties", properties);
+        if (!required.isEmpty()) {
+            s.put("required", required);
+        }
+        return s;
+    }
+}

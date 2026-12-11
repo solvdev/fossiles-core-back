@@ -618,6 +618,7 @@ public class CustomerAccountService {
         Long userId = securityUtil.getCurrentUserId();
         LocalDate date = entryDate != null ? entryDate : LocalDate.now();
         String shipmentNumber = trimToNull(shipment.getShipmentNumber());
+        String documentEnvp = dispatchDocumentEnvp(order, shipment);
         CustomerAccountEntryEntity charge = saveLedgerEntry(CustomerAccountEntryEntity.builder()
                 .customerId(customer.getId())
                 .entryType(TYPE_CHARGE)
@@ -626,12 +627,12 @@ public class CustomerAccountService {
                 .reference(trimToNull(reference))
                 .description(trimToNull(firstNonBlank(description,
                         shipmentNumber != null ? "Despacho " + shipmentNumber : null)))
-                .invoiceNumber(trimToNull(firstNonBlank(invoiceNumber, order.getVendorShipmentNumber(), shipmentNumber)))
+                .invoiceNumber(trimToNull(firstNonBlank(invoiceNumber, documentEnvp, shipmentNumber)))
                 .documentNumber(trimToNull(firstNonBlank(documentNumber, order.getCode())))
                 .productionOrderId(order.getId())
                 .partialReleaseId(shipment.getPartialReleaseId())
                 .productShipmentId(shipment.getId())
-                .vendorShipmentNumber(trimToNull(order.getVendorShipmentNumber()))
+                .vendorShipmentNumber(trimToNull(documentEnvp))
                 .orderKind(resolveOrderKind(order))
                 .status(STATUS_ACTIVE)
                 .createdBy(userId)
@@ -642,6 +643,22 @@ public class CustomerAccountService {
             saveShippingAdjustment(charge, order, shipment, shipping, date, reference, description);
         }
         return charge;
+    }
+
+    /**
+     * Número con el que se cobra un despacho: el del envío que salió, que es el impreso en el documento que recibe el
+     * cliente. El ENVP guardado en la orden es solo el de su primer envío y puede ser otro (número apartado antes del
+     * correlativo por envío, un parcial posterior, un envío vuelto a generar tras anular). Los envíos de cinchos de
+     * Luis Felipe se imprimen con su propio número (OPC-n-ENV-n) y así los busca cobranza; los numerados
+     * ENVP-n-ENV-k (formato anterior) se cobran con el ENVP de la orden.
+     */
+    static String dispatchDocumentEnvp(ProductionOrderEntity order, ProductShipmentEntity shipment) {
+        String shipmentNumber = shipment != null ? trimToNull(shipment.getShipmentNumber()) : null;
+        if (shipmentNumber != null
+                && shipmentNumber.toUpperCase(Locale.ROOT).matches("ENVP-[0-9]+|OPC-[0-9]+-ENV-[0-9]+")) {
+            return shipmentNumber;
+        }
+        return order != null ? trimToNull(order.getVendorShipmentNumber()) : null;
     }
 
     private CustomerAccountEntryEntity saveShippingAdjustment(
@@ -866,7 +883,7 @@ public class CustomerAccountService {
             throw new BusinessException("Ya existe un ajuste de envío activo para este parcial.");
         }
         if (charge.getId() == null || order.getId() == null || shipment.getId() == null) {
-            throw new BusinessException("El ajuste de envío requiere la orden, el envío y el cargo al que aplica.");
+            throw new BusinessException("El ajuste de envío requiere el envío y el cargo al que aplica.");
         }
         return toEntryResponse(saveShippingAdjustment(
                 charge, order, shipment, shipping, request.getEntryDate(), request.getReference(), request.getDescription()));
@@ -2162,35 +2179,61 @@ public class CustomerAccountService {
                 .orElse(null);
     }
 
+    /**
+     * Por cobrar de cada cartera (Fossiles / GCF) = suma de los documentos con saldo, uno por uno, igual que el
+     * reporte impreso. Un documento es un cargo con sus ajustes de envío y lo que se le aplicó (pagos, notas,
+     * devoluciones). Un documento saldado o a favor del cliente vale cero: no le resta a otro documento. Sin esto,
+     * los abonos de un cargo que la cartera ya no muestra (su envío quedó sin despachar o anulado) se comían el
+     * saldo de otro documento del mismo cliente y el total quedaba por debajo de lo listado.
+     */
     private KindSplit computeKindSplit(List<CustomerAccountEntryEntity> entries) {
-        BigDecimal opv = BigDecimal.ZERO;
-        BigDecimal opc = BigDecimal.ZERO;
         Map<Long, String> kindByOrderId = new HashMap<>();
+        Map<Long, BigDecimal> balanceByDocument = new LinkedHashMap<>();
+        Map<Long, String> kindByDocument = new HashMap<>();
         for (CustomerAccountEntryEntity entry : entries) {
-            if (!STATUS_ACTIVE.equalsIgnoreCase(entry.getStatus())) {
+            if (!STATUS_ACTIVE.equalsIgnoreCase(entry.getStatus()) || entry.getId() == null) {
                 continue;
             }
             String kind = resolveEntryOrderKind(entry, kindByOrderId);
             if (kind == null) {
                 continue;
             }
-            BigDecimal delta = BigDecimal.ZERO;
-            if (isDebitType(entry.getEntryType())) {
-                delta = entry.getAmount();
-            } else if (isCreditType(entry.getEntryType()) && entry.getAppliedToEntryId() != null) {
-                delta = resolveAppliedCreditAmount(entry).negate();
-            } else if (isCreditType(entry.getEntryType()) && entry.getAppliedToEntryId() == null) {
+            boolean debit = isDebitType(entry.getEntryType());
+            boolean credit = isCreditType(entry.getEntryType());
+            if (!debit && !credit) {
                 continue;
             }
-            if ("OPV".equalsIgnoreCase(kind)) {
-                opv = opv.add(delta);
-            } else if ("OPC".equalsIgnoreCase(kind)) {
-                opc = opc.add(delta);
+            if (credit && entry.getAppliedToEntryId() == null) {
+                continue;
+            }
+            boolean ownDocument = debit && (entry.getAppliedToEntryId() == null
+                    || !TYPE_CHARGE_ADJUSTMENT.equalsIgnoreCase(entry.getEntryType()));
+            Long documentId = ownDocument ? entry.getId() : entry.getAppliedToEntryId();
+            BigDecimal delta = debit
+                    ? (entry.getAmount() != null ? entry.getAmount() : BigDecimal.ZERO)
+                    : resolveAppliedCreditAmount(entry).negate();
+            balanceByDocument.merge(documentId, delta, BigDecimal::add);
+            // La cartera del documento la define su cargo; un abono o ajuste solo la pone si el cargo no está.
+            if (ownDocument) {
+                kindByDocument.put(documentId, kind);
+            } else {
+                kindByDocument.putIfAbsent(documentId, kind);
             }
         }
-        return new KindSplit(
-                opv.compareTo(BigDecimal.ZERO) > 0 ? opv.setScale(2, RoundingMode.HALF_UP) : BigDecimal.ZERO,
-                opc.compareTo(BigDecimal.ZERO) > 0 ? opc.setScale(2, RoundingMode.HALF_UP) : BigDecimal.ZERO);
+        BigDecimal opv = BigDecimal.ZERO;
+        BigDecimal opc = BigDecimal.ZERO;
+        for (Map.Entry<Long, BigDecimal> document : balanceByDocument.entrySet()) {
+            if (document.getValue().compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            String kind = kindByDocument.get(document.getKey());
+            if ("OPV".equalsIgnoreCase(kind)) {
+                opv = opv.add(document.getValue());
+            } else if ("OPC".equalsIgnoreCase(kind)) {
+                opc = opc.add(document.getValue());
+            }
+        }
+        return new KindSplit(opv.setScale(2, RoundingMode.HALF_UP), opc.setScale(2, RoundingMode.HALF_UP));
     }
 
     private String resolveEntryOrderKind(CustomerAccountEntryEntity entry, Map<Long, String> kindByOrderId) {
@@ -2959,7 +3002,7 @@ public class CustomerAccountService {
                 throw new BusinessException("Ya existe un ajuste de envío activo para este parcial.");
             }
             if (detail.contains("chk_customer_account_entry_adjustment_links")) {
-                throw new BusinessException("El ajuste de envío requiere la orden, el envío y el cargo al que aplica.");
+                throw new BusinessException("El ajuste de envío requiere el envío y el cargo al que aplica.");
             }
             throw ex;
         }

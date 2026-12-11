@@ -201,12 +201,74 @@ class LeatherRequirementServiceTest {
     }
 
     @Test
-    void combinedColorsStayWithoutRecipe() {
-        ProductEntity product = ProductEntity.builder().id(9L).code("B-41").build();
-        recipes(recipe(1L, 83L, "1.75"));
-        colors(color(45L, "NEGRO/WHISKY"));
+    void combinedColorTakesHalfOfEachLeather() {
+        ProductEntity product = ProductEntity.builder().id(9L).code("B-42").build();
+        recipes(recipe(4L, 82L, "1.75"), recipe(2L, 81L, "1.75"));
+        colors(color(46L, "TOSTADO/CAFE"));
+        materials(material(81L, "CUERO CAFE LISO", 5L), material(82L, "CUERO TOSTADO LISO", 6L));
 
-        assertThat(service.resolveNeed(product, 45L, 1).blocked()).isTrue();
+        LeatherRequirementService.LeatherNeed need = service.resolveNeed(product, 46L, 2);
+
+        assertThat(need.blocked()).isFalse();
+        assertThat(need.parts()).extracting(LeatherRequirementService.Part::materialId).containsExactly(82L, 81L);
+        assertThat(need.qtyOf(82L)).isEqualByComparingTo("1.750");
+        assertThat(need.qtyOf(81L)).isEqualByComparingTo("1.750");
+        assertThat(need.qtyFt2()).isEqualByComparingTo("3.500");
+        assertThat(need.materialId()).isNull();
+    }
+
+    @Test
+    void combinedColorChecksStockOfEachLeather() {
+        ProductEntity product = ProductEntity.builder().id(9L).code("B-42").build();
+        recipes(recipe(4L, 82L, "1.75"));
+        colors(color(46L, "TOSTADO/CAFE"));
+        materials(material(81L, "CUERO CAFE LISO", 5L), material(82L, "CUERO TOSTADO LISO", 6L));
+        when(leatherInventoryRepository.findByMaterialId(82L)).thenReturn(Optional.of(
+                LeatherInventoryEntity.builder().materialId(82L).quantityAvailable(new BigDecimal("10")).build()));
+        when(leatherInventoryRepository.findByMaterialId(81L)).thenReturn(Optional.of(
+                LeatherInventoryEntity.builder().materialId(81L).quantityAvailable(new BigDecimal("0.5")).build()));
+
+        LeatherRequirementService.LeatherNeed need = service.resolveNeed(product, 46L, 1);
+
+        assertThat(service.canCover(need, Map.of())).isFalse();
+        assertThat(service.shortageMessage(need, Map.of())).contains("0.875").contains("0.5");
+        Map<Long, BigDecimal> reserved = new HashMap<>();
+        need.reserveInto(reserved);
+        assertThat(reserved).containsEntry(82L, new BigDecimal("0.875")).containsEntry(81L, new BigDecimal("0.875"));
+    }
+
+    @Test
+    void combinedColorUsesCombinedLeatherWhenCatalogHasIt() {
+        ProductEntity product = ProductEntity.builder().id(9L).code("BD-24").build();
+        recipes(recipe(2L, 81L, "3.0"));
+        colors(color(78L, "CAFE / DUNA"));
+        materials(material(81L, "CUERO CAFE LISO", 5L), material(402L, "CUERO CAFE/DUNA", null));
+
+        LeatherRequirementService.LeatherNeed need = service.resolveNeed(product, 78L, 1);
+
+        assertThat(need.materialId()).isEqualTo(402L);
+        assertThat(need.qtyFt2()).isEqualByComparingTo("3.000");
+    }
+
+    @Test
+    void combinedColorWithoutLeatherForOneHalfStaysWithoutRecipe() {
+        ProductEntity product = ProductEntity.builder().id(9L).code("BD-24").build();
+        recipes(recipe(2L, 81L, "3.0"));
+        colors(color(79L, "AZUL / DUNA"));
+        materials(material(84L, "CUERO AZUL LISO", 7L));
+
+        assertThat(service.resolveNeed(product, 79L, 1).blocked()).isTrue();
+    }
+
+    @Test
+    void combinedColorOfReversibleProductStaysWithoutRecipe() {
+        ProductEntity product = ProductEntity.builder().id(9L).code("FOSS-15").build();
+        recipes(recipe(3L, 74L, "2.25"), recipe(1L, 83L, "2.25"));
+        colors(color(37L, "NEGRO/CAFE"));
+        materials(material(74L, "CUERO DE CINCHO REVERSIBLE", 4L), material(80L, "CUERO NEGRO LISO", 4L),
+                material(81L, "CUERO CAFE LISO", 5L));
+
+        assertThat(service.resolveNeed(product, 37L, 1).blocked()).isTrue();
     }
 
     @Test
