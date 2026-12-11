@@ -236,7 +236,8 @@ CREATE INDEX IF NOT EXISTS idx_wa_ai_usage_contact ON wa_ai_usage (contact_id);
 -- Código de cliente: cada garantía tiene un código corto y fácil de dictar (FOS-7K3P, sin O/0 ni I/1). Sirve para
 -- reclamar la garantía y como descuento en la siguiente compra, solo con el mismo celular de la venta original.
 ALTER TABLE wa_warranty ADD COLUMN IF NOT EXISTS code VARCHAR(16);
-CREATE UNIQUE INDEX IF NOT EXISTS uq_wa_warranty_code ON wa_warranty (code) WHERE code IS NOT NULL;
+-- El código es del cliente (script 05): varias garantías lo comparten, por eso el índice no es único.
+CREATE INDEX IF NOT EXISTS idx_wa_warranty_code ON wa_warranty (code) WHERE code IS NOT NULL;
 -- Garantías que ya existían: se les genera su código (reintenta si choca con uno existente).
 DO $$
 DECLARE
