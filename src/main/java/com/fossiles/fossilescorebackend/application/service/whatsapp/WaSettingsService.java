@@ -62,6 +62,8 @@ public class WaSettingsService {
     public static final String CROSS_SELL_ENABLED = "CROSS_SELL_ENABLED";
     public static final String CROSS_SELL_DELAY_DAYS = "CROSS_SELL_DELAY_DAYS";
     public static final String CROSS_SELL_SEND_HOUR = "CROSS_SELL_SEND_HOUR";
+    /** Kioscos donde funciona el módulo (ids de locations separados por coma). Vacío = todos. */
+    public static final String KIOSK_PILOT_IDS = "KIOSK_PILOT_IDS";
     public static final String CROSS_SELL_TEMPLATE = "CROSS_SELL_TEMPLATE";
     public static final String CROSS_SELL_TEMPLATE_LANG = "CROSS_SELL_TEMPLATE_LANG";
     // --- Chatbot IA ---------------------------------------------------------------------------------------------
@@ -107,6 +109,17 @@ public class WaSettingsService {
     public static final String CODE_COMBINES_PROMOS = "CODE_COMBINES_PROMOS";
     /** Prefijo de los códigos nuevos (FOS → FOS-7K3P). */
     public static final String CODE_PREFIX = "CODE_PREFIX";
+    /** Descuento de cumpleaños: saludo por WhatsApp y descuento en kiosco con el código del cliente, una vez al año. */
+    public static final String BIRTHDAY_ENABLED = "BIRTHDAY_ENABLED";
+    /** Porcentaje del descuento de cumpleaños. */
+    public static final String BIRTHDAY_DISCOUNT_VALUE = "BIRTHDAY_DISCOUNT_VALUE";
+    /** Días antes y después del cumpleaños en que vale el descuento. */
+    public static final String BIRTHDAY_DAYS_BEFORE = "BIRTHDAY_DAYS_BEFORE";
+    public static final String BIRTHDAY_DAYS_AFTER = "BIRTHDAY_DAYS_AFTER";
+    /** Hora (de Guatemala) desde la que sale el saludo el primer día en que vale el descuento. */
+    public static final String BIRTHDAY_SEND_HOUR = "BIRTHDAY_SEND_HOUR";
+    public static final String BIRTHDAY_TEMPLATE = "BIRTHDAY_TEMPLATE";
+    public static final String BIRTHDAY_TEMPLATE_LANG = "BIRTHDAY_TEMPLATE_LANG";
 
     // --- Facebook Messenger e Instagram (misma app de Meta y mismo webhook que WhatsApp) -------------------------
     /** Id de la página de Facebook de la tienda (entry.id del webhook «page»). */
@@ -204,6 +217,7 @@ public class WaSettingsService {
         DEFAULTS.put(CROSS_SELL_ENABLED, "false");
         DEFAULTS.put(CROSS_SELL_DELAY_DAYS, "7");
         DEFAULTS.put(CROSS_SELL_SEND_HOUR, "11");
+        DEFAULTS.put(KIOSK_PILOT_IDS, "");
         DEFAULTS.put(CROSS_SELL_TEMPLATE, "oferta_combina");
         DEFAULTS.put(CROSS_SELL_TEMPLATE_LANG, "es");
         DEFAULTS.put(AI_ENABLED, "false");
@@ -232,6 +246,13 @@ public class WaSettingsService {
         DEFAULTS.put(CODE_MAX_USES, "1");
         DEFAULTS.put(CODE_COMBINES_PROMOS, "false");
         DEFAULTS.put(CODE_PREFIX, "FOS");
+        DEFAULTS.put(BIRTHDAY_ENABLED, "false");
+        DEFAULTS.put(BIRTHDAY_DISCOUNT_VALUE, "15");
+        DEFAULTS.put(BIRTHDAY_DAYS_BEFORE, "0");
+        DEFAULTS.put(BIRTHDAY_DAYS_AFTER, "7");
+        DEFAULTS.put(BIRTHDAY_SEND_HOUR, "9");
+        DEFAULTS.put(BIRTHDAY_TEMPLATE, "feliz_cumpleanos");
+        DEFAULTS.put(BIRTHDAY_TEMPLATE_LANG, "es");
     }
 
     private final JdbcTemplate jdbc;
@@ -273,6 +294,23 @@ public class WaSettingsService {
             return DEFAULTS.getOrDefault(key, "");
         }
         return values.get(0);
+    }
+
+    /** ¿El módulo funciona en este kiosco? Con la lista vacía funciona en todos. */
+    public boolean kioskAllowed(Long kioskLocationId) {
+        String raw = get(KIOSK_PILOT_IDS);
+        if (raw == null || raw.isBlank()) {
+            return true;
+        }
+        if (kioskLocationId == null) {
+            return false;
+        }
+        for (String part : raw.split(",")) {
+            if (part.trim().equals(String.valueOf(kioskLocationId))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public boolean getBool(String key) {

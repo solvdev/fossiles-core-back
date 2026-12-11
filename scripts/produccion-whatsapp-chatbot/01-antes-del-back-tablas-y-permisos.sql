@@ -338,4 +338,17 @@ ALTER TABLE wa_contact ADD COLUMN IF NOT EXISTS platform_user_id VARCHAR(64);
 ALTER TABLE wa_contact ADD COLUMN IF NOT EXISTS customer_phone VARCHAR(20);
 CREATE INDEX IF NOT EXISTS idx_wa_contact_platform ON wa_contact (platform) WHERE platform <> 'WHATSAPP';
 
+-- Sexo y cumpleaños del cliente (los anota la encargada en el cobro o se editan en Contactos). El cumpleaños va sin
+-- año: día y mes. El sistema pone solas las etiquetas HOMBRE / MUJER y CUMPLE_01..CUMPLE_12 para segmentar campañas.
+-- Agregar columnas sin DEFAULT no reescribe la tabla.
+ALTER TABLE wa_contact ADD COLUMN IF NOT EXISTS gender VARCHAR(10);
+ALTER TABLE wa_contact ADD COLUMN IF NOT EXISTS birth_day SMALLINT;
+ALTER TABLE wa_contact ADD COLUMN IF NOT EXISTS birth_month SMALLINT;
+CREATE INDEX IF NOT EXISTS idx_wa_contact_birthday ON wa_contact (birth_month, birth_day) WHERE birth_month IS NOT NULL;
+
+-- Descuento de cumpleaños: el uso del código queda marcado con reason = 'CUMPLE' (una vez por cumpleaños). Los usos
+-- normales del código llevan reason NULL.
+ALTER TABLE wa_code_redemption ADD COLUMN IF NOT EXISTS reason VARCHAR(20);
+CREATE INDEX IF NOT EXISTS idx_wa_code_redemption_reason ON wa_code_redemption (contact_id, created_at) WHERE reason IS NOT NULL;
+
 COMMIT;

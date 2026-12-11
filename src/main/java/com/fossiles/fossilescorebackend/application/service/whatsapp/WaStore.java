@@ -36,6 +36,7 @@ public class WaStore {
 
     public static final String P_INVOICE = "FACTURA";
     public static final String P_CROSS_SELL = "REMARKETING";
+    public static final String P_BIRTHDAY = "CUMPLE";
     public static final String P_CAMPAIGN = "CAMPANA";
     public static final String P_CHATBOT = "CHATBOT";
     /** Foto enviada por el bot: el enlace público va en template_params (no hay columna aparte) y el pie en body. */
@@ -92,6 +93,90 @@ public class WaStore {
                     + "opt_in_source = COALESCE(opt_in_source, ?) WHERE id = ? AND opt_out_at IS NULL", now, optInSource, id);
         }
         return id;
+    }
+
+    /** Etiquetas que el sistema pone solas a partir del sexo y del mes de cumpleaños (sirven para segmentar campañas). */
+    public static final String TAG_HOMBRE = "HOMBRE";
+    public static final String TAG_MUJER = "MUJER";
+    public static final String TAG_CUMPLE_PREFIX = "CUMPLE_";
+
+    /** HOMBRE / MUJER, o null si viene vacío o con otro valor. */
+    public static String normalizeGender(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String g = raw.trim().toUpperCase();
+        if (g.equals("HOMBRE") || g.equals("H")) {
+            return TAG_HOMBRE;
+        }
+        return g.equals("MUJER") ? TAG_MUJER : null;
+    }
+
+    /** Día válido para ese mes (29 de febrero se acepta), o false si no cuadra. */
+    public static boolean validBirthday(Integer day, Integer month) {
+        if (day == null || month == null || month < 1 || month > 12 || day < 1) {
+            return false;
+        }
+        return day <= java.time.Month.of(month).maxLength();
+    }
+
+    /**
+     * Guarda sexo y cumpleaños del contacto y deja al día sus etiquetas HOMBRE / MUJER y CUMPLE_MM. Lo que venga null
+     * se queda como estaba: una venta sin esos datos no borra lo que ya se sabía del cliente.
+     */
+    public void setProfile(long contactId, String gender, Integer birthDay, Integer birthMonth) {
+        setProfile(contactId, gender, birthDay, birthMonth, true);
+    }
+
+    /**
+     * @param overwriteBirthday false desde el cobro: el cumpleaños que ya se sabía no se cambia (da descuento, así
+     *                          que solo se corrige desde Contactos).
+     */
+    public void setProfile(long contactId, String gender, Integer birthDay, Integer birthMonth, boolean overwriteBirthday) {
+        String g = normalizeGender(gender);
+        boolean birthday = validBirthday(birthDay, birthMonth);
+        if (g == null && !birthday) {
+            return;
+        }
+        if (g != null) {
+            jdbc.update("UPDATE wa_contact SET gender = ?, updated_at = ? WHERE id = ?", g, now(), contactId);
+        }
+        if (birthday) {
+            jdbc.update("UPDATE wa_contact SET birth_day = ?, birth_month = ?, updated_at = ? WHERE id = ?"
+                            + (overwriteBirthday ? "" : " AND birth_month IS NULL"),
+                    birthDay, birthMonth, now(), contactId);
+        }
+        syncProfileTags(contactId);
+    }
+
+    /** Borra sexo y/o cumpleaños (solo desde la ficha del contacto). */
+    public void clearProfile(long contactId, boolean gender, boolean birthday) {
+        if (gender) {
+            jdbc.update("UPDATE wa_contact SET gender = NULL, updated_at = ? WHERE id = ?", now(), contactId);
+        }
+        if (birthday) {
+            jdbc.update("UPDATE wa_contact SET birth_day = NULL, birth_month = NULL, updated_at = ? WHERE id = ?", now(), contactId);
+        }
+        syncProfileTags(contactId);
+    }
+
+    /** Las etiquetas de sexo y cumpleaños siempre salen de las columnas, aunque alguien las edite a mano. */
+    public void syncProfileTags(long contactId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT tags, gender, birth_month FROM wa_contact WHERE id = ?", contactId);
+        if (rows.isEmpty()) {
+            return;
+        }
+        Map<String, Object> row = rows.get(0);
+        Set<String> set = parseTags((String) row.get("tags"));
+        set.removeIf(t -> t.equals(TAG_HOMBRE) || t.equals(TAG_MUJER) || t.matches(TAG_CUMPLE_PREFIX + "\\d{2}"));
+        if (row.get("gender") != null) {
+            set.add(row.get("gender").toString());
+        }
+        if (row.get("birth_month") != null) {
+            set.add(String.format("%s%02d", TAG_CUMPLE_PREFIX, ((Number) row.get("birth_month")).intValue()));
+        }
+        jdbc.update("UPDATE wa_contact SET tags = ? WHERE id = ?", mergeTags("", set), contactId);
     }
 
     public void addTags(long contactId, Collection<String> tags) {

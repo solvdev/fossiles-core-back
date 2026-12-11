@@ -420,6 +420,37 @@ public class ProductInventoryService {
         return out;
     }
 
+    /** Salida neta de un documento por producto, sumando sus bodegas, colores y tallas. */
+    @Transactional(readOnly = true)
+    public Map<Long, BigDecimal> netOutflowByProduct(String referenceType, Long referenceId) {
+        Map<Long, BigDecimal> byProduct = new HashMap<>();
+        for (NetOutflow outflow : netOutflowsByLocation(referenceType, referenceId)) {
+            byProduct.merge(outflow.productId(), outflow.quantity(), BigDecimal::add);
+        }
+        return byProduct;
+    }
+
+    /**
+     * Piezas producidas de una venta en línea que «Preparar envío» ya sacó del inventario, por producto: lo
+     * preparado menos lo que la venta pidió despachar desde inventario ({@code dispatchRouteQtyByProduct}).
+     * En una venta mixta lo preparado es solo la línea de inventario, así que la pieza producida no queda
+     * cubierta y debe descontarse al despachar.
+     */
+    @Transactional(readOnly = true)
+    public Map<Long, BigDecimal> producedUnitsCoveredByPrepare(
+            Long onlineSaleId, Map<Long, BigDecimal> dispatchRouteQtyByProduct) {
+        Map<Long, BigDecimal> covered = new HashMap<>();
+        for (Map.Entry<Long, BigDecimal> prepared : netOutflowByProduct(REF_ONLINE_SALE_PREPARE, onlineSaleId).entrySet()) {
+            BigDecimal fromStock = dispatchRouteQtyByProduct == null ? BigDecimal.ZERO
+                    : dispatchRouteQtyByProduct.getOrDefault(prepared.getKey(), BigDecimal.ZERO);
+            BigDecimal surplus = prepared.getValue().subtract(fromStock);
+            if (surplus.signum() > 0) {
+                covered.put(prepared.getKey(), surplus);
+            }
+        }
+        return covered;
+    }
+
     /** Bodega PT (producto terminado). */
     public LocationEntity getBodegaPtLocation() throws BusinessException {
         return requireBodegaPtLocation();
@@ -923,6 +954,115 @@ public class ProductInventoryService {
                         .name("Reserva Luis Felipe (vendido)")
                         .categoria("RESERVA")
                         .build()));
+    }
+
+    public static final String MOVEMENT_RESERVE_TRANSFER_IN = "RESERVE_TRANSFER_IN";
+    public static final String MOVEMENT_RESERVE_TRANSFER_OUT = "RESERVE_TRANSFER_OUT";
+    /** Paso de una venta directa de Luis Felipe por su bodega: referencia el envío, no una pieza de orden. */
+    public static final String REF_DIRECT_SALE_RESERVE = "DIRECT_SALE_RESERVE";
+
+    /**
+     * Venta directa de Luis Felipe (envío sin OP): lo que sale de Bodega PT/Devoluciones para el envío se
+     * registra entrando a la bodega de Luis Felipe y saliendo de ella hacia el cliente, para que todo lo que
+     * él vende pase por el kardex de su bodega. Entra y sale lo mismo, así que el saldo de la bodega no
+     * cambia ni se toca la pieza de ninguna orden. Idempotente por línea: lo ya entregado no se repite.
+     */
+    public void passDirectSaleLineThroughReserve(
+            Long shipmentId,
+            String shipmentNumber,
+            Long shipmentLineId,
+            Long productId,
+            Long colorId,
+            String sizeLabel,
+            BigDecimal quantity,
+            String destination) throws BusinessException {
+        if (shipmentId == null || productId == null || quantity == null || quantity.signum() <= 0) {
+            return;
+        }
+        LocationEntity reserve = getOrCreateReserveLocation();
+        BigDecimal delivered = getNetConsumedForLine(
+                REF_DIRECT_SALE_RESERVE, shipmentId, MOVEMENT_RESERVE_RELEASE,
+                productId, reserve.getId(), colorId, shipmentLineId);
+        BigDecimal pending = quantity.subtract(delivered);
+        if (pending.signum() <= 0) {
+            return;
+        }
+        String document = shipmentNumber == null || shipmentNumber.isBlank() ? "envío directo" : shipmentNumber.trim();
+        String customer = destination == null || destination.isBlank() ? "cliente" : destination.trim();
+        String inDescription = "Entra a bodega Luis Felipe para el envío directo " + document;
+        String outDescription = "Entrega al cliente en envío directo " + document + ": " + customer;
+        try {
+            BigDecimal before = readQuantity(productId, reserve.getId(), colorId);
+            incrementInventory(productId, reserve.getId(), colorId, pending, null,
+                    REF_DIRECT_SALE_RESERVE, shipmentId, shipmentNumber, inDescription, sizeLabel);
+            BigDecimal after = readQuantity(productId, reserve.getId(), colorId);
+            recordMovement(productId, reserve.getId(), colorId, MOVEMENT_RESERVE_TRANSFER_IN, pending,
+                    before, after, null, REF_DIRECT_SALE_RESERVE, shipmentId, shipmentNumber, inDescription,
+                    sizeLabel, shipmentLineId);
+            decrementInventory(productId, reserve.getId(), colorId, pending,
+                    REF_DIRECT_SALE_RESERVE, shipmentId, shipmentNumber, outDescription, sizeLabel,
+                    MOVEMENT_RESERVE_RELEASE, shipmentLineId);
+        } catch (ResourceNotFoundException e) {
+            throw new BusinessException(
+                    "No se pudo registrar el paso por la bodega de Luis Felipe: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Deshace el paso por la bodega de Luis Felipe de una venta directa que se regresa o se anula: lo
+     * entregado vuelve a su bodega y de ahí sale de regreso a la bodega de origen (que recibe su parte con la
+     * reversión normal del envío). El saldo de la bodega de Luis Felipe queda igual.
+     */
+    public void reverseDirectSaleThroughReserve(Long shipmentId, String shipmentNumber) throws BusinessException {
+        if (shipmentId == null) {
+            return;
+        }
+        List<ProductInventoryKardex> rows = productInventoryKardexRepository.findByReferenceAndMovementTypes(
+                REF_DIRECT_SALE_RESERVE, shipmentId, movementFamily(MOVEMENT_RESERVE_RELEASE));
+        Map<String, ProductInventoryKardex> groups = new LinkedHashMap<>();
+        for (ProductInventoryKardex row : rows) {
+            groups.putIfAbsent(reversalGroupKey(row), row);
+        }
+        Map<String, BigDecimal> deliveredByGroup = new LinkedHashMap<>();
+        for (Map.Entry<String, ProductInventoryKardex> group : groups.entrySet()) {
+            ProductInventoryKardex sample = group.getValue();
+            BigDecimal delivered = getNetConsumedForLine(
+                    REF_DIRECT_SALE_RESERVE, shipmentId, MOVEMENT_RESERVE_RELEASE,
+                    sample.getProductId(), sample.getLocationId(), sample.getColorId(), sample.getReferenceLineId());
+            if (delivered.signum() > 0) {
+                deliveredByGroup.put(group.getKey(), delivered);
+            }
+        }
+        if (deliveredByGroup.isEmpty()) {
+            return;
+        }
+        String document = shipmentNumber == null || shipmentNumber.isBlank() ? "envío directo" : shipmentNumber.trim();
+        reverseDispatchOutflows(REF_DIRECT_SALE_RESERVE, shipmentId, MOVEMENT_RESERVE_RELEASE, shipmentNumber,
+                "Regresa a bodega Luis Felipe: envío directo " + document + " revertido");
+        String outDescription = "Sale de bodega Luis Felipe de regreso a su bodega de origen: envío directo "
+                + document + " revertido";
+        for (Map.Entry<String, BigDecimal> group : deliveredByGroup.entrySet()) {
+            ProductInventoryKardex sample = groups.get(group.getKey());
+            BigDecimal quantity = group.getValue();
+            ProductInventoryLocation entity = findRowForUpdate(
+                    sample.getProductId(), sample.getLocationId(), sample.getColorId())
+                    .orElseThrow(() -> new BusinessException(
+                            "No se encontró el stock en la bodega de Luis Felipe para revertir " + document));
+            ProductEntity product = productRepository.findById(sample.getProductId()).orElse(null);
+            BigDecimal before = entity.getQuantity() != null ? entity.getQuantity() : BigDecimal.ZERO;
+            applyFossDecrementToEntity(entity, product, quantity, sample.getSizeLabel());
+            BigDecimal after = entity.getQuantity() != null ? entity.getQuantity() : BigDecimal.ZERO;
+            productInventoryLocationRepository.save(entity);
+            try {
+                recordMovement(sample.getProductId(), sample.getLocationId(), sample.getColorId(),
+                        MOVEMENT_RESERVE_TRANSFER_OUT, quantity.negate(), before, after, null,
+                        REF_DIRECT_SALE_RESERVE, shipmentId, shipmentNumber, outDescription,
+                        sample.getSizeLabel(), sample.getReferenceLineId());
+            } catch (ResourceNotFoundException e) {
+                throw new BusinessException(
+                        "No se pudo registrar la reversión en la bodega de Luis Felipe: " + e.getMessage());
+            }
+        }
     }
 
     /** Devoluciones dañadas o usadas: se guardan aparte para que no se despachen. */

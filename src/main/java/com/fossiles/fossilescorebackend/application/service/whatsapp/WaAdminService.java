@@ -27,6 +27,7 @@ public class WaAdminService {
     private final WaSettingsService settings;
     private final WaStore store;
     private final WaDispatchService dispatch;
+    private final WaKioskRemarketingService kioskRemarketing;
     private final WaChatbotService chatbot;
     private final WhatsAppCloudClient client;
     private final WaMediaService media;
@@ -437,6 +438,31 @@ public class WaAdminService {
         if (body.containsKey("tags")) {
             store.setTags(contactId, WaCampaignService.splitTags(str(body.get("tags"))));
         }
+        if (body.containsKey("gender")) {
+            String gender = str(body.get("gender"));
+            if (gender == null) {
+                store.clearProfile(contactId, true, false);
+            } else if (WaStore.normalizeGender(gender) == null) {
+                throw new BusinessException("El sexo debe ser HOMBRE o MUJER.");
+            } else {
+                store.setProfile(contactId, gender, null, null);
+            }
+        }
+        if (body.containsKey("birthDay") || body.containsKey("birthMonth")) {
+            Integer day = intOrNull(body.get("birthDay"));
+            Integer month = intOrNull(body.get("birthMonth"));
+            if (day == null && month == null) {
+                store.clearProfile(contactId, false, true);
+            } else if (!WaStore.validBirthday(day, month)) {
+                throw new BusinessException("El cumpleaños necesita un día y un mes válidos.");
+            } else {
+                store.setProfile(contactId, null, day, month);
+            }
+        }
+        if (body.containsKey("tags")) {
+            // Si alguien quitó a mano HOMBRE / MUJER / CUMPLE_MM, vuelven a salir de los datos guardados.
+            store.syncProfileTags(contactId);
+        }
         if (body.get("optIn") instanceof Boolean optIn) {
             if (optIn) {
                 jdbc.update("UPDATE wa_contact SET opt_in = TRUE, opt_in_at = COALESCE(opt_in_at, ?), "
@@ -598,6 +624,16 @@ public class WaAdminService {
         return rules();
     }
 
+    /** Manda la factura + garantía de una venta ya certificada (p. ej. certificada con el envío apagado). */
+    public List<Map<String, Object>> resendWarranty(long id) throws BusinessException {
+        guard.assertCanEdit();
+        String problem = kioskRemarketing.resendInvoice(id);
+        if (problem != null) {
+            throw new BusinessException(problem);
+        }
+        return warranties(null);
+    }
+
     public List<Map<String, Object>> warranties(String search) throws BusinessException {
         guard.assertCanView();
         StringBuilder sql = new StringBuilder("SELECT w.*, l.name AS kiosk_name, (SELECT COUNT(*) FROM wa_code_redemption r "
@@ -639,6 +675,11 @@ public class WaAdminService {
         return jdbc.queryForList("SELECT id, code, name FROM product_category ORDER BY name");
     }
 
+    public List<Map<String, Object>> lookupKiosks() throws BusinessException {
+        guard.assertCanView();
+        return jdbc.queryForList("SELECT id, code, name FROM locations WHERE categoria = 'KIOSKO' ORDER BY name");
+    }
+
     public Map<String, Object> testBot(Map<String, Object> body) throws BusinessException {
         guard.assertCanEdit();
         List<Map<String, String>> conversation = new ArrayList<>();
@@ -673,6 +714,17 @@ public class WaAdminService {
 
     private static boolean notBlank(String v) {
         return v != null && !v.isBlank();
+    }
+
+    private static Integer intOrNull(Object v) {
+        if (v == null || v.toString().isBlank()) {
+            return null;
+        }
+        try {
+            return Integer.valueOf(v.toString().trim());
+        } catch (NumberFormatException ex) {
+            return -1;
+        }
     }
 
     private static String str(Object v) {
