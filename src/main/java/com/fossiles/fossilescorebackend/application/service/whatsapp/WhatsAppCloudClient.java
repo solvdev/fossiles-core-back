@@ -310,7 +310,9 @@ public class WhatsAppCloudClient {
             JsonNode err = objectMapper.readTree(body).path("error");
             String msg = err.path("message").asText("");
             String detail = err.path("error_data").path("details").asText("");
-            return "Meta " + status + ": " + msg + (detail.isBlank() ? "" : " — " + detail);
+            String code = err.path("code").asText("");
+            return "Meta " + status + (code.isBlank() ? "" : " (código " + code + ")") + ": " + msg
+                    + (detail.isBlank() ? "" : " — " + detail);
         } catch (Exception ignored) {
             return "Meta " + status + ": " + body;
         }
