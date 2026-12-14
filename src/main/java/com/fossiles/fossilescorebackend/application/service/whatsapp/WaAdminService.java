@@ -130,7 +130,9 @@ public class WaAdminService {
 
     public void retryMessage(long id) throws BusinessException {
         guard.assertCanEdit();
-        store.requeue(id);
+        if (store.requeue(id) == 0) {
+            throw new BusinessException("Meta no entrega a este número (experimento de Meta o número sin WhatsApp): no se reintenta.");
+        }
     }
 
     public void cancelMessage(long id) throws BusinessException {
