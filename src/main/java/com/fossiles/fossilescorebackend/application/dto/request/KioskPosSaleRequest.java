@@ -68,9 +68,10 @@ public class KioskPosSaleRequest {
     private Boolean whatsappOffers;
     /** Sexo del cliente para el remarketing: HOMBRE o MUJER (opcional). */
     private String whatsappGender;
-    /** Cumpleaños del cliente: día (1-31) y mes (1-12), sin año (opcional). */
+    /** Fecha de nacimiento del cliente: día (1-31), mes (1-12) y año, para saber su edad (opcional). */
     private Integer whatsappBirthDay;
     private Integer whatsappBirthMonth;
+    private Integer whatsappBirthYear;
     /** Código de cliente (FOS-7K3P) de una compra anterior: descuento si es del mismo celular ({@link #phone}). */
     private String customerCode;
 

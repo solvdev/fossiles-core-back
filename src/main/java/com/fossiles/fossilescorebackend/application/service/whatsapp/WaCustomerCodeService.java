@@ -45,6 +45,7 @@ public class WaCustomerCodeService {
 
     private final JdbcTemplate jdbc;
     private final WaSettingsService settings;
+    private final WaStore store;
 
     /**
      * Resultado de revisar un código para una compra.
@@ -557,6 +558,7 @@ public class WaCustomerCodeService {
         out.put("gender", c.get("gender"));
         out.put("birthDay", c.get("birth_day"));
         out.put("birthMonth", c.get("birth_month"));
+        out.put("birthYear", store.birthYear(contactId));
         Map<String, Object> stats = jdbc.queryForMap("SELECT COUNT(*) AS n, MAX(starts_on) AS last_on FROM wa_warranty "
                 + "WHERE contact_id = ? AND status <> 'ANULADA'", contactId);
         out.put("purchases", stats.get("n"));
