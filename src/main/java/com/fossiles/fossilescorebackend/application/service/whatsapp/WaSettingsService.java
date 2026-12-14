@@ -92,6 +92,9 @@ public class WaSettingsService {
     /** Precio en US$ por millón de tokens de entrada / salida del modelo actual (para estimar el costo de IA). */
     public static final String AI_PRICE_INPUT_PER_M = "AI_PRICE_INPUT_PER_M";
     public static final String AI_PRICE_OUTPUT_PER_M = "AI_PRICE_OUTPUT_PER_M";
+    /** Precio de Meta en US$ por plantilla entregada, de utilidad (factura) y de marketing (ofertas y campañas). */
+    public static final String MSG_PRICE_UTILITY_USD = "MSG_PRICE_UTILITY_USD";
+    public static final String MSG_PRICE_MARKETING_USD = "MSG_PRICE_MARKETING_USD";
     /** Días después de un mensaje en que una compra del mismo celular cuenta como venta generada. */
     public static final String RESULTS_ATTRIBUTION_DAYS = "RESULTS_ATTRIBUTION_DAYS";
     /** Código de cliente (el de la garantía) como descuento en la siguiente compra. Siempre con el mismo celular. */
@@ -237,6 +240,8 @@ public class WaSettingsService {
         DEFAULTS.put(ADVISOR_PAUSE_MINUTES, "120");
         DEFAULTS.put(AI_PRICE_INPUT_PER_M, "");
         DEFAULTS.put(AI_PRICE_OUTPUT_PER_M, "");
+        DEFAULTS.put(MSG_PRICE_UTILITY_USD, "");
+        DEFAULTS.put(MSG_PRICE_MARKETING_USD, "");
         DEFAULTS.put(RESULTS_ATTRIBUTION_DAYS, "14");
         DEFAULTS.put(CODE_DISCOUNT_ENABLED, "false");
         DEFAULTS.put(CODE_DISCOUNT_TYPE, "PERCENT");

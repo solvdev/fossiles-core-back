@@ -2,23 +2,36 @@ package com.fossiles.fossilescorebackend.application.service.whatsapp;
 
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * Pestaña «Resultados»: cuánto vende lo que se manda por WhatsApp y cuánto cuesta la IA.
  * <p><b>Ventas generadas</b>: una venta (kiosco o en línea) cuenta para un tipo de mensaje si el mismo celular (últimos 8
  * dígitos) compró dentro de los N días (RESULTS_ATTRIBUTION_DAYS) después del primer mensaje de ese tipo que recibió en
  * el período. Una misma venta puede contar en más de un tipo (p. ej. factura y oferta); el total no la repite.</p>
- * <p>Embudo por tipo: enviados → leídos → respondieron (escribió dentro de los N días) → compraron → monto.</p>
+ * <p>Embudo por tipo: enviados → entregados → leídos → compraron → monto; las respuestas van aparte.</p>
+ * <p><b>Horas</b>: las tablas de WhatsApp guardan la hora del servidor y las ventas la de Guatemala; todo se compara en
+ * hora de Guatemala ({@code :tz} = horas a sumar a la hora del servidor).</p>
+ * <p>La compra que sigue a una <b>factura</b> cuenta desde el día siguiente: así no entra la venta que se anula y se
+ * vuelve a cobrar el mismo día. La línea base usa la misma regla.</p>
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class WaResultsService {
@@ -32,12 +45,15 @@ public class WaResultsService {
             touches AS (
               SELECT m.contact_id, m.purpose, COALESCE(m.campaign_id, 0) AS campaign_id,
                      MIN(COALESCE(m.sent_at, m.created_at)) AS first_at,
+                     MIN(COALESCE(m.sent_at, m.created_at)) + MAKE_INTERVAL(hours => :tz) AS first_local,
                      BOOL_OR(m.status = 'LEIDO') AS was_read,
+                     BOOL_OR(m.status IN ('ENTREGADO', 'LEIDO')) AS was_delivered,
                      RIGHT(CASE WHEN c.phone LIKE 'fb:%' OR c.phone LIKE 'ig:%' THEN c.customer_phone ELSE c.phone END, 8) AS p8
                 FROM wa_message m JOIN wa_contact c ON c.id = m.contact_id
                WHERE m.direction = 'OUT' AND m.purpose IN ('FACTURA', 'REMARKETING', 'CAMPANA', 'CHATBOT', 'MANUAL', 'ASESORA_APP')
                  AND m.status IN ('ENVIADO', 'ENTREGADO', 'LEIDO')
-                 AND COALESCE(m.sent_at, m.created_at) >= :from AND COALESCE(m.sent_at, m.created_at) < :to
+                 AND COALESCE(m.sent_at, m.created_at) + MAKE_INTERVAL(hours => :tz) >= :from
+                 AND COALESCE(m.sent_at, m.created_at) + MAKE_INTERVAL(hours => :tz) < :to
                  AND (:includeTest OR c.tags NOT LIKE '%,PRUEBA,%')
                GROUP BY m.contact_id, m.purpose, COALESCE(m.campaign_id, 0), c.phone, c.customer_phone
             ),
@@ -61,11 +77,59 @@ public class WaResultsService {
             ),
             matched AS (
               SELECT DISTINCT t.purpose, t.campaign_id, t.contact_id, s.channel, s.sale_id, s.sale_ref, s.at, s.amount,
-                     t.first_at
+                     t.first_local AS first_at,
+                     (t.first_local <= CAST(:now AS TIMESTAMP) - MAKE_INTERVAL(days => :days)) AS matured
                 FROM touches t JOIN sales s ON s.p8 = t.p8 AND LENGTH(t.p8) = 8
-                 AND s.at > t.first_at AND s.at <= t.first_at + MAKE_INTERVAL(days => :days)
+                 AND s.at > t.first_local AND s.at <= t.first_local + MAKE_INTERVAL(days => :days)
+                 AND (t.purpose <> 'FACTURA' OR CAST(s.at AS DATE) > CAST(t.first_local AS DATE))
             )
             """;
+
+    private static final ZoneId GUATEMALA = ZoneId.of("America/Guatemala");
+
+    /** Totales sin repetir ventas; «matured» = contactos cuyo primer mensaje ya cumplió los N días. */
+    private static final String TOTALS = "WITH " + TOUCHES + """
+            , uniq AS (SELECT DISTINCT channel, sale_id, amount, contact_id FROM matched)
+            SELECT (SELECT COUNT(DISTINCT contact_id) FROM touches) AS reached,
+                   COUNT(*) AS sales,
+                   COUNT(DISTINCT contact_id) AS buyers,
+                   COALESCE(SUM(amount), 0) AS amount,
+                   COUNT(*) FILTER (WHERE channel = 'KIOSCO') AS kiosk_sales,
+                   COALESCE(SUM(amount) FILTER (WHERE channel = 'KIOSCO'), 0) AS kiosk_amount,
+                   COUNT(*) FILTER (WHERE channel = 'EN_LINEA') AS online_sales,
+                   COALESCE(SUM(amount) FILTER (WHERE channel = 'EN_LINEA'), 0) AS online_amount,
+                   (SELECT COUNT(DISTINCT contact_id) FROM touches
+                     WHERE first_local <= CAST(:now AS TIMESTAMP) - MAKE_INTERVAL(days => :days)) AS matured_reached,
+                   (SELECT COUNT(DISTINCT contact_id) FROM matched WHERE matured) AS matured_buyers
+              FROM uniq
+            """;
+
+    /** Ventas de kiosco del período (desde que el módulo empezó a enviar), para medir cuántas llevan celular. */
+    private static final String KIOSK_SALES_SCOPE = """
+              FROM kiosk_sale s JOIN locations l ON l.id = s.kiosk_location_id
+              LEFT JOIN users u ON u.id = s.sold_by_user_id
+             WHERE COALESCE(s.status, '') <> 'VOID' AND (:includeTest OR NOT COALESCE(s.test_sale, FALSE))
+               AND s.sale_date >= CAST(:covFrom AS DATE) AND s.sale_date < CAST(:to AS DATE)
+               AND (:allKiosks OR s.kiosk_location_id IN (:kioskIds))
+            """;
+
+    /** Horas a sumar a la hora del servidor para tener la de Guatemala (0 si el servidor ya está en esa zona). */
+    private static int hoursToGuatemala() {
+        Instant now = Instant.now();
+        int gt = GUATEMALA.getRules().getOffset(now).getTotalSeconds();
+        int server = ZoneId.systemDefault().getRules().getOffset(now).getTotalSeconds();
+        return (gt - server) / 3600;
+    }
+
+    /** Un bloque nuevo que falle no debe tumbar toda la pestaña: queda en null y la pantalla lo omite. */
+    private <T> T safe(String block, Supplier<T> query) {
+        try {
+            return query.get();
+        } catch (Exception ex) {
+            log.warn("Resultados de WhatsApp: no se pudo calcular «{}»: {}", block, ex.getMessage());
+            return null;
+        }
+    }
 
     public Map<String, Object> results(LocalDate from, LocalDate to, Integer days, boolean includeTest) throws BusinessException {
         guard.assertCanView();
@@ -74,7 +138,7 @@ public class WaResultsService {
             out.put("tablesReady", false);
             return out;
         }
-        LocalDate end = to == null ? LocalDate.now() : to;
+        LocalDate end = to == null ? LocalDate.now(GUATEMALA) : to;
         LocalDate start = from == null ? end.minusDays(29) : from;
         if (start.isAfter(end)) {
             throw new BusinessException("La fecha inicial es posterior a la final.");
@@ -86,6 +150,8 @@ public class WaResultsService {
                 .addValue("from", Timestamp.valueOf(start.atStartOfDay()))
                 .addValue("to", Timestamp.valueOf(end.plusDays(1).atStartOfDay()))
                 .addValue("days", window)
+                .addValue("tz", hoursToGuatemala())
+                .addValue("now", Timestamp.valueOf(LocalDateTime.now(GUATEMALA)))
                 .addValue("includeTest", includeTest);
 
         out.put("tablesReady", true);
@@ -104,6 +170,7 @@ public class WaResultsService {
                 )
                 SELECT t.purpose,
                        COUNT(DISTINCT t.contact_id) AS reached,
+                       COUNT(DISTINCT t.contact_id) FILTER (WHERE t.was_delivered) AS delivered,
                        COUNT(DISTINCT t.contact_id) FILTER (WHERE t.was_read) AS read,
                        (SELECT COUNT(*) FROM replied r WHERE r.purpose = t.purpose) AS replied,
                        (SELECT COUNT(DISTINCT s.contact_id) FROM per_purpose_sales s WHERE s.purpose = t.purpose) AS buyers,
@@ -112,18 +179,68 @@ public class WaResultsService {
                   FROM touches t GROUP BY t.purpose ORDER BY t.purpose
                 """, p));
 
-        out.put("totals", named.queryForMap("WITH " + TOUCHES + """
-                , uniq AS (SELECT DISTINCT channel, sale_id, amount, contact_id FROM matched)
-                SELECT (SELECT COUNT(DISTINCT contact_id) FROM touches) AS reached,
-                       COUNT(*) AS sales,
-                       COUNT(DISTINCT contact_id) AS buyers,
-                       COALESCE(SUM(amount), 0) AS amount,
-                       COUNT(*) FILTER (WHERE channel = 'KIOSCO') AS kiosk_sales,
-                       COALESCE(SUM(amount) FILTER (WHERE channel = 'KIOSCO'), 0) AS kiosk_amount,
-                       COUNT(*) FILTER (WHERE channel = 'EN_LINEA') AS online_sales,
-                       COALESCE(SUM(amount) FILTER (WHERE channel = 'EN_LINEA'), 0) AS online_amount
-                  FROM uniq
-                """, p));
+        out.put("totals", named.queryForMap(TOTALS, p));
+
+        // Mismo cálculo en el período inmediatamente anterior, de igual duración, para comparar.
+        long length = java.time.temporal.ChronoUnit.DAYS.between(start, end) + 1;
+        MapSqlParameterSource prev = new MapSqlParameterSource(p.getValues())
+                .addValue("from", Timestamp.valueOf(start.minusDays(length).atStartOfDay()))
+                .addValue("to", Timestamp.valueOf(start.atStartOfDay()));
+        Map<String, Object> previous = safe("periodo anterior", () -> named.queryForMap(TOTALS, prev));
+        if (previous != null) {
+            previous.put("from", start.minusDays(length).toString());
+            previous.put("to", start.minusDays(1).toString());
+        }
+        out.put("previous", previous);
+
+        out.put("baseline", safe("línea base", () -> named.queryForMap("""
+                WITH launch AS (
+                  SELECT MIN(COALESCE(sent_at, created_at)) + MAKE_INTERVAL(hours => :tz) AS at
+                    FROM wa_message WHERE direction = 'OUT' AND msg_type = 'TEMPLATE'
+                ), ks AS (
+                  SELECT RIGHT(REGEXP_REPLACE(s.phone, '\\D', '', 'g'), 8) AS p8,
+                         COALESCE(s.sold_at, s.created_at, CAST(s.sale_date AS TIMESTAMP)) AS at
+                    FROM kiosk_sale s
+                   WHERE s.phone IS NOT NULL AND COALESCE(s.status, '') <> 'VOID' AND NOT COALESCE(s.test_sale, FALSE)
+                ), allsales AS (
+                  SELECT p8, at FROM ks
+                  UNION ALL
+                  SELECT RIGHT(REGEXP_REPLACE(o.phone, '\\D', '', 'g'), 8), COALESCE(o.created_at, CAST(o.sale_date AS TIMESTAMP))
+                    FROM online_sale o WHERE o.phone IS NOT NULL AND COALESCE(o.status, '') NOT IN ('ANULADA', 'CANCELADO')
+                ), firsts AS (
+                  SELECT k.p8, MIN(k.at) AS first_at FROM ks k CROSS JOIN launch l
+                   WHERE LENGTH(k.p8) = 8 AND k.at >= l.at - INTERVAL '180 days'
+                     AND k.at < l.at - MAKE_INTERVAL(days => :days)
+                   GROUP BY k.p8
+                )
+                SELECT COUNT(*) AS customers,
+                       COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM allsales a WHERE a.p8 = f.p8
+                            AND CAST(a.at AS DATE) > CAST(f.first_at AS DATE)
+                            AND a.at <= f.first_at + MAKE_INTERVAL(days => :days))) AS repeat_buyers,
+                       (SELECT CAST(at AS DATE) FROM launch) AS launch_date
+                  FROM firsts f
+                """, p)));
+
+        out.put("coverage", safe("cobertura", () -> coverage(named, p, start)));
+        out.put("health", safe("salud del envío", () -> health(named, p)));
+        out.put("daily", safe("tendencia", () -> named.queryForList("WITH " + TOUCHES + """
+                , d AS (SELECT CAST(g AS DATE) AS day
+                          FROM GENERATE_SERIES(CAST(:from AS DATE), CAST(:to AS DATE) - 1, INTERVAL '1 day') g)
+                , msg AS (SELECT CAST(COALESCE(m.sent_at, m.created_at) + MAKE_INTERVAL(hours => :tz) AS DATE) AS day,
+                                 COUNT(*) AS n
+                            FROM wa_message m LEFT JOIN wa_contact c ON c.id = m.contact_id
+                           WHERE m.direction = 'OUT' AND m.msg_type = 'TEMPLATE'
+                             AND m.status IN ('ENVIADO', 'ENTREGADO', 'LEIDO')
+                             AND COALESCE(m.sent_at, m.created_at) + MAKE_INTERVAL(hours => :tz) >= :from
+                             AND COALESCE(m.sent_at, m.created_at) + MAKE_INTERVAL(hours => :tz) < :to
+                             AND (:includeTest OR c.tags IS NULL OR c.tags NOT LIKE '%,PRUEBA,%')
+                           GROUP BY 1)
+                , sl AS (SELECT CAST(at AS DATE) AS day, COUNT(*) AS sales, SUM(amount) AS amount
+                           FROM (SELECT DISTINCT channel, sale_id, amount, at FROM matched) u GROUP BY 1)
+                SELECT d.day, COALESCE(msg.n, 0) AS messages, COALESCE(sl.sales, 0) AS sales,
+                       COALESCE(sl.amount, 0) AS amount
+                  FROM d LEFT JOIN msg ON msg.day = d.day LEFT JOIN sl ON sl.day = d.day ORDER BY d.day
+                """, p)));
 
         out.put("campaigns", named.queryForList("WITH " + TOUCHES + """
                 , per_campaign AS (SELECT DISTINCT campaign_id, contact_id, channel, sale_id, amount FROM matched
@@ -160,6 +277,99 @@ public class WaResultsService {
         out.put("ai", aiUsage(named, p));
         out.put("codes", codes(named, p));
         return out;
+    }
+
+    /**
+     * Cuántas ventas de kiosco llevan celular (sin celular no sale ningún mensaje), por kiosco y por quien cobró. Solo
+     * los kioscos habilitados y solo desde el primer envío del módulo: antes no había nada que enviar.
+     */
+    private Map<String, Object> coverage(NamedParameterJdbcTemplate named, MapSqlParameterSource p, LocalDate start) {
+        List<Long> kioskIds = new ArrayList<>();
+        for (String part : settings.get(WaSettingsService.KIOSK_PILOT_IDS).split(",")) {
+            try {
+                kioskIds.add(Long.parseLong(part.trim()));
+            } catch (NumberFormatException ignored) {
+                // vacío o mal escrito: se salta
+            }
+        }
+        java.sql.Date launch = named.queryForObject("""
+                SELECT CAST(MIN(COALESCE(sent_at, created_at)) + MAKE_INTERVAL(hours => :tz) AS DATE)
+                  FROM wa_message WHERE direction = 'OUT' AND purpose = 'FACTURA'
+                """, p, java.sql.Date.class);
+        LocalDate covFrom = launch != null && launch.toLocalDate().isAfter(start) ? launch.toLocalDate() : start;
+        MapSqlParameterSource cp = new MapSqlParameterSource(p.getValues())
+                .addValue("covFrom", java.sql.Date.valueOf(covFrom))
+                .addValue("allKiosks", kioskIds.isEmpty())
+                .addValue("kioskIds", kioskIds.isEmpty() ? List.of(-1L) : kioskIds);
+        Map<String, Object> c = new LinkedHashMap<>();
+        c.put("from", covFrom.toString());
+        c.put("allKiosks", kioskIds.isEmpty());
+        c.put("byKiosk", named.queryForList("""
+                SELECT l.id AS kiosk_id, l.name AS kiosk, COUNT(*) AS sales,
+                       COUNT(*) FILTER (WHERE COALESCE(TRIM(s.phone), '') <> '') AS with_phone,
+                       COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM wa_message m WHERE m.source_type = 'KIOSK_SALE'
+                            AND m.source_id = s.id AND m.purpose = 'FACTURA'
+                            AND m.status IN ('ENVIADO', 'ENTREGADO', 'LEIDO'))) AS invoices_sent
+                """ + KIOSK_SALES_SCOPE + " GROUP BY l.id, l.name ORDER BY sales DESC", cp));
+        c.put("byCashier", named.queryForList("""
+                SELECT COALESCE(NULLIF(TRIM(CONCAT(u.first_name, ' ', u.last_name)), ''), u.username, '—') AS cashier,
+                       l.name AS kiosk, COUNT(*) AS sales,
+                       COUNT(*) FILTER (WHERE COALESCE(TRIM(s.phone), '') <> '') AS with_phone
+                """ + KIOSK_SALES_SCOPE + " GROUP BY 1, 2 ORDER BY sales DESC LIMIT 30", cp));
+        return c;
+    }
+
+    /**
+     * Salud del envío de plantillas (factura, oferta y campañas): enviados, entregados, leídos, fallidos, bajas y
+     * bloqueos, y el costo estimado de Meta si hay precio por mensaje en Configuración.
+     */
+    private Map<String, Object> health(NamedParameterJdbcTemplate named, MapSqlParameterSource p) {
+        Map<String, Object> h = new LinkedHashMap<>(named.queryForMap("""
+                SELECT COUNT(*) FILTER (WHERE m.status IN ('ENVIADO', 'ENTREGADO', 'LEIDO')) AS sent,
+                       COUNT(*) FILTER (WHERE m.status IN ('ENTREGADO', 'LEIDO')) AS delivered,
+                       COUNT(*) FILTER (WHERE m.status = 'LEIDO') AS read,
+                       COUNT(*) FILTER (WHERE m.status = 'FALLIDO') AS failed,
+                       COUNT(*) FILTER (WHERE m.status = 'EN_COLA') AS queued,
+                       COUNT(*) FILTER (WHERE m.status IN ('ENTREGADO', 'LEIDO') AND m.purpose = 'FACTURA') AS utility_delivered,
+                       COUNT(*) FILTER (WHERE m.status IN ('ENTREGADO', 'LEIDO') AND m.purpose <> 'FACTURA') AS marketing_delivered
+                  FROM wa_message m LEFT JOIN wa_contact c ON c.id = m.contact_id
+                 WHERE m.direction = 'OUT' AND m.msg_type = 'TEMPLATE' AND m.purpose IN ('FACTURA', 'REMARKETING', 'CAMPANA')
+                   AND COALESCE(m.sent_at, m.created_at) + MAKE_INTERVAL(hours => :tz) >= :from
+                   AND COALESCE(m.sent_at, m.created_at) + MAKE_INTERVAL(hours => :tz) < :to
+                   AND (:includeTest OR c.tags IS NULL OR c.tags NOT LIKE '%,PRUEBA,%')
+                """, p));
+        h.putAll(named.queryForMap("""
+                SELECT COUNT(*) FILTER (WHERE opt_out_at + MAKE_INTERVAL(hours => :tz) >= :from
+                                          AND opt_out_at + MAKE_INTERVAL(hours => :tz) < :to) AS opt_outs,
+                       COUNT(*) FILTER (WHERE blocked_at + MAKE_INTERVAL(hours => :tz) >= :from
+                                          AND blocked_at + MAKE_INTERVAL(hours => :tz) < :to) AS blocked
+                  FROM wa_contact
+                """, p));
+        h.put("errors", named.queryForList("""
+                SELECT COALESCE(NULLIF(TRIM(m.error), ''), 'Sin detalle') AS error, COUNT(*) AS n
+                  FROM wa_message m
+                 WHERE m.direction = 'OUT' AND m.status = 'FALLIDO'
+                   AND COALESCE(m.sent_at, m.created_at) + MAKE_INTERVAL(hours => :tz) >= :from
+                   AND COALESCE(m.sent_at, m.created_at) + MAKE_INTERVAL(hours => :tz) < :to
+                 GROUP BY 1 ORDER BY n DESC LIMIT 5
+                """, p));
+        BigDecimal utility = price(WaSettingsService.MSG_PRICE_UTILITY_USD);
+        BigDecimal marketing = price(WaSettingsService.MSG_PRICE_MARKETING_USD);
+        h.put("pricesSet", utility != null && marketing != null);
+        if (utility != null && marketing != null) {
+            h.put("cost_usd", utility.multiply(BigDecimal.valueOf(((Number) h.get("utility_delivered")).longValue()))
+                    .add(marketing.multiply(BigDecimal.valueOf(((Number) h.get("marketing_delivered")).longValue()))));
+        }
+        return h;
+    }
+
+    private BigDecimal price(String key) {
+        try {
+            String raw = settings.get(key).trim().replace(",", ".");
+            return raw.isEmpty() ? null : new BigDecimal(raw);
+        } catch (NumberFormatException ex) {
+            return null;
+        }
     }
 
     /**
