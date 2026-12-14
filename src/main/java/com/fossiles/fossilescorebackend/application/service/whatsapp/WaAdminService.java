@@ -131,7 +131,8 @@ public class WaAdminService {
     public void retryMessage(long id) throws BusinessException {
         guard.assertCanEdit();
         if (store.requeue(id) == 0) {
-            throw new BusinessException("Meta no entrega a este número (experimento de Meta o número sin WhatsApp): no se reintenta.");
+            throw new BusinessException("Este mensaje no se puede reintentar: ya no está fallido, o Meta no lo entrega a este "
+                    + "número (experimento de Meta o el cliente pidió no recibir promociones).");
         }
     }
 
@@ -373,6 +374,31 @@ public class WaAdminService {
     }
 
     /** Pausar / reanudar el bot para un cliente. Reanudar quita REQUIERE_ASESOR. */
+    /** Etiquetas que el asesor pone desde el chat; las demás se administran en Contactos y etiquetas. */
+    private static final java.util.Set<String> CHAT_LABELS = java.util.Set.of(
+            WaStore.CH_VENTA_LINEA, WaStore.CH_KIOSCO, "SEGUIMIENTO", "REQUIERE_ASESOR");
+
+    /**
+     * Pone o quita una etiqueta desde el chat. Basta el permiso de ver (el mismo con el que el asesor contesta) y solo
+     * toca esa etiqueta, así dos asesores a la vez no se pisan el resto.
+     */
+    public Map<String, Object> setChatLabel(long contactId, String tag, boolean on) throws BusinessException {
+        guard.assertCanView();
+        String label = WaStore.normalizeTag(tag);
+        if (!CHAT_LABELS.contains(label)) {
+            throw new BusinessException("Esa etiqueta no se puede poner desde el chat.");
+        }
+        if (store.contact(contactId) == null) {
+            throw new BusinessException("Contacto no encontrado.");
+        }
+        if (on) {
+            store.addTag(contactId, label);
+        } else {
+            store.removeTag(contactId, label);
+        }
+        return thread(contactId);
+    }
+
     public Map<String, Object> setBotPaused(long contactId, boolean paused) throws BusinessException {
         guard.assertCanView();
         store.setBotPaused(contactId, paused);
