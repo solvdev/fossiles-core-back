@@ -78,7 +78,7 @@ public class WaResultsService {
             matched AS (
               SELECT DISTINCT t.purpose, t.campaign_id, t.contact_id, s.channel, s.sale_id, s.sale_ref, s.at, s.amount,
                      t.first_local AS first_at,
-                     (t.first_local <= :now - MAKE_INTERVAL(days => :days)) AS matured
+                     (t.first_local <= CAST(:now AS TIMESTAMP) - MAKE_INTERVAL(days => :days)) AS matured
                 FROM touches t JOIN sales s ON s.p8 = t.p8 AND LENGTH(t.p8) = 8
                  AND s.at > t.first_local AND s.at <= t.first_local + MAKE_INTERVAL(days => :days)
                  AND (t.purpose <> 'FACTURA' OR CAST(s.at AS DATE) > CAST(t.first_local AS DATE))
@@ -99,7 +99,7 @@ public class WaResultsService {
                    COUNT(*) FILTER (WHERE channel = 'EN_LINEA') AS online_sales,
                    COALESCE(SUM(amount) FILTER (WHERE channel = 'EN_LINEA'), 0) AS online_amount,
                    (SELECT COUNT(DISTINCT contact_id) FROM touches
-                     WHERE first_local <= :now - MAKE_INTERVAL(days => :days)) AS matured_reached,
+                     WHERE first_local <= CAST(:now AS TIMESTAMP) - MAKE_INTERVAL(days => :days)) AS matured_reached,
                    (SELECT COUNT(DISTINCT contact_id) FROM matched WHERE matured) AS matured_buyers
               FROM uniq
             """;
