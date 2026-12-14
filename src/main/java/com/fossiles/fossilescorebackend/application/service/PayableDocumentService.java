@@ -60,6 +60,12 @@ public class PayableDocumentService {
     private static final String H_DUE = "Vence";
     private static final String H_AMOUNT = "Monto";
 
+    /**
+     * Marca de una renta de fecha variable recién generada: vence provisionalmente a fin de mes hasta que se le
+     * registre la factura (el front la quita del concepto al guardar la factura).
+     */
+    static final String VARIABLE_DATE_NOTE = " · fecha según factura";
+
     private static final int MAX_FILE_BYTES = 5 * 1024 * 1024;
     private static final int MAX_ROWS = 2000;
 
@@ -227,7 +233,8 @@ public class PayableDocumentService {
     /**
      * Genera un documento por pagar por cada renta del mes ({@code month} «YYYY-MM»): kioscos y otras rentas. El
      * arrendador es el beneficiario (o el nombre de la renta, si la otra renta no tiene arrendador), el monto sale de
-     * Finanzas o de la otra renta, y vence el día de pago de ese mismo mes. Se puede repetir sin duplicar. Si la renta
+     * Finanzas o de la otra renta, y vence el día de pago de ese mismo mes (las de fecha variable, a fin de mes hasta que
+     * se registre su factura; a esas no se les corrige el vencimiento). Se puede repetir sin duplicar. Si la renta
      * ya existe, sigue activa y nadie le ha aplicado un pago, se corrige el vencimiento cuando el día de pago cambió.
      */
     @Transactional
@@ -259,7 +266,7 @@ public class PayableDocumentService {
         for (KioskRentService.RentDue rent : kiosks.due()) {
             PayableDocumentEntity existing = byLocation.get(rent.locationId());
             if (existing != null) {
-                if (syncDueDate(existing, rent.payDate())) {
+                if (!rent.variableDate() && syncDueDate(existing, rent.payDate())) {
                     updated++;
                 } else {
                     already++;
@@ -269,14 +276,14 @@ public class PayableDocumentService {
             SupplierEntity supplier = suppliers.find(null, rent.landlord(), null);
             documentRepository.save(rentDocument(userId, period, supplier, rent.landlord(), rent.name(),
                     "RENTA-" + (rent.code() != null ? rent.code() : rent.locationId()) + "-" + period,
-                    rent.payDate(), rent.amount(), rent.locationId(), null));
+                    rent.payDate(), rent.amount(), rent.locationId(), null, rent.variableDate()));
             created++;
             total = total.add(rent.amount());
         }
         for (KioskRentService.OtherRentDue rent : others.due()) {
             PayableDocumentEntity existing = byOtherRent.get(rent.otherRentId());
             if (existing != null) {
-                if (syncDueDate(existing, rent.payDate())) {
+                if (!rent.variableDate() && syncDueDate(existing, rent.payDate())) {
                     updated++;
                 } else {
                     already++;
@@ -286,7 +293,8 @@ public class PayableDocumentService {
             SupplierEntity supplier = rent.landlord() == null ? null : suppliers.find(null, rent.landlord(), null);
             String payee = rent.landlord() != null ? rent.landlord() : rent.name();
             documentRepository.save(rentDocument(userId, period, supplier, payee, rent.name(),
-                    "RENTA-O" + rent.otherRentId() + "-" + period, rent.payDate(), rent.amount(), null, rent.otherRentId()));
+                    "RENTA-O" + rent.otherRentId() + "-" + period, rent.payDate(), rent.amount(), null, rent.otherRentId(),
+                    rent.variableDate()));
             created++;
             total = total.add(rent.amount());
         }
@@ -309,11 +317,11 @@ public class PayableDocumentService {
 
     private PayableDocumentEntity rentDocument(Long userId, YearMonth period, SupplierEntity supplier, String payeeName,
                                                String rentName, String documentNumber, LocalDate payDate, BigDecimal amount,
-                                               Long locationId, Long otherRentId) {
+                                               Long locationId, Long otherRentId, boolean variableDate) {
         return PayableDocumentEntity.builder()
                 .supplierId(supplier != null ? supplier.getId() : null)
                 .payeeName(supplier != null ? supplier.getName() : payeeName)
-                .concept("Renta de " + rentName + " · " + period)
+                .concept("Renta de " + rentName + " · " + period + (variableDate ? VARIABLE_DATE_NOTE : ""))
                 .documentNumber(documentNumber)
                 .issueDate(payDate)
                 .dueDate(payDate)

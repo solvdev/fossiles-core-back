@@ -188,10 +188,10 @@ class KioskRentOtherRentTest {
                 "El monto no puede ser negativo.");
         assertInvalid(values("Oficina", null, "OFICINA", new BigDecimal("1.234"), null, null, null, null),
                 "El monto solo admite 2 decimales.");
-        assertInvalid(values("Oficina", null, "OFICINA", null, 0, null, null, null),
-                "El día de pago debe estar entre 1 y 31.");
+        assertInvalid(values("Oficina", null, "OFICINA", null, -1, null, null, null),
+                "El día de pago debe estar entre 1 y 31, o ser de fecha variable.");
         assertInvalid(values("Oficina", null, "OFICINA", null, 32, null, null, null),
-                "El día de pago debe estar entre 1 y 31.");
+                "El día de pago debe estar entre 1 y 31, o ser de fecha variable.");
         assertInvalid(values("Oficina", null, "OFICINA", null, 5, end, start, null),
                 "«Contrato hasta» no puede ser anterior a «Contrato desde».");
         verify(otherRentRepository, never()).saveAndFlush(any());

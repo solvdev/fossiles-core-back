@@ -213,6 +213,16 @@ public class KioskPosController {
         return ResponseEntity.ok(customerCodes.search(q));
     }
 
+    /**
+     * Cliente que ya compró con ese celular: su código único y sus datos, para que el cobro se llene solo.
+     * POST para que el celular no viaje en la URL.
+     */
+    @PostMapping("/customer-codes/by-phone")
+    public ResponseEntity<java.util.Map<String, Object>> customerByPhone(@RequestBody java.util.Map<String, Object> body) {
+        Object phone = body == null ? null : body.get("phone");
+        return ResponseEntity.ok(customerCodes.customerByPhone(phone == null ? null : phone.toString()));
+    }
+
     /** Reglas vigentes del descuento con código (para mostrarlas en el POS). */
     @GetMapping("/customer-codes/rules")
     public ResponseEntity<java.util.Map<String, Object>> customerCodeRules(

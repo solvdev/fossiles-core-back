@@ -92,7 +92,7 @@ public class WaDispatchService {
                 continue;
             }
             WhatsAppCloudClient.SendResult result = send(msg);
-            if (!result.ok() && canFallBackToText(msg)) {
+            if (!result.ok() && !WaMetaErrors.permanent(result.error()) && canFallBackToText(msg)) {
                 // Plantilla aún sin aprobar (o rechazada): si el cliente escribió en las últimas 24 h, Meta deja mandar
                 // el mismo contenido como mensaje normal. Sirve para probar antes de que aprueben la plantilla.
                 String buttonUrl = buttonUrlOf(msg);
@@ -112,7 +112,10 @@ public class WaDispatchService {
             if (result.ok()) {
                 store.markSent(id, result.messageId());
             } else {
-                store.markFailed(id, result.error());
+                store.markFailed(id, WaMetaErrors.forStorage(result.error()));
+                if (WaMetaErrors.undeliverable(result.error()) && msg.get("contact_id") instanceof Number contactId) {
+                    store.addTag(contactId.longValue(), WaMetaErrors.TAG_NO_WHATSAPP);
+                }
             }
         }
         return due.size();

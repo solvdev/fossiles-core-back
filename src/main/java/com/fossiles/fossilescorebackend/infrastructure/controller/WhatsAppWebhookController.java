@@ -122,8 +122,11 @@ public class WhatsAppWebhookController {
         for (JsonNode status : value.path("statuses")) {
             String error = status.path("errors").path(0).path("title").asText(null);
             String detail = status.path("errors").path(0).path("error_data").path("details").asText(null);
+            // El código de Meta va al final: con él se reconoce el motivo (131026 no entregable, 130472 experimento…).
+            int code = status.path("errors").path(0).path("code").asInt(0);
+            String full = detail != null ? error + " — " + detail : error;
             store.updateStatusByMetaId(status.path("id").asText(), status.path("status").asText(),
-                    detail != null ? error + " — " + detail : error);
+                    full != null && code > 0 ? full + " (código " + code + ")" : full);
         }
     }
 

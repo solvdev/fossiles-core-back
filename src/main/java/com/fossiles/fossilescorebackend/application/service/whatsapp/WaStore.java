@@ -310,7 +310,10 @@ public class WaStore {
     }
 
     public void touchInbound(long contactId, String channel) {
-        jdbc.update("UPDATE wa_contact SET last_inbound_at = ?, last_channel = ?, updated_at = ? WHERE id = ?",
+        // Si el cliente vuelve a escribir, sí tiene WhatsApp: se quita la marca de «no recibe WhatsApp».
+        jdbc.update("UPDATE wa_contact SET last_inbound_at = ?, last_channel = ?, updated_at = ?, "
+                + "tags = CASE WHEN REPLACE(COALESCE(tags, ''), ',NO_WHATSAPP,', ',') = ',' THEN '' "
+                + "ELSE REPLACE(COALESCE(tags, ''), ',NO_WHATSAPP,', ',') END WHERE id = ?",
                 now(), channel, now(), contactId);
     }
 
@@ -389,9 +392,19 @@ public class WaStore {
         jdbc.update("UPDATE wa_message SET status = 'OMITIDO', error = ? WHERE id = ?", trim(reason), id);
     }
 
-    public void requeue(long id) {
-        jdbc.update("UPDATE wa_message SET status = 'EN_COLA', error = NULL, scheduled_at = ? WHERE id = ? "
-                + "AND status IN ('FALLIDO', 'OMITIDO')", now(), id);
+    /** Vuelve a encolar un fallido. Devuelve 0 si no se pudo (no existe, no está fallido o Meta no lo entregará nunca). */
+    public int requeue(long id) {
+        return jdbc.update("UPDATE wa_message SET status = 'EN_COLA', error = NULL, scheduled_at = ? WHERE id = ? "
+                + "AND status IN ('FALLIDO', 'OMITIDO') AND COALESCE(error, '') NOT LIKE ? "
+                // fallidos de antes de la marca: el texto de Meta basta para reconocer el experimento
+                + "AND COALESCE(error, '') NOT ILIKE '%part of an experiment%'",
+                now(), id, "%" + WaMetaErrors.NO_RETRY + "%");
+    }
+
+    /** Agrega una etiqueta al contacto sin tocar las demás. */
+    public void addTag(long contactId, String tag) {
+        String current = jdbc.queryForObject("SELECT tags FROM wa_contact WHERE id = ?", String.class, contactId);
+        jdbc.update("UPDATE wa_contact SET tags = ?, updated_at = ? WHERE id = ?", mergeTags(current, java.util.List.of(tag)), now(), contactId);
     }
 
     /** Adelanta un mensaje programado (p. ej. la oferta «combina con» de dentro de 7 días) para que salga ya. */
@@ -422,7 +435,14 @@ public class WaStore {
             jdbc.update("UPDATE wa_message SET status = ? WHERE meta_message_id = ? AND status IN ('ENVIADO','ENTREGADO')",
                     status, metaId);
         } else {
-            jdbc.update("UPDATE wa_message SET status = ?, error = ? WHERE meta_message_id = ?", status, trim(error), metaId);
+            jdbc.update("UPDATE wa_message SET status = ?, error = ? WHERE meta_message_id = ?", status,
+                    trim(WaMetaErrors.forStorage(error)), metaId);
+            if (WaMetaErrors.undeliverable(error)) {
+                for (Long contactId : jdbc.queryForList("SELECT DISTINCT contact_id FROM wa_message "
+                        + "WHERE meta_message_id = ? AND direction = 'OUT' AND contact_id IS NOT NULL", Long.class, metaId)) {
+                    addTag(contactId, WaMetaErrors.TAG_NO_WHATSAPP);
+                }
+            }
         }
     }
 

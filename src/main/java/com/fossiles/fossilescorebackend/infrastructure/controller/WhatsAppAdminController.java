@@ -50,6 +50,7 @@ public class WhatsAppAdminController {
     private final WaResultsService results;
     private final WaBotRuleService botRules;
     private final WaSocialClient socialClient;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService customerCodes;
 
     @GetMapping("/overview")
     public ResponseEntity<Map<String, Object>> overview() throws BusinessException {
@@ -275,6 +276,13 @@ public class WhatsAppAdminController {
         return ResponseEntity.ok(admin.setBotPaused(contactId, Boolean.TRUE.equals(body.get("paused"))));
     }
 
+    /** Etiqueta puesta por el asesor desde el chat: { tag, on }. */
+    @PostMapping("/conversations/{contactId}/label")
+    public ResponseEntity<Map<String, Object>> label(@PathVariable long contactId, @RequestBody Map<String, Object> body)
+            throws BusinessException {
+        return ResponseEntity.ok(admin.setChatLabel(contactId, String.valueOf(body.get("tag")), Boolean.TRUE.equals(body.get("on"))));
+    }
+
     @PostMapping("/conversations/{contactId}/block")
     public ResponseEntity<Map<String, Object>> block(@PathVariable long contactId, @RequestBody Map<String, Boolean> body)
             throws BusinessException {
@@ -328,6 +336,33 @@ public class WhatsAppAdminController {
     @DeleteMapping("/rules/{id}")
     public ResponseEntity<List<Map<String, Object>>> deleteRule(@PathVariable long id) throws BusinessException {
         return ResponseEntity.ok(admin.deleteRule(id));
+    }
+
+    // --- descuentos programados por fechas para los códigos de cliente
+    @GetMapping("/code-discounts")
+    public ResponseEntity<List<Map<String, Object>>> codeDiscounts() throws BusinessException {
+        guard.assertCanView();
+        return ResponseEntity.ok(customerCodes.listScheduled());
+    }
+
+    @PostMapping("/code-discounts")
+    public ResponseEntity<Map<String, Object>> createCodeDiscount(@RequestBody Map<String, Object> body)
+            throws BusinessException {
+        guard.assertCanEdit();
+        return ResponseEntity.ok(customerCodes.saveScheduled(null, body, guard.currentUserId()));
+    }
+
+    @PutMapping("/code-discounts/{id}")
+    public ResponseEntity<Map<String, Object>> updateCodeDiscount(@PathVariable long id, @RequestBody Map<String, Object> body)
+            throws BusinessException {
+        guard.assertCanEdit();
+        return ResponseEntity.ok(customerCodes.saveScheduled(id, body, guard.currentUserId()));
+    }
+
+    @DeleteMapping("/code-discounts/{id}")
+    public ResponseEntity<List<Map<String, Object>>> deleteCodeDiscount(@PathVariable long id) throws BusinessException {
+        guard.assertCanEdit();
+        return ResponseEntity.ok(customerCodes.deleteScheduled(id));
     }
 
     @PostMapping("/warranties/{id}/send")
