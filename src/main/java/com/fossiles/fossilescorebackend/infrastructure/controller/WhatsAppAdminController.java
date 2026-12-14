@@ -276,6 +276,13 @@ public class WhatsAppAdminController {
         return ResponseEntity.ok(admin.setBotPaused(contactId, Boolean.TRUE.equals(body.get("paused"))));
     }
 
+    /** Etiqueta puesta por el asesor desde el chat: { tag, on }. */
+    @PostMapping("/conversations/{contactId}/label")
+    public ResponseEntity<Map<String, Object>> label(@PathVariable long contactId, @RequestBody Map<String, Object> body)
+            throws BusinessException {
+        return ResponseEntity.ok(admin.setChatLabel(contactId, String.valueOf(body.get("tag")), Boolean.TRUE.equals(body.get("on"))));
+    }
+
     @PostMapping("/conversations/{contactId}/block")
     public ResponseEntity<Map<String, Object>> block(@PathVariable long contactId, @RequestBody Map<String, Boolean> body)
             throws BusinessException {

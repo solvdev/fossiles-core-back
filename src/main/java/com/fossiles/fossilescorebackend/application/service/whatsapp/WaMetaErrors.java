@@ -1,40 +1,53 @@
 package com.fossiles.fossilescorebackend.application.service.whatsapp;
 
+import java.util.Locale;
+
 /**
- * Clasifica los errores de Meta al enviar. Meta no entrega a algunos números por motivos que no se arreglan reintentando:
- * - «Message undeliverable» (131026): el número no tiene WhatsApp activo o está mal escrito.
- * - Experimento de Meta (131049 o texto «experiment»): Meta retiene la plantilla de marketing a un grupo aleatorio de números.
- * - El cliente pidió no recibir marketing (131050).
+ * Clasifica los errores de Meta. Casi todos llegan por el webhook de estados (el envío sale bien y minutos después Meta
+ * avisa «failed»), así que se aplica tanto ahí como en la respuesta directa del envío.
+ * - 131026 «Message undeliverable»: Meta no pudo entregar; lo usual es un número sin WhatsApp o con la app muy vieja.
+ * - 130472 «User's number is part of an experiment»: Meta retiene las plantillas de marketing a un grupo de números.
+ * - 131050: el cliente pidió en WhatsApp no recibir marketing de este negocio.
+ * - 131049: Meta no entregó la promoción por su límite de marketing por persona; se puede reintentar más adelante.
  */
 public final class WaMetaErrors {
 
     /** Marca al inicio del error: el reintento manual no lo vuelve a encolar. */
     public static final String NO_RETRY = "[NO_REINTENTAR]";
-    /** Etiqueta del contacto cuando el número no recibe WhatsApp. Se quita si vuelve a escribir. */
+    /** Etiqueta del contacto al que Meta no pudo entregar. Se quita si vuelve a escribir. */
     public static final String TAG_NO_WHATSAPP = "NO_WHATSAPP";
 
     private WaMetaErrors() {
     }
 
     public static boolean undeliverable(String error) {
-        return error != null && (error.contains("131026") || error.toLowerCase().contains("message undeliverable"));
+        return error != null && (error.contains("131026") || lower(error).contains("message undeliverable"));
     }
 
-    public static boolean experimentOrOptOut(String error) {
-        if (error == null) {
-            return false;
-        }
-        String lower = error.toLowerCase();
-        return lower.contains("experiment") || error.contains("131049") || error.contains("131050");
+    public static boolean experiment(String error) {
+        return error != null && (error.contains("130472") || lower(error).contains("part of an experiment"));
     }
 
-    /** Errores que no conviene reintentar ni mandar como texto de respaldo. */
+    public static boolean marketingOptOut(String error) {
+        return error != null && error.contains("131050");
+    }
+
+    /** Reintentar no cambia nada: Meta no se lo entregará a este número. */
+    public static boolean noRetry(String error) {
+        return experiment(error) || marketingOptOut(error);
+    }
+
+    /** Errores en los que tampoco sirve mandar el mismo contenido como texto de respaldo. */
     public static boolean permanent(String error) {
-        return undeliverable(error) || experimentOrOptOut(error);
+        return undeliverable(error) || noRetry(error);
     }
 
     /** Texto que se guarda en la bitácora; con la marca el reintento manual queda bloqueado. */
     public static String forStorage(String error) {
-        return experimentOrOptOut(error) ? NO_RETRY + " " + error : error;
+        return noRetry(error) && !error.contains(NO_RETRY) ? NO_RETRY + " " + error : error;
+    }
+
+    private static String lower(String v) {
+        return v.toLowerCase(Locale.ROOT);
     }
 }
