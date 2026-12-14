@@ -487,6 +487,13 @@ public class WaAdminService {
                 store.setProfile(contactId, null, day, month);
             }
         }
+        if (body.containsKey("birthYear")) {
+            Integer year = intOrNull(body.get("birthYear"));
+            if (year != null && !WaStore.validBirthYear(year)) {
+                throw new BusinessException("El año de nacimiento no es válido.");
+            }
+            store.setBirthYear(contactId, year, true);
+        }
         if (body.containsKey("tags")) {
             // Si alguien quitó a mano HOMBRE / MUJER / CUMPLE_MM, vuelven a salir de los datos guardados.
             store.syncProfileTags(contactId);

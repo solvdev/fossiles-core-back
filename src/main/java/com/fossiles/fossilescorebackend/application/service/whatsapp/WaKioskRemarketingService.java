@@ -65,23 +65,25 @@ public class WaKioskRemarketingService {
      * del cobro).
      */
     public void onSaleCreated(Long saleId, String phone, String name, boolean offersAccepted) {
-        onSaleCreated(saleId, phone, name, offersAccepted, null, null, null);
+        onSaleCreated(saleId, phone, name, offersAccepted, null, null, null, null);
     }
 
-    /** Igual, con el sexo (HOMBRE / MUJER) y el cumpleaños (día y mes) que la encargada anotó en el cobro. */
+    /** Igual, con el sexo (HOMBRE / MUJER) y la fecha de nacimiento (día, mes y año) que la encargada anotó en el cobro. */
     public void onSaleCreated(Long saleId, String phone, String name, boolean offersAccepted, String gender,
-                              Integer birthDay, Integer birthMonth) {
+                              Integer birthDay, Integer birthMonth, Integer birthYear) {
         if (saleId == null || WaPhone.normalize(phone) == null) {
             return;
         }
         afterCommit("venta " + saleId, () -> registerSale(saleId, phone, name, offersAccepted));
         // Aparte de la venta: si faltan las columnas (SQL sin correr), la factura y la garantía salen igual.
-        if (WaStore.normalizeGender(gender) != null || WaStore.validBirthday(birthDay, birthMonth)) {
+        if (WaStore.normalizeGender(gender) != null || WaStore.validBirthday(birthDay, birthMonth)
+                || WaStore.validBirthYear(birthYear)) {
             afterCommit("perfil venta " + saleId, () -> {
                 List<Long> ids = jdbc.queryForList("SELECT id FROM wa_contact WHERE phone = ?", Long.class,
                         WaPhone.normalize(phone));
                 if (!ids.isEmpty() && kioskAllowed(saleHeader(saleId))) {
                     store.setProfile(ids.get(0), gender, birthDay, birthMonth, false);
+                    store.setBirthYear(ids.get(0), birthYear, false);
                 }
             });
         }
