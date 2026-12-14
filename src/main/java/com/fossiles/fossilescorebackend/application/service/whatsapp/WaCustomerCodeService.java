@@ -46,6 +46,7 @@ public class WaCustomerCodeService {
     private final JdbcTemplate jdbc;
     private final WaSettingsService settings;
     private final WaStore store;
+    private final WaWarrantyClaimService claims;
 
     /**
      * Resultado de revisar un código para una compra.
@@ -824,6 +825,8 @@ public class WaCustomerCodeService {
                 codeState = "DISPONIBLE";
             }
             r.put("codeState", codeState);
+            r.put("claimsReady", claims.ready());
+            r.put("claims", claims.forWarranty(id));
             r.put("codeExpires", validDays > 0 && issued != null ? issued.plusDays(validDays).toString() : null);
             out.add(r);
         }
