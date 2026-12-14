@@ -93,13 +93,26 @@ public class WaPublicPageService {
                 .on{background:#e3f4e8;color:#1e7a3e}.off{background:#f6e3e3;color:#a12d2d}.wait{background:#fff3d6;color:#8a6100}
                 .btn{display:block;text-align:center;background:#7a5a3a;color:#fff;text-decoration:none;padding:12px;border-radius:10px;font-weight:600}
                 .n{font-size:13px;color:#6b5d53;line-height:1.5}
+                .x{margin:4px 0 12px;padding-left:18px}.x li{margin-bottom:3px}
                 </style></head><body><div class="w">
                 <div class="h">Fossiles</div><h1>¡Hola %s! Gracias por tu compra</h1>
                 <div class="c"><div class="k">Garantía</div><div class="v">%s</div>
                 <div class="k">Vigente hasta</div><div class="v">%s</div>
                 %s
                 <p class="n">Cubre defectos de fabricación por %s meses desde la compra. Para hacerla válida lleva el producto a
-                cualquier kiosco Fossiles y da tu código de cliente o tu celular. No cubre desgaste normal, golpes ni mal uso.</p></div>
+                cualquier kiosco Fossiles y da tu código de cliente o tu celular.</p>
+                <div class="k" style="margin-top:14px">La garantía no cubre</div>
+                <ul class="n x">
+                <li>Desgaste por el uso, raspaduras ni golpes.</li>
+                <li>Daño por agua o humedad: el cuero no es impermeable y no está hecho para mojarse.</li>
+                <li>Mal uso del producto.</li>
+                </ul>
+                <div class="k">En cinchos tampoco cubre</div>
+                <ul class="n x">
+                <li>Agujeros extra hechos después de la compra.</li>
+                <li>Cinchos estirados por usarse en una talla que no es la de la persona.</li>
+                <li>Hebillas rotas por golpes o mal uso.</li>
+                </ul></div>
                 <div class="c"><div class="k">Factura</div><div class="v">%s</div>
                 <div class="k">Fecha · Kiosco</div><div class="v">%s · %s</div>
                 <table>%s<tr class="t"><td>Total</td><td></td><td class="r">%s</td></tr></table></div>

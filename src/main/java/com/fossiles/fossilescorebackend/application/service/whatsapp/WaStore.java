@@ -120,6 +120,49 @@ public class WaStore {
         return day <= java.time.Month.of(month).maxLength();
     }
 
+    /** Año de nacimiento creíble (de 1900 al año en curso), o false. */
+    public static boolean validBirthYear(Integer year) {
+        return year != null && year >= 1900 && year <= java.time.Year.now().getValue();
+    }
+
+    private volatile boolean birthYearReadyCache;
+
+    /** ¿Ya existe wa_contact.birth_year (script 06)? Sin él el año se ignora y lo demás sigue igual. */
+    public boolean birthYearReady() {
+        if (birthYearReadyCache) {
+            return true;
+        }
+        try {
+            Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.columns WHERE "
+                    + "table_name = 'wa_contact' AND column_name = 'birth_year'", Integer.class);
+            birthYearReadyCache = n != null && n >= 1;
+        } catch (Exception ex) {
+            return false;
+        }
+        return birthYearReadyCache;
+    }
+
+    /** Año de nacimiento del contacto, o null si no se sabe (o si falta la columna). */
+    public Integer birthYear(long contactId) {
+        if (!birthYearReady()) {
+            return null;
+        }
+        List<Integer> rows = jdbc.queryForList("SELECT birth_year FROM wa_contact WHERE id = ?", Integer.class, contactId);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /**
+     * Guarda el año de nacimiento (para saber la edad). {@code overwrite=false} (venta del POS) solo llena el hueco;
+     * {@code year == null} con {@code overwrite} lo borra.
+     */
+    public void setBirthYear(long contactId, Integer year, boolean overwrite) {
+        if (!birthYearReady() || (year != null && !validBirthYear(year)) || (year == null && !overwrite)) {
+            return;
+        }
+        jdbc.update("UPDATE wa_contact SET birth_year = ?, updated_at = ? WHERE id = ?"
+                + (overwrite ? "" : " AND birth_year IS NULL"), year, now(), contactId);
+    }
+
     /**
      * Guarda sexo y cumpleaños del contacto y deja al día sus etiquetas HOMBRE / MUJER y CUMPLE_MM. Lo que venga null
      * se queda como estaba: una venta sin esos datos no borra lo que ya se sabía del cliente.
@@ -156,6 +199,7 @@ public class WaStore {
         }
         if (birthday) {
             jdbc.update("UPDATE wa_contact SET birth_day = NULL, birth_month = NULL, updated_at = ? WHERE id = ?", now(), contactId);
+            setBirthYear(contactId, null, true);
         }
         syncProfileTags(contactId);
     }
