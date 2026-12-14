@@ -3,6 +3,7 @@ package com.fossiles.fossilescorebackend.application.service.whatsapp;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.UserEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.UserRepository;
+import com.fossiles.fossilescorebackend.infrastructure.util.GuatemalaDateTime;
 import com.fossiles.fossilescorebackend.infrastructure.util.SecurityUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -11,7 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Timestamp;
 import java.time.LocalDate;
-import java.time.LocalDateTime;
+
 import java.util.List;
 import java.util.Map;
 
@@ -77,7 +78,7 @@ public class WaWarrantyClaimService {
         if (ACCEPTED.equals(outcome)) {
             String status = String.valueOf(rows.get(0).get("status"));
             LocalDate ends = rows.get(0).get("ends_on") instanceof java.sql.Date d ? d.toLocalDate() : null;
-            if (!"ACTIVA".equals(status) || ends == null || LocalDate.now().isAfter(ends)) {
+            if (!"ACTIVA".equals(status) || ends == null || GuatemalaDateTime.today().isAfter(ends)) {
                 throw new BusinessException("Esa garantía no está vigente: solo se puede registrar como «No aplica».");
             }
         }
@@ -99,7 +100,7 @@ public class WaWarrantyClaimService {
         jdbc.update("INSERT INTO wa_warranty_claim (warranty_id, outcome, reason, product_name, kiosk_location_id, "
                         + "kiosk_name, created_by, created_by_name, created_at) VALUES (?,?,?,?,?,?,?,?,?)",
                 warrantyId, outcome, reason, product, kioskId, kioskName, userId,
-                userName == null || userName.isBlank() ? null : userName, Timestamp.valueOf(LocalDateTime.now()));
+                userName == null || userName.isBlank() ? null : userName, Timestamp.valueOf(GuatemalaDateTime.now()));
         return forWarranty(warrantyId);
     }
 
