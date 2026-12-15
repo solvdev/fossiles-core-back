@@ -823,8 +823,9 @@ public class WaChatbotService {
         }
         sb.append("\n\nHORARIOS Y GARANTÍA: tú (asistente de venta en línea) atiendes las 24 horas, todos los días. Las ")
                 .append("encargadas de los kioscos atienden de ").append(settings.get(WaSettingsService.KIOSK_HOURS).trim())
-                .append(": fuera de ese horario no ofrezcas pasar al kiosco «ahora», di a partir de qué hora. La garantía es de ")
-                .append(Math.max(0, settings.getInt(WaSettingsService.WARRANTY_MONTHS, 3))).append(" meses desde la compra.");
+                .append(": fuera de ese horario no ofrezcas pasar al kiosco «ahora», di a partir de qué hora. La garantía de lo comprado en un kiosco es de ")
+                .append(Math.max(0, settings.getInt(WaSettingsService.WARRANTY_MONTHS, 3))).append(" meses desde la compra y se reclama en el kiosco; la de las ")
+                .append("compras en línea es la que dicen tus instrucciones y la INFORMACIÓN DE LA TIENDA. Si no sabes dónde compró, pregúntale.");
         sb.append("\n\nCONTEXTO DEL SISTEMA: hoy es ").append(LocalDateTime.now().toLocalDate())
                 .append(". Productos, precios, existencias, envíos y pedidos los obtienes con las herramientas.");
         if (contactId != null) {
