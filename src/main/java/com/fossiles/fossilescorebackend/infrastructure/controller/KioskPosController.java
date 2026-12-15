@@ -198,6 +198,14 @@ public class KioskPosController {
         return ResponseEntity.ok(kioskPosService.getPromotions(activeOnly, kioskLocationId));
     }
 
+    /** Promociones que ya terminaron, para facturar ventas atrasadas. Solo administradores. */
+    @GetMapping("/promotions/past")
+    public ResponseEntity<List<KioskPromotionResponse>> getPastPromotions(
+            @RequestParam(required = false) Long kioskLocationId
+    ) throws BusinessException {
+        return ResponseEntity.ok(kioskPosService.getPastPromotions(kioskLocationId));
+    }
+
     @PostMapping("/promotions/estimate")
     public ResponseEntity<KioskPosPromotionEstimateResponse> estimatePromotionDiscount(
             @Valid @RequestBody KioskPosPromotionEstimateRequest request
