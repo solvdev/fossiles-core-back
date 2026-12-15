@@ -9,6 +9,7 @@ import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotRuleSe
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotTestService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotTools;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaChatbotService;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaDemographicsService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaMenuImageService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaInfoTopicService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaProductPhotoService;
@@ -48,6 +49,7 @@ public class WhatsAppAdminController {
     private final WaCatalogSyncService catalogSync;
     private final WaBotTestService botTests;
     private final WaResultsService results;
+    private final WaDemographicsService demographics;
     private final WaBotRuleService botRules;
     private final WaSocialClient socialClient;
     private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService customerCodes;
@@ -65,6 +67,16 @@ public class WhatsAppAdminController {
             @RequestParam(required = false) Integer days,
             @RequestParam(defaultValue = "false") boolean includeTest) throws BusinessException {
         return ResponseEntity.ok(results.results(from, to, days, includeTest));
+    }
+
+    /** Sexo y edad de quienes compran en kiosco, desde que el remarketing llega a todos. Solo agregados. */
+    @GetMapping("/results/demographics")
+    public ResponseEntity<Map<String, Object>> demographics(
+            @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate from,
+            @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate to,
+            @RequestParam(required = false) Long kioskId,
+            @RequestParam(defaultValue = "false") boolean includeTest) throws BusinessException {
+        return ResponseEntity.ok(demographics.demographics(from, to, kioskId, includeTest));
     }
 
     // --- configuración
