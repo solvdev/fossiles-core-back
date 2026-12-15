@@ -1,5 +1,6 @@
 package com.fossiles.fossilescorebackend.application.service;
 
+import com.fossiles.fossilescorebackend.application.event.OnlineSaleStateChangedEvent;
 import com.fossiles.fossilescorebackend.application.dto.request.OnlineSaleRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.OnlineSaleExchangeRequest;
 import com.fossiles.fossilescorebackend.application.dto.response.OnlineSaleDailySummaryResponse;
@@ -36,6 +37,7 @@ import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.Ta
 import com.fossiles.fossilescorebackend.infrastructure.util.GuatemalaDateTime;
 import com.fossiles.fossilescorebackend.infrastructure.util.SecurityUtil;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -68,6 +70,7 @@ public class OnlineSaleService {
     private final ProductionOrderWarehouseUnitService productionOrderWarehouseUnitService;
     private final OnlineSaleAccountingRepository accountingRepository;
     private final OnlineLedgerPeriodService periodService;
+    private final ApplicationEventPublisher eventPublisher;
 
     private static final Map<String, String> PAYMENT_METHOD_DISPLAY = new LinkedHashMap<>();
     static {
@@ -743,6 +746,7 @@ public class OnlineSaleService {
                 + "DEVOLUCIÓN: " + (reason != null ? reason : "Sin razón especificada"));
         sale.setUpdatedBy(securityUtil.getCurrentUserId());
         saleRepository.save(sale);
+        publishStateChanged(sale, "devolución");
 
         OnlineSaleReturnEntity header = OnlineSaleReturnEntity.builder()
                 .onlineSaleId(id)
@@ -1067,6 +1071,7 @@ public class OnlineSaleService {
                 + (toPt ? " (producto a Bodega PT)" : ""));
         sale.setUpdatedBy(securityUtil.getCurrentUserId());
         saleRepository.save(sale);
+        publishStateChanged(sale, "anulación de venta");
 
         // Lo que producción ya terminó y Bodega no había recibido (lista para despacho): entra a la bodega
         // elegida. Va después de ANULADA para que la recepción no lo deje reservado para la venta.
@@ -1101,10 +1106,16 @@ public class OnlineSaleService {
                 + " → " + previousStatus);
         sale.setUpdatedBy(securityUtil.getCurrentUserId());
         saleRepository.save(sale);
+        publishStateChanged(sale, "anulación de envío");
 
         clearOnlineSaleShipmentMarksAndReopenOrders(sale.getId());
 
         return toResponse(sale);
+    }
+
+    /** Avisa a conciliación después de guardar (ver ReconciliationSaleStateListener); si ella falla, esta operación no se pierde. */
+    private void publishStateChanged(OnlineSaleEntity sale, String source) {
+        eventPublisher.publishEvent(OnlineSaleStateChangedEvent.of(List.of(sale.getId()), source));
     }
 
     private void clearOnlineSaleShipmentMarksAndReopenOrders(Long onlineSaleId) {

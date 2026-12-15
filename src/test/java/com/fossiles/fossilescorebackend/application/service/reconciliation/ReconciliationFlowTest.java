@@ -3,10 +3,12 @@ package com.fossiles.fossilescorebackend.application.service.reconciliation;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fossiles.fossilescorebackend.application.dto.reconciliation.ReconciliationDtos.*;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.OnlineSaleAccountingEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.OnlineSaleEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.OnlineSaleItemEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.OnlineSaleReturnEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.recon.*;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.OnlineSaleAccountingRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.OnlineSaleItemRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.OnlineSaleReturnRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.OnlineSaleRepository;
@@ -75,12 +77,13 @@ class ReconciliationFlowTest {
                     ReconReceiptRepository.class, ReconReceiptApplicationRepository.class, ReconCheckResultRepository.class,
                     ReconDifferenceRepository.class, ReconCommissionLineRepository.class, ReconExportRepository.class,
                     ReconExportLineRepository.class, ReconLedgerEntryRepository.class, ReconEventRepository.class,
-                    OnlineSaleRepository.class, OnlineSaleItemRepository.class, OnlineSaleReturnRepository.class}))
+                    OnlineSaleRepository.class, OnlineSaleItemRepository.class, OnlineSaleReturnRepository.class,
+                    OnlineSaleAccountingRepository.class}))
     @Import({ReconActor.class, ReconciliationCaseService.class, ReconciliationRebateService.class, ReconciliationRecomputeService.class, ReconciliationRuleEngine.class, ReconEventService.class,
             ReconciliationLedgerService.class, ReconciliationReceiptService.class, ReconciliationDifferenceService.class,
             ReconciliationBatchService.class, ReconciliationCommissionService.class, ReconciliationQueryService.class,
             ReconciliationDashboardService.class, ReconciliationSellerService.class, ReconciliationGuideImportService.class,
-            ReconciliationSettlementService.class})
+            ReconciliationSettlementService.class, EffectiveSaleStatus.class})
     static class Cfg {
         @Bean
         PersistenceManagedTypes managedTypes() {
@@ -90,7 +93,7 @@ class ReconciliationFlowTest {
                     ReconCheckResultEntity.class.getName(), ReconDifferenceEntity.class.getName(), ReconCommissionLineEntity.class.getName(),
                     ReconExportEntity.class.getName(), ReconExportLineEntity.class.getName(), ReconLedgerEntryEntity.class.getName(),
                     ReconEventEntity.class.getName(), OnlineSaleEntity.class.getName(), OnlineSaleItemEntity.class.getName(),
-                    OnlineSaleReturnEntity.class.getName());
+                    OnlineSaleReturnEntity.class.getName(), OnlineSaleAccountingEntity.class.getName());
         }
 
         @Bean
@@ -121,6 +124,8 @@ class ReconciliationFlowTest {
 
     @Autowired OnlineSaleRepository saleRepository;
     @Autowired OnlineSaleItemRepository itemRepository;
+    @Autowired OnlineSaleAccountingRepository accountingRepository;
+    @Autowired ReconciliationRecomputeService recomputeService;
     @Autowired OnlineSaleReturnRepository returnRepository;
     @Autowired ReconCaseRepository caseRepository;
     @Autowired ReconSellerRepository sellerRepository;
@@ -162,6 +167,7 @@ class ReconciliationFlowTest {
         receiptRepository.deleteAll();
         returnRepository.deleteAll();
         itemRepository.deleteAll();
+        accountingRepository.deleteAll();
         saleRepository.deleteAll();
         sellerRepository.deleteAll();
         for (String n : List.of("Anthony Ixcajo", "Eduardo Ramirez", "Luisa Marquez")) {
@@ -850,5 +856,171 @@ class ReconciliationFlowTest {
         assertThat(anulada.status()).isEqualTo("EXCLUIDO");
         assertThat(anulada.excludedReason()).isEqualTo("El paquete regresó al almacén sin entregar");
         assertThat(queryService.detail(c5).events()).anyMatch(e -> e.type().equals("EXCLUIDO"));
+    }
+
+    // ───────── estado efectivo: venta + libro ─────────
+
+    private void saleStatus(Long saleId, String status) {
+        OnlineSaleEntity s = saleRepository.findById(saleId).orElseThrow();
+        s.setStatus(status);
+        s.setSkipAmountCalculation(true);
+        saleRepository.save(s);
+    }
+
+    private void ledgerStatus(Long saleId, String status) {
+        OnlineSaleAccountingEntity a = accountingRepository.findByOnlineSaleId(saleId)
+                .orElseGet(() -> OnlineSaleAccountingEntity.builder().onlineSaleId(saleId).reviewed(true).locked(false).build());
+        a.setStatus(status);
+        accountingRepository.save(a);
+    }
+
+    private long eventsOf(Long saleId, String type) {
+        Long caseId = caseOf(saleId).getId();
+        return eventRepository.findAll().stream().filter(e -> caseId.equals(e.getCaseId()) && type.equals(e.getEventType())).count();
+    }
+
+    @Test
+    void estadoEfectivo_anuladaGanaSiempre_yElCambioNoEsUnEstadoDeEnvio() {
+        assertThat(EffectiveSaleStatus.resolve("PENDIENTE", "ANULADA")).isEqualTo("ANULADA");
+        assertThat(EffectiveSaleStatus.resolve("EN_PRODUCCION", "ENVIADO")).isEqualTo("ENVIADO");
+        assertThat(EffectiveSaleStatus.resolve("ANULADA", "ENVIADO")).isEqualTo("ANULADA");
+        assertThat(EffectiveSaleStatus.resolve("ENVIADO", "CAMBIO")).isEqualTo("ENVIADO");
+        assertThat(EffectiveSaleStatus.resolve("ENVIADO", " ")).isEqualTo("ENVIADO");
+        assertThat(EffectiveSaleStatus.resolve(null, null)).isNull();
+    }
+
+    @Test
+    void anuladaSoloEnElLibro_apareceEnQ0_aunqueLaVentaNuncaSeDespacho() throws Exception {
+        saleStatus(s5, "PENDIENTE");
+        assertThat(caseService.generate(FROM, TO).created()).isEqualTo(4);   // pendiente y sin corrección: aún no se concilia
+        ledgerStatus(s5, "ANULADA");
+
+        GenerateResult r = caseService.generate(FROM, TO);
+
+        assertThat(r.created()).isEqualTo(1);
+        assertThat(r.excluded()).isEqualTo(1);
+        ReconCaseEntity c = caseOf(s5);
+        assertThat(c.getStatus()).isEqualTo(Recon.Status.EXCLUIDO);
+        assertThat(c.getExcludedReason()).isEqualTo("Venta en estado ANULADA");
+        assertThat(c.getPendingBalance()).isEqualByComparingTo("0");
+        assertThat(ledgerRepository.findByCaseIdOrderByIdAsc(c.getId())).isEmpty();
+    }
+
+    @Test
+    void enviadaSoloEnElLibro_seConciliaComoEnviada_yElCambioNoAlteraNada() throws Exception {
+        saleStatus(s1, "EN_PRODUCCION");
+        ledgerStatus(s1, "ENVIADO");
+        ledgerStatus(s2, "CAMBIO");
+
+        caseService.generate(FROM, TO);
+
+        assertThat(caseOf(s1).getExcludedReason()).isNull();
+        assertThat(recomputeService.evaluate(caseOf(s1))).filteredOn(r -> "R01".equals(r.code())).allMatch(r -> !r.failed());
+        assertThat(caseOf(s2).getStatus()).isEqualTo(Recon.Status.INFORMACION_INCOMPLETA);
+    }
+
+    @Test
+    void abrirElPeriodo_rebajaLoAnuladoSinPagos_unaSolaVez_yNuncaTocaLoQueTienePagos() throws Exception {
+        caseService.generate(FROM, TO);
+        receiptService.recordForCase(caseOf(s1).getId(), new CaseReceiptRequest(null, "BOL-1", null, new BigDecimal("480.00"), null));
+        ledgerStatus(s1, "ANULADA");   // con pago aplicado
+        ledgerStatus(s2, "ANULADA");   // sin pago
+
+        assertThat(caseService.generate(FROM, TO).updated()).isEqualTo(1);
+        assertThat(caseService.generate(FROM, TO).updated()).isZero();
+
+        assertThat(caseOf(s2).getExcludedReason()).isEqualTo("Venta en estado ANULADA");
+        assertThat(ledgerService.balance(caseOf(s2).getId())).isEqualByComparingTo("0");
+        assertThat(eventsOf(s2, "REBAJADO")).isEqualTo(1);
+        assertThat(caseOf(s1).getExcludedReason()).isNull();
+        assertThat(caseOf(s1).getReceivedAmount()).isEqualByComparingTo("480.00");
+        assertThat(applicationRepository.findByCaseIdAndStatus(caseOf(s1).getId(), Recon.RowStatus.ACTIVE)).hasSize(1);
+
+        // Revalidar sí es una acción explícita: ahí se anula el pago y queda en Q0.
+        caseService.revalidate(caseOf(s1).getId());
+        assertThat(caseOf(s1).getExcludedReason()).isEqualTo("Venta en estado ANULADA");
+        assertThat(applicationRepository.findByCaseIdAndStatus(caseOf(s1).getId(), Recon.RowStatus.ACTIVE)).isEmpty();
+        assertThat(receiptRepository.findAll()).allMatch(x -> x.getStatus() == Recon.RowStatus.VOID);
+    }
+
+    @Test
+    void anularYLuegoQuitarLaAnulacion_rebajaYReincorporaElCaso() throws Exception {
+        caseService.generate(FROM, TO);
+        receiptService.recordForCase(caseOf(s1).getId(), new CaseReceiptRequest(null, "BOL-1", null, new BigDecimal("480.00"), null));
+        ledgerStatus(s1, "ANULADA");
+
+        assertThat(caseService.syncSales(List.of(s1))).isEqualTo(1);
+        assertThat(caseOf(s1).getStatus()).isEqualTo(Recon.Status.EXCLUIDO);
+        assertThat(caseOf(s1).getReceivedAmount()).isEqualByComparingTo("0");
+        assertThatThrownBy(() -> caseService.include(caseOf(s1).getId())).isInstanceOf(BusinessException.class).hasMessageContaining("ANULADA");
+
+        ledgerStatus(s1, "DEVOLUCION");
+        caseService.syncSales(List.of(s1));
+        assertThat(caseOf(s1).getExcludedReason()).isEqualTo("Venta en estado DEVOLUCION");
+        assertThat(eventsOf(s1, "REBAJADO")).isEqualTo(1);
+
+        ledgerStatus(s1, null);
+        caseService.syncSales(List.of(s1));
+        assertThat(caseOf(s1).getExcludedReason()).isNull();
+        assertThat(caseOf(s1).getStatus()).isEqualTo(Recon.Status.INFORMACION_INCOMPLETA);   // el pago anulado no revive
+        assertThat(ledgerService.balance(caseOf(s1).getId())).isEqualByComparingTo("480.00");
+        assertThat(eventsOf(s1, "REINCORPORADO")).isEqualTo(1);
+    }
+
+    @Test
+    void sincronizar_creaElCasoDeUnaVentaRecienAnulada_yRespetaLoExcluidoAMano() throws Exception {
+        saleStatus(s5, "ANULADA");
+        assertThat(caseService.syncSales(List.of(s5))).isEqualTo(1);
+        assertThat(caseOf(s5).getExcludedReason()).isEqualTo("Venta en estado ANULADA");
+
+        caseService.generate(FROM, TO);
+        caseService.exclude(caseOf(s2).getId(), "Venta de prueba del vendedor");
+        ledgerStatus(s2, "ANULADA");
+        assertThat(caseService.syncSales(List.of(s2))).isZero();
+        assertThat(caseOf(s2).getExcludedReason()).isEqualTo("Venta de prueba del vendedor");
+    }
+
+    @Test
+    void anularDespuesDeLiquidar_noTocaElLote_soloQuedaAnotado() throws Exception {
+        caseService.generate(FROM, TO);
+        receiptService.recordForCase(caseOf(s1).getId(), new CaseReceiptRequest(null, "BOL-1", null, new BigDecimal("480.00"), null));
+        settlementService.settle(List.of(caseOf(s1).getId()), "k-1");
+        ReconCaseEntity before = caseOf(s1);
+        long exports = exportRepository.count();
+        long entries = ledgerRepository.count();
+        ledgerStatus(s1, "ANULADA");
+
+        assertThat(caseService.syncSales(List.of(s1))).isZero();
+        assertThat(caseService.generate(FROM, TO).updated()).isZero();
+
+        ReconCaseEntity after = caseOf(s1);
+        assertThat(after.getStatus()).isEqualTo(before.getStatus());
+        assertThat(after.getBatchId()).isEqualTo(before.getBatchId());
+        assertThat(after.getClosedAt()).isEqualTo(before.getClosedAt());
+        assertThat(after.getReceivedAmount()).isEqualByComparingTo("480.00");
+        assertThat(batchRepository.findById(before.getBatchId()).orElseThrow().getTotalReceived()).isEqualByComparingTo("480.00");
+        assertThat(exportRepository.count()).isEqualTo(exports);
+        assertThat(ledgerRepository.count()).isEqualTo(entries);
+        assertThat(eventsOf(s1, "ESTADO_VENTA_TRAS_LIQUIDAR")).isEqualTo(1);
+    }
+
+    @Test
+    void mesYaLiquidado_lasAnuladasQueFaltabanSeLiquidanAparteEnQ0() throws Exception {
+        saleStatus(s5, "PENDIENTE");
+        caseService.generate(FROM, TO);
+        receiptService.recordForCase(caseOf(s1).getId(), new CaseReceiptRequest(null, "BOL-1", null, new BigDecimal("480.00"), null));
+        SettleResult first = settlementService.settle(List.of(caseOf(s1).getId()), "k-1");
+        ledgerStatus(s5, "ANULADA");
+        caseService.generate(FROM, TO);
+
+        SettleResult second = settlementService.settle(List.of(caseOf(s5).getId()), "k-2");
+
+        assertThat(second.close().batch().id()).isNotEqualTo(first.close().batch().id());
+        assertThat(second.close().batch().expected()).isEqualByComparingTo("0");
+        assertThat(second.close().batch().received()).isEqualByComparingTo("0");
+        assertThat(second.skipped()).isEmpty();
+        assertThat(caseOf(s5).isClosed()).isTrue();
+        assertThat(ledgerService.balance(caseOf(s5).getId())).isEqualByComparingTo("0");
+        assertThat(batchRepository.findById(first.close().batch().id()).orElseThrow().getTotalReceived()).isEqualByComparingTo("480.00");
     }
 }
