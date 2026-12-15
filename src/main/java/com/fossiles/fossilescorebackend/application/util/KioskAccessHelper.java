@@ -32,6 +32,19 @@ public final class KioskAccessHelper {
                 .anyMatch(KioskAccessHelper::isGlobalKioskRole);
     }
 
+    /** Solo administradores: no incluye logística, supervisora de kiosko ni venta en línea. */
+    public static boolean isAdministrator(UserEntity user) {
+        if (user == null || user.getRoles() == null) {
+            return false;
+        }
+        return user.getRoles().stream()
+                .filter(Objects::nonNull)
+                .map(RoleEntity::getName)
+                .filter(Objects::nonNull)
+                .map(KioskAccessHelper::normalizeRole)
+                .anyMatch(role -> role.contains("ADMIN"));
+    }
+
     /** Reportes agregados de ventas/caja (todos los kioskos): admin, logística y contabilidad. */
     public static boolean hasKioskReportsAccess(UserEntity user) {
         return hasAllKiosksAccess(user) || hasAccountingRole(user);
