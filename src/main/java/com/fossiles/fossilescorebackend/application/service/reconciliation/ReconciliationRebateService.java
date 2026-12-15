@@ -30,6 +30,8 @@ import static com.fossiles.fossilescorebackend.application.service.reconciliatio
 @RequiredArgsConstructor
 public class ReconciliationRebateService {
 
+    private static final int CHUNK = 500;
+
     private final ReconCaseRepository caseRepository;
     private final OnlineSaleRepository saleRepository;
     private final ReconReceiptApplicationRepository applicationRepository;
@@ -38,24 +40,73 @@ public class ReconciliationRebateService {
     private final ReconciliationRecomputeService recompute;
     private final ReconEventService events;
     private final ReconActor actor;
+    private final EffectiveSaleStatus effectiveStatus;
 
-    /** Rebaja los casos abiertos (sin lote ni exclusión) cuya venta ya está devuelta, anulada o cancelada. Devuelve cuántos. */
+    /**
+     * Pone los casos abiertos y sin lote de acuerdo con el estado efectivo de su venta: rebaja los que ya están devueltos,
+     * anulados o cancelados y reincorpora las rebajas cuya venta dejó de estarlo. Lo excluido a mano no se toca. Devuelve cuántos cambió.
+     */
     @Transactional
-    public int rebateClosedSales(Collection<ReconCaseEntity> cases) {
-        List<ReconCaseEntity> open = cases.stream()
-                .filter(c -> !c.isClosed() && c.getBatchId() == null && c.getExcludedReason() == null).toList();
+    public int syncSaleStates(Collection<ReconCaseEntity> cases) {
+        List<ReconCaseEntity> open = cases.stream().filter(c -> !c.isClosed() && c.getBatchId() == null
+                && (c.getExcludedReason() == null || isSaleStateRebate(c.getExcludedReason()))).toList();
         if (open.isEmpty()) return 0;
         Map<Long, OnlineSaleEntity> sales = saleRepository.findAllById(open.stream().map(ReconCaseEntity::getOnlineSaleId).toList()).stream()
                 .collect(Collectors.toMap(OnlineSaleEntity::getId, s -> s));
+        Map<Long, String> statuses = effectiveStatus.of(sales.values());
         int n = 0;
         for (ReconCaseEntity c : open) {
-            OnlineSaleEntity sale = sales.get(c.getOnlineSaleId());
-            if (sale != null && sale.getStatus() != null && CLOSED_SALE_STATUS.contains(sale.getStatus().toUpperCase(Locale.ROOT))) {
-                rebate(c, sale.getStatus().toUpperCase(Locale.ROOT), null);
-                n++;
+            String status = statuses.get(c.getOnlineSaleId());
+            if (status == null) continue;
+            boolean rebated = c.getExcludedReason() != null;
+            if (EffectiveSaleStatus.isClosedSale(status)) {
+                if (!rebated) {
+                    rebate(c, status, null);
+                } else if (!c.getExcludedReason().startsWith(SALE_STATE_EXCLUSION_PREFIX + status)) {
+                    relabel(c, status);
+                } else {
+                    continue;
+                }
+            } else if (rebated) {
+                reincorporate(c, status);
+            } else {
+                continue;
             }
+            n++;
         }
         return n;
+    }
+
+    /** Como {@link #syncSaleStates}, pero deja igual los casos con pagos aplicados: anular un pago nunca pasa solo por abrir la pantalla. */
+    @Transactional
+    public int syncSaleStatesWithoutReceipts(Collection<ReconCaseEntity> cases) {
+        List<Long> ids = cases.stream().filter(c -> !c.isClosed() && c.getBatchId() == null).map(ReconCaseEntity::getId).toList();
+        Set<Long> paid = new HashSet<>();
+        for (int i = 0; i < ids.size(); i += CHUNK) {
+            applicationRepository.findByCaseIdInAndStatus(ids.subList(i, Math.min(ids.size(), i + CHUNK)), Recon.RowStatus.ACTIVE)
+                    .forEach(a -> paid.add(a.getCaseId()));
+        }
+        return syncSaleStates(cases.stream().filter(c -> !paid.contains(c.getId())).toList());
+    }
+
+    /** La rebaja sigue, pero por otro motivo (por ejemplo era devolución y ahora está anulada). */
+    private void relabel(ReconCaseEntity c, String status) {
+        String before = c.getExcludedReason();
+        c.setExcludedReason(SALE_STATE_EXCLUSION_PREFIX + status);
+        c.setUpdatedBy(actor.id());
+        caseRepository.save(c);
+        events.record(c.getId(), null, "REBAJA_ESTADO_CAMBIADO", c.getStatus(), c.getStatus(), Map.of("antes", before, "ahora", c.getExcludedReason()));
+    }
+
+    /** La venta dejó de estar anulada o devuelta: vuelve a conciliarse. Los pagos que anuló la rebaja no se reviven, se registran de nuevo. */
+    private void reincorporate(ReconCaseEntity c, String status) {
+        Recon.Status from = c.getStatus();
+        c.setExcludedReason(null);
+        c.setUpdatedBy(actor.id());
+        recompute.recompute(c);
+        if (ledger.balance(c.getId()).signum() == 0) ledger.postCharge(c);
+        events.record(c.getId(), null, "REINCORPORADO", from, c.getStatus(),
+                Map.of("motivo", "La venta ya no está devuelta ni anulada (estado " + status + ")", "automatico", true));
     }
 
     /**
@@ -64,7 +115,7 @@ public class ReconciliationRebateService {
      */
     @Transactional
     public void rebate(ReconCaseEntity c, String saleStatus, String note) {
-        if (c.isClosed() || c.getBatchId() != null) return;
+        if (c.isClosed() || c.getBatchId() != null || isSaleStateRebate(c.getExcludedReason())) return;   // ya rebajado: no se repite
         String status = blank(saleStatus) ? "DEVOLUCION" : saleStatus.trim().toUpperCase(Locale.ROOT);
         String why = "Venta en " + status + ": el pago se anula automáticamente (rebaja a Q0)";
         LocalDateTime now = LocalDateTime.now();
@@ -114,7 +165,7 @@ public class ReconciliationRebateService {
         LocalDate from = anyFrom.withDayOfMonth(1);
         LocalDate to = anyTo.withDayOfMonth(anyTo.lengthOfMonth());
         List<ReconCaseEntity> inRange = caseRepository.findBySaleDateBetween(from, to);
-        rebateClosedSales(inRange);
+        syncSaleStates(inRange);
         return inRange.stream().filter(c -> !c.isClosed() && c.getBatchId() == null && isSaleStateRebate(c.getExcludedReason())).toList();
     }
 }

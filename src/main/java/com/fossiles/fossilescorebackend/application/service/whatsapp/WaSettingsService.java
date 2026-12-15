@@ -7,7 +7,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.sql.Timestamp;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -97,6 +100,9 @@ public class WaSettingsService {
     public static final String MSG_PRICE_MARKETING_USD = "MSG_PRICE_MARKETING_USD";
     /** Días después de un mensaje en que una compra del mismo celular cuenta como venta generada. */
     public static final String RESULTS_ATTRIBUTION_DAYS = "RESULTS_ATTRIBUTION_DAYS";
+    /** Desde qué día se cuenta el perfil de compradores (aaaa-mm-dd): cuando el remarketing ya llegaba a todos los kioscos. */
+    public static final String RESULTS_DEMOGRAPHICS_FROM = "RESULTS_DEMOGRAPHICS_FROM";
+    private static final String DEMOGRAPHICS_FROM_DEFAULT = "2026-12-14";
     /** Código de cliente (el de la garantía) como descuento en la siguiente compra. Siempre con el mismo celular. */
     public static final String CODE_DISCOUNT_ENABLED = "CODE_DISCOUNT_ENABLED";
     /** PERCENT o AMOUNT. */
@@ -243,6 +249,7 @@ public class WaSettingsService {
         DEFAULTS.put(MSG_PRICE_UTILITY_USD, "");
         DEFAULTS.put(MSG_PRICE_MARKETING_USD, "");
         DEFAULTS.put(RESULTS_ATTRIBUTION_DAYS, "14");
+        DEFAULTS.put(RESULTS_DEMOGRAPHICS_FROM, DEMOGRAPHICS_FROM_DEFAULT);
         DEFAULTS.put(CODE_DISCOUNT_ENABLED, "false");
         DEFAULTS.put(CODE_DISCOUNT_TYPE, "PERCENT");
         DEFAULTS.put(CODE_DISCOUNT_VALUE, "10");
@@ -330,6 +337,30 @@ public class WaSettingsService {
         }
     }
 
+    /** Fecha de corte del perfil de compradores; con un valor guardado ilegible usa la de siempre. */
+    public LocalDate demographicsFrom() {
+        try {
+            return LocalDate.parse(get(RESULTS_DEMOGRAPHICS_FROM).trim());
+        } catch (DateTimeParseException ex) {
+            return LocalDate.parse(DEMOGRAPHICS_FROM_DEFAULT);
+        }
+    }
+
+    private static String validDemographicsFrom(String value) throws BusinessException {
+        if (value.isEmpty()) {
+            return DEMOGRAPHICS_FROM_DEFAULT;
+        }
+        try {
+            LocalDate date = LocalDate.parse(value);
+            if (!date.isAfter(LocalDate.now(ZoneId.of("America/Guatemala")))) {
+                return date.toString();
+            }
+        } catch (DateTimeParseException ex) {
+            // cae al mensaje de abajo
+        }
+        throw new BusinessException("Fecha de inicio del perfil de compradores inválida: use una fecha que no sea futura.");
+    }
+
     public String sendMode() {
         String mode = get(SEND_MODE).trim().toUpperCase(Locale.ROOT);
         return Set.of("OFF", "TEST", "LIVE").contains(mode) ? mode : "OFF";
@@ -380,6 +411,9 @@ public class WaSettingsService {
             }
             if (SEND_MODE.equals(key) && !Set.of("OFF", "TEST", "LIVE").contains(value.toUpperCase(Locale.ROOT))) {
                 throw new BusinessException("Modo de envío inválido: use OFF, TEST o LIVE.");
+            }
+            if (RESULTS_DEMOGRAPHICS_FROM.equals(key)) {
+                value = validDemographicsFrom(value);
             }
             upsert(key, value, userId);
         }

@@ -66,14 +66,15 @@ public class ReconciliationBatchService {
         if (available.isEmpty()) {
             throw new BusinessException("No hay casos conciliados sin lote en ese período. Concilie casos en la bandeja primero.");
         }
-        List<ReconCaseEntity> all = new ArrayList<>(available);
+        Map<Long, ReconCaseEntity> all = new LinkedHashMap<>();
+        available.forEach(c -> all.put(c.getId(), c));
         // Lo devuelto/anulado del período entra como rebaja a Q0 (mismo filtro de transportista y método).
         rebates.rebatesForMonths(req.from(), req.to()).stream()
                 .filter(c -> !c.getSaleDate().isBefore(req.from()) && !c.getSaleDate().isAfter(req.to()))
                 .filter(c -> blank(req.carrier()) || carrierKey(req.carrier()).equals(carrierKey(c.getCarrier())))
                 .filter(c -> blank(req.method()) || req.method().equals(c.getPaymentMethod()))
-                .forEach(all::add);
-        return buildBatch(req.from(), req.to(), all);
+                .forEach(c -> all.putIfAbsent(c.getId(), c));
+        return buildBatch(req.from(), req.to(), new ArrayList<>(all.values()));
     }
 
     /** Lote con exactamente los casos elegidos (los ya conciliados y sin lote); el período sale de sus fechas de venta. */

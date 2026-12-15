@@ -5,6 +5,7 @@ import com.fossiles.fossilescorebackend.application.dto.onlineledger.OnlineSaleL
 import com.fossiles.fossilescorebackend.application.dto.onlineledger.OnlineSaleLedgerDtos.LedgerRow;
 import com.fossiles.fossilescorebackend.application.dto.onlineledger.OnlineSaleLedgerDtos.LockRequest;
 import com.fossiles.fossilescorebackend.application.dto.onlineledger.OnlineSaleLedgerDtos.SellerCommission;
+import com.fossiles.fossilescorebackend.application.event.OnlineSaleStateChangedEvent;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.exception.ResourceNotFoundException;
 import com.fossiles.fossilescorebackend.application.service.reconciliation.ReconciliationAccessGuard;
@@ -21,6 +22,7 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import jakarta.persistence.TypedQuery;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -152,6 +154,7 @@ public class OnlineSaleLedgerService {
     private final ReconciliationAccessGuard guard;
     private final OnlineLedgerPeriodService periodService;
     private final OnlineLedgerLogService logService;
+    private final ApplicationEventPublisher eventPublisher;
 
     @PersistenceContext
     private EntityManager em;
@@ -586,7 +589,15 @@ public class OnlineSaleLedgerService {
         } finally {
             logService.saveAll(logged);
         }
+        publishIfStatusChanged(changes, List.of(saleId));
         return toRows(List.of(sale)).get(0);
+    }
+
+    /** El estado del libro manda en conciliación: al cambiarlo (o quitarlo) se ponen al día los casos de esas ventas. */
+    private void publishIfStatusChanged(Map<String, Object> changes, List<Long> saleIds) {
+        if (changes.containsKey("accountingStatus")) {
+            eventPublisher.publishEvent(OnlineSaleStateChangedEvent.of(saleIds, "estado en el libro"));
+        }
     }
 
     /** Aplica los mismos campos a varias ventas (por ejemplo, el envío real de todo lo de Guatex). */
@@ -628,6 +639,8 @@ public class OnlineSaleLedgerService {
             }
         } finally {
             logService.saveAll(logged);
+            // Cada fila se guarda por separado: si una falla a medio camino, las anteriores sí cambiaron de estado.
+            publishIfStatusChanged(request.getChanges(), ids);
         }
         sales.sort(Comparator.comparing(OnlineSaleEntity::getSaleDate, Comparator.nullsLast(Comparator.naturalOrder()))
                 .thenComparing(OnlineSaleEntity::getId));
