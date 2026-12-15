@@ -58,6 +58,8 @@ class OnlineSaleServiceExchangeToExistingShipmentTest {
     @Mock private ProductionOrderRepository productionOrderRepository;
     @Mock private ProductionOrderWarehouseUnitService productionOrderWarehouseUnitService;
 
+    @Mock private org.springframework.context.ApplicationEventPublisher eventPublisher;
+
     @InjectMocks
     private OnlineSaleService service;
 

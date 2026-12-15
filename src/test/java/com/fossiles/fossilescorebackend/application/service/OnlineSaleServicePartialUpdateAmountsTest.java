@@ -53,6 +53,8 @@ class OnlineSaleServicePartialUpdateAmountsTest {
     @Mock private com.fossiles.fossilescorebackend.infrastructure.persistence.repository.OnlineSaleAccountingRepository accountingRepository;
     @Mock private com.fossiles.fossilescorebackend.application.service.onlineledger.OnlineLedgerPeriodService periodService;
 
+    @Mock private org.springframework.context.ApplicationEventPublisher eventPublisher;
+
     @InjectMocks
     private OnlineSaleService service;
 

@@ -11,6 +11,7 @@ import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.On
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.recon.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
@@ -26,7 +27,6 @@ import static com.fossiles.fossilescorebackend.application.service.reconciliatio
 public class ReconciliationCaseService {
 
     private static final Set<String> TRACKED_SALE_STATUS = Set.of("ENVIADO", "ENTREGADO", "DEVOLUCION", "ANULADA", "CANCELADO");
-    private static final Set<String> EXCLUDED_SALE_STATUS = Set.of("DEVOLUCION", "ANULADA", "CANCELADO");
     private static final int CHUNK = 500;
 
     private final ReconCaseRepository caseRepository;
@@ -39,8 +39,13 @@ public class ReconciliationCaseService {
     private final ReconEventService events;
     private final ReconActor actor;
     private final ReconciliationRebateService rebates;
+    private final EffectiveSaleStatus effectiveStatus;
 
-    /** Crea un caso por venta despachada del período. Idempotente: las ventas que ya tienen caso se omiten. */
+    /**
+     * Crea un caso por venta despachada, devuelta o anulada del período, según su estado efectivo (venta o libro). Idempotente:
+     * las que ya tienen caso no se repiten; sus casos abiertos solo se ponen al día si la venta se anuló o volvió, y nunca si
+     * tienen pagos aplicados (eso pide una acción explícita: anular, revalidar o armar el lote).
+     */
     @Transactional
     public GenerateResult generate(LocalDate from, LocalDate to) throws BusinessException {
         if (from == null || to == null || to.isBefore(from)) {
@@ -49,23 +54,71 @@ public class ReconciliationCaseService {
         if (ChronoUnit.DAYS.between(from, to) > 400) {
             throw new BusinessException("El período no puede pasar de 400 días.");
         }
-        List<OnlineSaleEntity> sales = saleRepository.findBySaleDateBetweenOrderBySaleDateDesc(from, to).stream()
-                .filter(s -> s.getStatus() != null && TRACKED_SALE_STATUS.contains(s.getStatus())).toList();
+        List<OnlineSaleEntity> inPeriod = saleRepository.findBySaleDateBetweenOrderBySaleDateDesc(from, to);
+        Map<Long, String> statuses = effectiveStatus.of(inPeriod);
+        List<OnlineSaleEntity> sales = inPeriod.stream().filter(s -> tracked(statuses.get(s.getId()))).toList();
 
-        Set<Long> existing = new HashSet<>();
-        List<Long> ids = sales.stream().map(OnlineSaleEntity::getId).toList();
-        for (int i = 0; i < ids.size(); i += CHUNK) {
-            caseRepository.findByOnlineSaleIdIn(ids.subList(i, Math.min(ids.size(), i + CHUNK)))
-                    .forEach(c -> existing.add(c.getOnlineSaleId()));
+        Map<Long, ReconCaseEntity> existing = casesBySale(inPeriod.stream().map(OnlineSaleEntity::getId).toList());
+        int updated = rebates.syncSaleStatesWithoutReceipts(existing.values());
+        List<ReconCaseEntity> created = createCases(sales.stream().filter(s -> !existing.containsKey(s.getId())).toList(), statuses);
+        int excluded = (int) created.stream().filter(c -> c.getExcludedReason() != null).count();
+        return new GenerateResult(created.size(), sales.size() - created.size(), excluded, sales.size(), updated);
+    }
+
+    /**
+     * Pone al día los casos de unas ventas cuyo estado acaba de cambiar (se anularon, se devolvieron, se anuló su envío o se
+     * corrigió el libro). Va en su propia transacción porque corre después de guardar la venta. Lo que ya está en un lote no se
+     * modifica: queda anotado en el historial. Devuelve cuántos casos creó o cambió.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public int syncSales(Collection<Long> saleIds) {
+        List<Long> ids = saleIds.stream().filter(Objects::nonNull).distinct().toList();
+        List<OnlineSaleEntity> sales = new ArrayList<>();
+        for (int i = 0; i < ids.size(); i += CHUNK) sales.addAll(saleRepository.findAllById(ids.subList(i, Math.min(ids.size(), i + CHUNK))));
+        if (sales.isEmpty()) return 0;
+        Map<Long, String> statuses = effectiveStatus.of(sales);
+        Map<Long, ReconCaseEntity> existing = casesBySale(ids);
+
+        int changed = createCases(sales.stream().filter(s -> !existing.containsKey(s.getId()) && tracked(statuses.get(s.getId()))).toList(),
+                statuses).size();
+        List<ReconCaseEntity> free = new ArrayList<>();
+        for (ReconCaseEntity c : existing.values()) {
+            if (!c.isClosed() && c.getBatchId() == null) {
+                free.add(c);
+                continue;
+            }
+            String status = statuses.get(c.getOnlineSaleId());
+            if (EffectiveSaleStatus.isClosedSale(status) && !isSaleStateRebate(c.getExcludedReason())) {
+                events.record(c.getId(), c.getBatchId(), "ESTADO_VENTA_TRAS_LIQUIDAR", c.getStatus(), c.getStatus(),
+                        Map.of("estado", status, "accion", "Ya está en un lote y no se cambió; para corregirla hay que anular el lote"));
+            }
         }
+        changed += rebates.syncSaleStates(free);
+        recompute.recomputeAll(free);
+        return changed;
+    }
+
+    private static boolean tracked(String status) {
+        return status != null && TRACKED_SALE_STATUS.contains(status);
+    }
+
+    private Map<Long, ReconCaseEntity> casesBySale(List<Long> saleIds) {
+        Map<Long, ReconCaseEntity> out = new LinkedHashMap<>();
+        for (int i = 0; i < saleIds.size(); i += CHUNK) {
+            caseRepository.findByOnlineSaleIdIn(saleIds.subList(i, Math.min(saleIds.size(), i + CHUNK))).forEach(c -> out.put(c.getOnlineSaleId(), c));
+        }
+        return out;
+    }
+
+    private List<ReconCaseEntity> createCases(List<OnlineSaleEntity> sales, Map<Long, String> statuses) {
+        if (sales.isEmpty()) return List.of();
         Map<String, ReconSellerEntity> sellers = sellerRepository.findAll().stream()
                 .collect(Collectors.toMap(s -> s.getName().trim(), s -> s, (a, b) -> a));
 
         List<ReconCaseEntity> created = new ArrayList<>();
-        int excluded = 0;
         for (OnlineSaleEntity sale : sales) {
-            if (existing.contains(sale.getId())) continue;
-            boolean exclude = EXCLUDED_SALE_STATUS.contains(sale.getStatus());
+            String status = statuses.get(sale.getId());
+            boolean exclude = EffectiveSaleStatus.isClosedSale(status);
             ReconSellerEntity seller = sale.getSalesperson() == null ? null : sellers.get(sale.getSalesperson().trim());
             ReconCaseEntity c = ReconCaseEntity.builder()
                     .onlineSaleId(sale.getId())
@@ -81,12 +134,11 @@ public class ReconciliationCaseService {
                     .expectedAmount(money(sale.getTotalAmount()))
                     .dispatchedAt(sale.getDispatchedAt())
                     .sourceUpdatedAt(sale.getUpdatedAt())
-                    .excludedReason(exclude ? "Venta en estado " + sale.getStatus() : null)
+                    .excludedReason(exclude ? SALE_STATE_EXCLUSION_PREFIX + status : null)
                     .status(exclude ? Recon.Status.EXCLUIDO : Recon.Status.PENDIENTE_REVISION)
                     .createdBy(actor.id())
                     .build();
             created.add(c);
-            if (exclude) excluded++;
         }
         caseRepository.saveAll(created);
         caseRepository.flush();
@@ -96,13 +148,13 @@ public class ReconciliationCaseService {
                     Map.of("origen", c.getOrigin().name(), "cobrado", money(c.getExpectedAmount()).toPlainString()));
         }
         recompute.recomputeAll(created, false);
-        return new GenerateResult(created.size(), existing.size(), excluded, sales.size());
+        return created;
     }
 
     @Transactional
     public ReconCaseEntity revalidate(Long id) throws ResourceNotFoundException, BusinessException {
         ReconCaseEntity c = openCase(id);
-        if (rebates.rebateClosedSales(List.of(c)) > 0) return c;   // devuelta/anulada: se rebaja a Q0, no es alerta
+        if (rebates.syncSaleStates(List.of(c)) > 0) return c;   // devuelta/anulada: se rebaja a Q0, no es alerta
         recompute.recompute(c);
         return c;
     }
@@ -111,7 +163,7 @@ public class ReconciliationCaseService {
     @Transactional
     public int revalidatePeriod(LocalDate from, LocalDate to) {
         List<ReconCaseEntity> cases = caseRepository.findBySaleDateBetween(from, to).stream().filter(c -> !c.isClosed()).toList();
-        rebates.rebateClosedSales(cases);
+        rebates.syncSaleStates(cases);
         recompute.recomputeAll(cases);
         return cases.size();
     }
@@ -236,6 +288,12 @@ public class ReconciliationCaseService {
         ReconCaseEntity c = openCase(id);
         if (c.getExcludedReason() == null) {
             throw new BusinessException("El caso no está excluido.");
+        }
+        if (isSaleStateRebate(c.getExcludedReason())) {
+            String status = saleRepository.findById(c.getOnlineSaleId()).map(s -> effectiveStatus.of(List.of(s)).get(s.getId())).orElse(null);
+            if (EffectiveSaleStatus.isClosedSale(status)) {
+                throw new BusinessException("La venta está en estado " + status + " en Ventas en línea o en el libro. Corrija el estado allí y se reincorpora sola.");
+            }
         }
         Recon.Status from = c.getStatus();
         c.setExcludedReason(null);

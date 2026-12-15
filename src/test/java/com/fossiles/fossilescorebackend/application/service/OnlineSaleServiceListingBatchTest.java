@@ -37,6 +37,8 @@ class OnlineSaleServiceListingBatchTest {
     @Mock private OnlineSaleItemRepository itemRepository;
     @Mock private TaxInvoiceRepository taxInvoiceRepository;
 
+    @Mock private org.springframework.context.ApplicationEventPublisher eventPublisher;
+
     @InjectMocks
     private OnlineSaleService service;
 
