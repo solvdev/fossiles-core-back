@@ -576,6 +576,7 @@ public class KioskPosService {
                     request.getCard2VoucherAmount(),
                     true
             );
+            validateMixedCards(normalizedPaymentMethod, request.getCardAmount(), requestExtraCards(request));
         }
 
         String shippingSheetNumber = entrecueros
@@ -680,6 +681,7 @@ public class KioskPosService {
                 .createdBy(user.getId())
                 .items(new ArrayList<>())
                 .build();
+        applyMixedExtraCards(sale, entrecueros ? List.of() : requestExtraCards(request), request.getCardVoucherAmount());
 
         for (int lineIndex = 0; lineIndex < preparedLines.size(); lineIndex++) {
             PreparedLine line = preparedLines.get(lineIndex);
@@ -1164,6 +1166,7 @@ public class KioskPosService {
                 request.getCard2VoucherAmount(),
                 true
         );
+        validateMixedCards(normalizedPaymentMethod, request.getCardAmount(), requestExtraCards(request));
         PaymentSnapshot payment = resolvePaymentSnapshot(
                 normalizedPaymentMethod,
                 totalAmount,
@@ -1239,6 +1242,7 @@ public class KioskPosService {
             sale.setCard2Brand("");
             sale.setCard2VoucherAmount(null);
         }
+        applyMixedExtraCards(sale, requestExtraCards(request), request.getCardVoucherAmount());
         KioskSaleEntity saved = kioskSaleRepository.save(sale);
         return toSaleResponse(saved, kiosk, user);
     }
@@ -1834,9 +1838,12 @@ public class KioskPosService {
         List<KioskVoucherReportRowResponse> rows = new ArrayList<>();
         for (KioskSaleEntity sale : sales) {
             LocationEntity kiosk = kiosksById.get(sale.getKioskLocationId());
-            if (hasSplitCardPayment(sale)) {
+            List<ExtraCard> extraCards = extraCards(sale);
+            if (!extraCards.isEmpty()) {
                 rows.add(buildVoucherReportRow(sale, kiosk, invoicesById, defaultCardBrand, 1));
-                rows.add(buildVoucherReportRow(sale, kiosk, invoicesById, defaultCardBrand, 2));
+                for (ExtraCard extra : extraCards) {
+                    rows.add(buildVoucherReportRow(sale, kiosk, invoicesById, defaultCardBrand, extra.slot()));
+                }
             } else {
                 rows.add(buildVoucherReportRow(sale, kiosk, invoicesById, defaultCardBrand, 0));
             }
@@ -3374,6 +3381,188 @@ public class KioskPosService {
         return sale != null && isSplitCardPayment(sale.getCard2Amount());
     }
 
+    /** Máximo de tarjetas distintas en un pago MIXTO. */
+    static final int MAX_MIXED_CARDS = 4;
+
+    /**
+     * Tarjeta adicional (2, 3 o 4). En MIXTO con varias tarjetas card_amount guarda el TOTAL de tarjeta
+     * (así cierres, depósitos y reportes siguen sumando igual) y estas llevan el desglose; el monto de la
+     * tarjeta 1 es card_amount menos las demás.
+     */
+    record ExtraCard(int slot, BigDecimal amount, String authNumber, String last4, String brand,
+                     BigDecimal voucherAmount) {
+        boolean present() {
+            return amount != null && amount.compareTo(BigDecimal.ZERO) > 0;
+        }
+
+        BigDecimal invoiceAmount() {
+            return amount.setScale(2, RoundingMode.HALF_UP);
+        }
+
+        /** Voucher físico; si no se capturó, el monto de la factura (sin diferencia). */
+        BigDecimal voucherOrInvoice() {
+            return voucherAmount != null && voucherAmount.compareTo(BigDecimal.ZERO) > 0
+                    ? voucherAmount.setScale(2, RoundingMode.HALF_UP)
+                    : invoiceAmount();
+        }
+    }
+
+    /** Tarjetas 2 a 4 que sí tienen monto, en orden. */
+    static List<ExtraCard> extraCards(KioskSaleEntity sale) {
+        if (sale == null) {
+            return List.of();
+        }
+        List<ExtraCard> cards = new ArrayList<>();
+        ExtraCard[] all = {
+                new ExtraCard(2, sale.getCard2Amount(), sale.getCard2AuthNumber(), sale.getCard2Last4(),
+                        sale.getCard2Brand(), sale.getCard2VoucherAmount()),
+                new ExtraCard(3, sale.getCard3Amount(), sale.getCard3AuthNumber(), sale.getCard3Last4(),
+                        sale.getCard3Brand(), sale.getCard3VoucherAmount()),
+                new ExtraCard(4, sale.getCard4Amount(), sale.getCard4AuthNumber(), sale.getCard4Last4(),
+                        sale.getCard4Brand(), sale.getCard4VoucherAmount())
+        };
+        for (ExtraCard card : all) {
+            if (card.present()) {
+                cards.add(card);
+            }
+        }
+        return cards;
+    }
+
+    private static ExtraCard extraCard(KioskSaleEntity sale, int slot) {
+        for (ExtraCard card : extraCards(sale)) {
+            if (card.slot() == slot) {
+                return card;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Monto de factura de la tarjeta 1. En MIXTO card_amount es el total de tarjeta, así que se le restan
+     * las tarjetas adicionales; en los demás métodos card_amount ya es el de la tarjeta 1.
+     */
+    static BigDecimal firstCardInvoiceAmount(KioskSaleEntity sale) {
+        if (sale == null || sale.getCardAmount() == null) {
+            return null;
+        }
+        if (!"MIXTO".equals(normalizePaymentMethodStatic(sale.getPaymentMethod()))) {
+            return sale.getCardAmount();
+        }
+        BigDecimal extras = BigDecimal.ZERO;
+        for (ExtraCard card : extraCards(sale)) {
+            extras = extras.add(card.amount());
+        }
+        return sale.getCardAmount().subtract(extras).max(BigDecimal.ZERO);
+    }
+
+    private static List<ExtraCard> requestExtraCards(KioskPosSaleRequest request) {
+        return List.of(
+                new ExtraCard(2, request.getCard2Amount(), request.getCard2AuthNumber(), request.getCard2Last4(),
+                        request.getCard2Brand(), request.getCard2VoucherAmount()),
+                new ExtraCard(3, request.getCard3Amount(), request.getCard3AuthNumber(), request.getCard3Last4(),
+                        request.getCard3Brand(), request.getCard3VoucherAmount()),
+                new ExtraCard(4, request.getCard4Amount(), request.getCard4AuthNumber(), request.getCard4Last4(),
+                        request.getCard4Brand(), request.getCard4VoucherAmount())
+        );
+    }
+
+    private static List<ExtraCard> requestExtraCards(KioskPosSalePaymentUpdateRequest request) {
+        return List.of(
+                new ExtraCard(2, request.getCard2Amount(), request.getCard2AuthNumber(), request.getCard2Last4(),
+                        request.getCard2Brand(), request.getCard2VoucherAmount()),
+                new ExtraCard(3, request.getCard3Amount(), request.getCard3AuthNumber(), request.getCard3Last4(),
+                        request.getCard3Brand(), request.getCard3VoucherAmount()),
+                new ExtraCard(4, request.getCard4Amount(), request.getCard4AuthNumber(), request.getCard4Last4(),
+                        request.getCard4Brand(), request.getCard4VoucherAmount())
+        );
+    }
+
+    /**
+     * Pago MIXTO con hasta {@link #MAX_MIXED_CARDS} tarjetas: {@code cardAmount} es el total de tarjeta y
+     * {@code extras} las tarjetas 2 a 4. Deben venir en orden, completas, y dejar monto para la tarjeta 1.
+     */
+    void validateMixedCards(String paymentMethod, BigDecimal cardAmount, List<ExtraCard> extras)
+            throws BusinessException {
+        boolean anyExtra = extras.stream().anyMatch(ExtraCard::present);
+        if (!anyExtra) {
+            return;
+        }
+        if (!"MIXTO".equals(paymentMethod)) {
+            if (extras.stream().anyMatch(card -> card.slot() > 2 && card.present())) {
+                throw new BusinessException("Solo el pago mixto permite más de dos tarjetas.");
+            }
+            return;
+        }
+        boolean gap = false;
+        BigDecimal extrasSum = BigDecimal.ZERO;
+        for (ExtraCard card : extras) {
+            if (!card.present()) {
+                gap = true;
+                continue;
+            }
+            String label = "la tarjeta " + card.slot();
+            if (gap) {
+                throw new BusinessException("Llena las tarjetas en orden: falta la anterior a " + label + ".");
+            }
+            if (safeTrim(card.authNumber()).isBlank()) {
+                throw new BusinessException("Debes indicar el número de voucher de " + label + ".");
+            }
+            if (!CARD_LAST4_PATTERN.matcher(safeTrim(card.last4())).matches()) {
+                throw new BusinessException("Los últimos 4 dígitos de " + label + " deben ser 4 números.");
+            }
+            if (safeTrim(card.brand()).isBlank()) {
+                throw new BusinessException("Debes indicar la marca de " + label + " (VISA, MC o AMEX).");
+            }
+            normalizeCardBrand(card.brand());
+            if (card.voucherAmount() != null && card.voucherAmount().compareTo(BigDecimal.ZERO) <= 0) {
+                throw new BusinessException("El monto del voucher de " + label + " debe ser mayor a cero.");
+            }
+            extrasSum = extrasSum.add(card.amount());
+        }
+        BigDecimal cardTotal = cardAmount != null ? cardAmount : BigDecimal.ZERO;
+        if (cardTotal.subtract(extrasSum).compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(
+                    "En pago mixto con varias tarjetas, cada tarjeta debe llevar un monto mayor a cero.");
+        }
+    }
+
+    /**
+     * Guarda las tarjetas 3 y 4 (solo MIXTO; la 2 ya la guarda el flujo de pago dividido) y, si no vino el
+     * voucher de la tarjeta 1, lo deja en su propio monto y no en el total de tarjeta.
+     */
+    private void applyMixedExtraCards(KioskSaleEntity sale, List<ExtraCard> extras, BigDecimal card1VoucherAmount)
+            throws BusinessException {
+        boolean mixed = "MIXTO".equals(sale.getPaymentMethod());
+        ExtraCard third = null;
+        ExtraCard fourth = null;
+        if (mixed) {
+            for (ExtraCard card : extras) {
+                if (card.slot() == 3 && card.present()) {
+                    third = card;
+                } else if (card.slot() == 4 && card.present()) {
+                    fourth = card;
+                }
+            }
+        }
+        sale.setCard3Amount(third != null ? third.invoiceAmount() : null);
+        sale.setCard3AuthNumber(third != null ? safeTrim(third.authNumber()) : "");
+        sale.setCard3Last4(third != null ? safeTrim(third.last4()) : "");
+        sale.setCard3Brand(third != null ? normalizeCardBrand(third.brand()) : "");
+        sale.setCard3VoucherAmount(third != null ? third.voucherOrInvoice() : null);
+        sale.setCard4Amount(fourth != null ? fourth.invoiceAmount() : null);
+        sale.setCard4AuthNumber(fourth != null ? safeTrim(fourth.authNumber()) : "");
+        sale.setCard4Last4(fourth != null ? safeTrim(fourth.last4()) : "");
+        sale.setCard4Brand(fourth != null ? normalizeCardBrand(fourth.brand()) : "");
+        sale.setCard4VoucherAmount(fourth != null ? fourth.voucherOrInvoice() : null);
+        boolean card1VoucherMissing = card1VoucherAmount == null
+                || card1VoucherAmount.compareTo(BigDecimal.ZERO) <= 0;
+        if (mixed && card1VoucherMissing && !extraCards(sale).isEmpty()) {
+            BigDecimal first = firstCardInvoiceAmount(sale);
+            sale.setCardVoucherAmount(first != null ? first.setScale(2, RoundingMode.HALF_UP) : null);
+        }
+    }
+
     private BigDecimal resolveStoredCardAmount(
             String paymentMethod,
             BigDecimal paymentCardAmount,
@@ -3416,17 +3605,16 @@ public class KioskPosService {
     }
 
     private BigDecimal resolveVoucherAmountForReport(KioskSaleEntity sale, int cardSlot) {
-        if (cardSlot == 2) {
-            if (sale.getCard2VoucherAmount() != null) {
-                return sale.getCard2VoucherAmount();
-            }
-            return sale.getCard2Amount() != null ? sale.getCard2Amount() : BigDecimal.ZERO;
+        if (cardSlot >= 2) {
+            ExtraCard extra = extraCard(sale, cardSlot);
+            return extra != null ? extra.voucherOrInvoice() : BigDecimal.ZERO;
         }
         if (cardSlot == 1) {
             if (sale.getCardVoucherAmount() != null) {
                 return sale.getCardVoucherAmount();
             }
-            return sale.getCardAmount() != null ? sale.getCardAmount() : BigDecimal.ZERO;
+            BigDecimal first = firstCardInvoiceAmount(sale);
+            return first != null ? first : BigDecimal.ZERO;
         }
         if (sale.getCardVoucherAmount() != null) {
             BigDecimal second = sale.getCard2VoucherAmount() != null
@@ -3449,18 +3637,20 @@ public class KioskPosService {
         String cardBrand;
         BigDecimal amount;
         BigDecimal invoiceCardAmount;
-        if (cardSlot == 2) {
-            voucherNumber = safeTrim(sale.getCard2AuthNumber());
-            cardLast4 = safeTrim(sale.getCard2Last4());
-            cardBrand = resolveCardBrandForReport(sale.getCard2Brand(), defaultCardBrand);
-            amount = resolveVoucherAmountForReport(sale, 2);
-            invoiceCardAmount = sale.getCard2Amount() != null ? sale.getCard2Amount() : BigDecimal.ZERO;
+        if (cardSlot >= 2) {
+            ExtraCard extra = extraCard(sale, cardSlot);
+            voucherNumber = safeTrim(extra != null ? extra.authNumber() : null);
+            cardLast4 = safeTrim(extra != null ? extra.last4() : null);
+            cardBrand = resolveCardBrandForReport(extra != null ? extra.brand() : null, defaultCardBrand);
+            amount = resolveVoucherAmountForReport(sale, cardSlot);
+            invoiceCardAmount = extra != null ? extra.amount() : BigDecimal.ZERO;
         } else if (cardSlot == 1) {
             voucherNumber = safeTrim(sale.getCardAuthNumber());
             cardLast4 = safeTrim(sale.getCardLast4());
             cardBrand = resolveCardBrandForReport(sale.getCardBrand(), defaultCardBrand);
             amount = resolveVoucherAmountForReport(sale, 1);
-            invoiceCardAmount = sale.getCardAmount() != null ? sale.getCardAmount() : BigDecimal.ZERO;
+            BigDecimal firstCard = firstCardInvoiceAmount(sale);
+            invoiceCardAmount = firstCard != null ? firstCard : BigDecimal.ZERO;
         } else {
             voucherNumber = safeTrim(sale.getCardAuthNumber());
             cardLast4 = safeTrim(sale.getCardLast4());
@@ -4244,8 +4434,20 @@ public class KioskPosService {
                 .card2Last4(sale.getCard2Last4())
                 .card2Brand(sale.getCard2Brand())
                 .card2VoucherAmount(sale.getCard2VoucherAmount())
-                .cardVoucherDifference(voucherDifference(sale.getCardVoucherAmount(), sale.getCardAmount()))
+                .card3Amount(sale.getCard3Amount())
+                .card3AuthNumber(sale.getCard3AuthNumber())
+                .card3Last4(sale.getCard3Last4())
+                .card3Brand(sale.getCard3Brand())
+                .card3VoucherAmount(sale.getCard3VoucherAmount())
+                .card4Amount(sale.getCard4Amount())
+                .card4AuthNumber(sale.getCard4AuthNumber())
+                .card4Last4(sale.getCard4Last4())
+                .card4Brand(sale.getCard4Brand())
+                .card4VoucherAmount(sale.getCard4VoucherAmount())
+                .cardVoucherDifference(voucherDifference(sale.getCardVoucherAmount(), firstCardInvoiceAmount(sale)))
                 .card2VoucherDifference(voucherDifference(sale.getCard2VoucherAmount(), sale.getCard2Amount()))
+                .card3VoucherDifference(voucherDifference(sale.getCard3VoucherAmount(), sale.getCard3Amount()))
+                .card4VoucherDifference(voucherDifference(sale.getCard4VoucherAmount(), sale.getCard4Amount()))
                 .notes(sale.getNotes())
                 .comments(sale.getComments())
                 .promotionId(sale.getPromotionId())
@@ -5016,32 +5218,23 @@ public class KioskPosService {
             BigDecimal cardInvoice = resolveCardInvoiceAmountForClose(sale, method);
             BigDecimal cardVoucher = resolveCardVoucherAmountForClose(sale, method);
             BigDecimal cardDiff = voucherDifference(cardVoucher, cardInvoice);
-            BigDecimal card2Invoice = isSplitCardPayment(sale.getCard2Amount())
-                    ? safeAmount(sale.getCard2Amount()).setScale(2, RoundingMode.HALF_UP)
-                    : null;
-            BigDecimal card2Voucher = isSplitCardPayment(sale.getCard2Amount())
-                    ? (sale.getCard2VoucherAmount() != null
-                            ? sale.getCard2VoucherAmount().setScale(2, RoundingMode.HALF_UP)
-                            : card2Invoice)
-                    : null;
-            BigDecimal card2Diff = voucherDifference(card2Voucher, card2Invoice);
+            ExtraCard card2 = extraCard(sale, 2);
+            ExtraCard card3 = extraCard(sale, 3);
+            ExtraCard card4 = extraCard(sale, 4);
             if (cardInvoice != null) {
                 cardInvoiceCardTotal = cardInvoiceCardTotal.add(cardInvoice);
-            }
-            if (card2Invoice != null) {
-                cardInvoiceCardTotal = cardInvoiceCardTotal.add(card2Invoice);
             }
             if (cardVoucher != null) {
                 cardVoucherTotal = cardVoucherTotal.add(cardVoucher);
             }
-            if (card2Voucher != null) {
-                cardVoucherTotal = cardVoucherTotal.add(card2Voucher);
-            }
             if (cardDiff != null) {
                 cardVoucherDifferencesTotal = cardVoucherDifferencesTotal.add(cardDiff);
             }
-            if (card2Diff != null) {
-                cardVoucherDifferencesTotal = cardVoucherDifferencesTotal.add(card2Diff);
+            for (ExtraCard extra : extraCards(sale)) {
+                cardInvoiceCardTotal = cardInvoiceCardTotal.add(extra.invoiceAmount());
+                cardVoucherTotal = cardVoucherTotal.add(extra.voucherOrInvoice());
+                cardVoucherDifferencesTotal = cardVoucherDifferencesTotal.add(
+                        extra.voucherOrInvoice().subtract(extra.invoiceAmount()));
             }
 
             saleLines.add(KioskCashCloseReportResponse.SaleLine.builder()
@@ -5056,10 +5249,16 @@ public class KioskPosService {
                     .cardInvoiceAmount(cardInvoice)
                     .cardVoucherAmount(cardVoucher)
                     .cardVoucherDifference(cardDiff)
-                    .card2InvoiceAmount(card2Invoice)
-                    .card2VoucherAmount(card2Voucher)
-                    .card2VoucherDifference(card2Diff)
-                    .voucherDifferenceNote(buildVoucherDifferenceNote(sale, cardDiff, card2Diff))
+                    .card2InvoiceAmount(card2 != null ? card2.invoiceAmount() : null)
+                    .card2VoucherAmount(card2 != null ? card2.voucherOrInvoice() : null)
+                    .card2VoucherDifference(extraCardDifference(card2))
+                    .card3InvoiceAmount(card3 != null ? card3.invoiceAmount() : null)
+                    .card3VoucherAmount(card3 != null ? card3.voucherOrInvoice() : null)
+                    .card3VoucherDifference(extraCardDifference(card3))
+                    .card4InvoiceAmount(card4 != null ? card4.invoiceAmount() : null)
+                    .card4VoucherAmount(card4 != null ? card4.voucherOrInvoice() : null)
+                    .card4VoucherDifference(extraCardDifference(card4))
+                    .voucherDifferenceNote(buildVoucherDifferenceNote(sale, cardDiff))
                     .build());
         }
 
@@ -5211,15 +5410,8 @@ public class KioskPosService {
             if (cardDiff != null) {
                 total = total.add(cardDiff);
             }
-            if (isSplitCardPayment(sale.getCard2Amount())) {
-                BigDecimal card2Invoice = safeAmount(sale.getCard2Amount()).setScale(2, RoundingMode.HALF_UP);
-                BigDecimal card2Voucher = sale.getCard2VoucherAmount() != null
-                        ? sale.getCard2VoucherAmount().setScale(2, RoundingMode.HALF_UP)
-                        : card2Invoice;
-                BigDecimal card2Diff = voucherDifference(card2Voucher, card2Invoice);
-                if (card2Diff != null) {
-                    total = total.add(card2Diff);
-                }
+            for (ExtraCard extra : extraCards(sale)) {
+                total = total.add(extra.voucherOrInvoice().subtract(extra.invoiceAmount()));
             }
         }
         return total.setScale(2, RoundingMode.HALF_UP);
@@ -5313,9 +5505,12 @@ public class KioskPosService {
         } else {
             base = "TARJETA";
         }
-        BigDecimal diff1 = voucherDifference(sale.getCardVoucherAmount(), sale.getCardAmount());
-        BigDecimal diff2 = voucherDifference(sale.getCard2VoucherAmount(), sale.getCard2Amount());
-        String note = buildVoucherDifferenceNote(sale, diff1, diff2);
+        int extraCount = extraCards(sale).size();
+        if (extraCount > 0 && "MIXTO".equals(normalizePaymentMethodStatic(sale.getPaymentMethod()))) {
+            base = base + " (+" + extraCount + (extraCount == 1 ? " tarjeta)" : " tarjetas)");
+        }
+        BigDecimal diff1 = voucherDifference(sale.getCardVoucherAmount(), firstCardInvoiceAmount(sale));
+        String note = buildVoucherDifferenceNote(sale, diff1);
         if (note != null && !note.isBlank()) {
             return base + " · " + note;
         }
@@ -5324,8 +5519,9 @@ public class KioskPosService {
 
     private BigDecimal resolveCardInvoiceAmountForClose(KioskSaleEntity sale, String method) {
         if ("TARJETA".equals(method) || "TRANSFERENCIA".equals(method) || "MIXTO".equals(method)) {
-            if (sale.getCardAmount() != null) {
-                return sale.getCardAmount().setScale(2, RoundingMode.HALF_UP);
+            BigDecimal firstCard = firstCardInvoiceAmount(sale);
+            if (firstCard != null) {
+                return firstCard.setScale(2, RoundingMode.HALF_UP);
             }
             if ("TARJETA".equals(method) || "TRANSFERENCIA".equals(method)) {
                 return safeAmount(sale.getTotalAmount()).setScale(2, RoundingMode.HALF_UP);
@@ -5345,27 +5541,33 @@ public class KioskPosService {
         return invoice;
     }
 
-    private String buildVoucherDifferenceNote(
-            KioskSaleEntity sale,
-            BigDecimal cardDiff,
-            BigDecimal card2Diff
-    ) {
+    private static BigDecimal extraCardDifference(ExtraCard card) {
+        return card != null
+                ? card.voucherOrInvoice().subtract(card.invoiceAmount()).setScale(2, RoundingMode.HALF_UP)
+                : null;
+    }
+
+    private String buildVoucherDifferenceNote(KioskSaleEntity sale, BigDecimal cardDiff) {
         List<String> parts = new ArrayList<>();
+        List<ExtraCard> extras = extraCards(sale);
         if (cardDiff != null && cardDiff.compareTo(BigDecimal.ZERO) != 0) {
             parts.add(formatVoucherDiffPhrase(
                     cardDiff,
-                    hasSplitCardPayment(sale) ? "Tarjeta 1" : null,
+                    !extras.isEmpty() ? "Tarjeta 1" : null,
                     sale.getCardBrand(),
                     sale.getCardAuthNumber()
             ));
         }
-        if (card2Diff != null && card2Diff.compareTo(BigDecimal.ZERO) != 0) {
-            parts.add(formatVoucherDiffPhrase(
-                    card2Diff,
-                    "Tarjeta 2",
-                    sale.getCard2Brand(),
-                    sale.getCard2AuthNumber()
-            ));
+        for (ExtraCard extra : extras) {
+            BigDecimal extraDiff = extraCardDifference(extra);
+            if (extraDiff.compareTo(BigDecimal.ZERO) != 0) {
+                parts.add(formatVoucherDiffPhrase(
+                        extraDiff,
+                        "Tarjeta " + extra.slot(),
+                        extra.brand(),
+                        extra.authNumber()
+                ));
+            }
         }
         if (parts.isEmpty()) {
             return null;

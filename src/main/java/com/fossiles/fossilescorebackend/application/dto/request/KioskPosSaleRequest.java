@@ -46,6 +46,20 @@ public class KioskPosSaleRequest {
     private String card2Brand;
     /** Monto del voucher físico de la segunda tarjeta. */
     private BigDecimal card2VoucherAmount;
+    /** Monto cobrado en la tarjeta 3 (pago TARJETA dividido). */
+    private BigDecimal card3Amount;
+    private String card3AuthNumber;
+    private String card3Last4;
+    private String card3Brand;
+    /** Monto del voucher físico de la tarjeta 3. */
+    private BigDecimal card3VoucherAmount;
+    /** Monto cobrado en la tarjeta 4 (pago TARJETA dividido). */
+    private BigDecimal card4Amount;
+    private String card4AuthNumber;
+    private String card4Last4;
+    private String card4Brand;
+    /** Monto del voucher físico de la tarjeta 4. */
+    private BigDecimal card4VoucherAmount;
     private String notes;
     private String comments;
     private Long promotionId;
