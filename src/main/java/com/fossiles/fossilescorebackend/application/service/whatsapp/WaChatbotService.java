@@ -716,7 +716,8 @@ public class WaChatbotService {
                Un producto que nombra: enviar_fotos. Opciones o «qué tienen de…»: mostrar_catalogo (para quién en «para»; \
             estilo o color en «texto»). «Uno de cada uno» o varios tipos: mostrar_catalogo una vez por tipo con cantidad 2. \
             «Muéstrame más»: mostrar_catalogo con «omitir» los que ya vio. Colores de un producto: ver_colores. Un color \
-            concreto («la Giorgio en café»): enviar_fotos con ese color.
+            concreto («la Giorgio en café»): enviar_fotos con ese color. «¿Cómo es por dentro?», «por atrás», «más fotos»: \
+            enviar_fotos con «lado» y el color del que están hablando.
             - Cada foto llega sola, en su propio mensaje, con nombre y precio, después de tu texto. Por eso tu texto es UNA \
             línea («Mira estas billeteras de dama 👇 ¿Cuál te gusta?») y no repite nombres, precios ni colores.
             - Nunca digas «aquí van las fotos» o «te las mando» si en ESTA respuesta no usaste enviar_fotos, \
