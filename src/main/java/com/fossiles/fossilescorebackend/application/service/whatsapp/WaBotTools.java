@@ -35,6 +35,8 @@ import java.util.TreeMap;
 public class WaBotTools {
 
     static final int MAX_PHOTOS_PER_ANSWER = 10;
+    /** Fotos de otros lados de un producto por respuesta: suficientes para verlo completo sin llenarle el chat. */
+    static final int MAX_SIDES = 5;
     private static final int MAX_GROUPS = 60;
     private static final String NORM = "LOWER(TRANSLATE(%s, 'ÁÉÍÓÚÜÑáéíóúüñ', 'AEIOUUNaeiouun'))";
     /** Días (con decimales) entre la compra y el despacho; sirve igual si las columnas son date o timestamp. */
@@ -165,11 +167,15 @@ public class WaBotTools {
                         "Envía al cliente por WhatsApp la foto de cada producto, con nombre y precio. Acepta el nombre tal como "
                                 + "lo dice el cliente (no hace falta el código). Cada foto va en su propio mensaje justo después de "
                                 + "tu texto. Si un nombre coincide con varios productos, te dice cuáles para "
-                                + "que preguntes. Con «color» manda la foto de ese color si ya está cargada. Máximo "
+                                + "que preguntes. Con «color» manda la foto de ese color si ya está cargada. Con «lado» manda "
+                                + "más fotos del mismo producto (por dentro, por atrás, de lado…). Máximo "
                                 + MAX_PHOTOS_PER_ANSWER + " fotos por respuesta.",
                         schema(Map.of("productos", Map.of("type", "array", "items", Map.of("type", "string"),
                                 "description", "Nombres o códigos, p. ej. [\"billetera Giorgio\", \"cincho Bob\"]."),
-                                "color", prop("string", "Color que pidió el cliente (opcional), p. ej. «café».")),
+                                "color", prop("string", "Color que pidió el cliente (opcional), p. ej. «café»."),
+                                "lado", prop("string", "Solo si pide verlo por otro lado o más fotos: dentro, atras, frente, "
+                                        + "lado, detalle, uso (cómo se ve puesto) o todos. Incluye también el color del que "
+                                        + "están hablando.")),
                                 List.of("productos"))),
                 new AiChatClient.ToolDef("mostrar_catalogo",
                         "Manda fotos de productos que coinciden (categoría, para quién, estilo, color o precio): cada foto "
@@ -284,7 +290,7 @@ public class WaBotTools {
                         number(args, "precio_min"), number(args, "precio_max"));
                 case "ver_producto" -> productDetail(firstText(args, "producto", "codigo", "nombre"));
                 case "enviar_fotos" -> queuePhotos(session, firstNode(args, "productos", "codigos", "producto", "codigo", "nombre"),
-                        text(args, "color"));
+                        text(args, "color"), text(args, "lado"));
                 case "mostrar_catalogo" -> showCatalog(session, text(args, "texto"), text(args, "categoria"), text(args, "para"),
                         number(args, "precio_min"), number(args, "precio_max"), number(args, "cantidad"), args.get("omitir"));
                 case "ver_colores" -> showColors(session, firstText(args, "producto", "codigo", "nombre"));
@@ -530,6 +536,9 @@ public class WaBotTools {
                 sb.append(" También se hace en ").append(String.join(", ", withoutPhoto))
                         .append(" (sin foto todavía): menciónalos en pocas palabras solo si pregunta por otro color.");
             }
+            if (photos.size() > withPhoto.size()) {
+                sb.append(" Hay más fotos de otros lados: solo si las pide, enviar_fotos con «color» y «lado».");
+            }
             return sb.append(" Tu texto va antes de las fotos: una línea con nombre, precio y una pregunta (p. ej. «La ")
                     .append(WaMenuImageService.display(name)).append(" está en ").append(price)
                     .append(" 💼 ¿Cuál color te gusta?»). No enumeres los colores que van en las fotos.").append(rules).toString();
@@ -548,13 +557,108 @@ public class WaBotTools {
                 .append("una pregunta.").append(rules).toString();
     }
 
-    /** Foto de un color concreto para enviar_fotos con «color»; null si ese color no tiene foto cargada. */
-    private String colorPhoto(List<Long> productIds, String color) {
+    /**
+     * Fotos de un color, la portada primero. Busca el color exacto («café») y, si no hay, uno que lo contenga («café medio
+     * acabado flores»); en ese caso, solo las del primero que aparezca para no mezclar dos colores.
+     */
+    private static List<Map<String, Object>> photosOfColor(List<Map<String, Object>> photos, String color) {
         String wanted = WaChatbotService.plain(color);
-        return productPhotos.photosOf(productIds).stream()
-                .filter(ph -> ph.get("color_name") != null
-                        && WaChatbotService.plain(ph.get("color_name").toString()).contains(wanted))
-                .map(ph -> String.valueOf(ph.get("image_url"))).findFirst().orElse(null);
+        List<String> names = photos.stream().filter(ph -> ph.get("color_name") != null)
+                .map(ph -> WaChatbotService.plain(ph.get("color_name").toString())).distinct().toList();
+        String match = names.contains(wanted) ? wanted
+                : names.stream().filter(n -> !wanted.isEmpty() && n.contains(wanted)).findFirst().orElse(null);
+        return match == null ? List.of() : photos.stream().filter(ph -> ph.get("color_name") != null
+                && WaChatbotService.plain(ph.get("color_name").toString()).equals(match)).toList();
+    }
+
+    /** Lado que pidió el cliente, como se guarda en la foto; TODOS si pide más fotos en general. */
+    static String sideCode(String text) {
+        String t = WaChatbotService.plain(text);
+        if (t.contains("todo") || t.contains("otro") || t.contains("lados")) {
+            return "TODOS";
+        }
+        if (t.contains("dentro") || t.contains("interior") || t.contains("abiert")) {
+            return "DENTRO";
+        }
+        if (t.contains("atras") || t.contains("detras") || t.contains("reverso")) {
+            return "ATRAS";
+        }
+        if (t.contains("frente") || t.contains("adelante")) {
+            return "FRENTE";
+        }
+        if (t.contains("lado") || t.contains("costado")) {
+            return "LADO";
+        }
+        if (t.contains("detalle") || t.contains("hebilla") || t.contains("cerca")) {
+            return "DETALLE";
+        }
+        return t.contains("uso") || t.contains("puest") ? "USO" : "TODOS";
+    }
+
+    private static String sideLabel(Object side) {
+        return switch (side == null ? "" : side.toString()) {
+            case "FRENTE" -> "de frente";
+            case "ATRAS" -> "por atrás";
+            case "LADO" -> "de lado";
+            case "DENTRO" -> "por dentro";
+            case "DETALLE" -> "detalle";
+            case "USO" -> "en uso";
+            default -> null;
+        };
+    }
+
+    /**
+     * «¿Cómo es por dentro?», «más fotos»: los otros lados de un color. Si el lado pedido está marcado manda solo esos; si no,
+     * manda todos menos la portada, que el cliente ya vio. Devuelve qué decirle a la IA, o null si no hay más fotos.
+     */
+    private String queueSides(Session session, List<Map<String, Object>> products, String color, String side) {
+        Map<String, Object> p0 = products.get(0);
+        List<Map<String, Object>> photos = productPhotos.photosOf(
+                products.stream().map(p -> ((Number) p.get("id")).longValue()).toList());
+        List<Map<String, Object>> general = photos.stream().filter(ph -> ph.get("color_name") == null).toList();
+        List<Map<String, Object>> ofColor = color == null || color.isBlank() ? List.of() : photosOfColor(photos, color);
+        if (ofColor.size() < 2 && (color == null || color.isBlank())) {
+            // No dijo color: el que tenga más lados cargados.
+            for (Map<String, Object> ph : photos) {
+                if (ph.get("color_name") != null) {
+                    List<Map<String, Object>> c = photosOfColor(photos, ph.get("color_name").toString());
+                    if (c.size() > ofColor.size()) {
+                        ofColor = c;
+                    }
+                }
+            }
+        }
+        String code = sideCode(side);
+        List<Map<String, Object>> all = new ArrayList<>(ofColor);
+        all.addAll(general);
+        List<Map<String, Object>> exact = ofColor.stream().filter(ph -> code.equals(ph.get("side"))).toList();
+        if (exact.isEmpty()) {
+            exact = general.stream().filter(ph -> code.equals(ph.get("side"))).toList();
+        }
+        List<Map<String, Object>> send = !exact.isEmpty() ? exact
+                : all.stream().skip(ofColor.isEmpty() ? 0 : 1).toList();
+        int before = session.photos.size();
+        for (Map<String, Object> ph : send) {
+            String url = String.valueOf(ph.get("image_url"));
+            if (session.photos.size() >= MAX_PHOTOS_PER_ANSWER || session.photos.size() - before >= MAX_SIDES) {
+                break;
+            }
+            if (session.photos.stream().anyMatch(x -> x.url().equals(url))) {
+                continue;
+            }
+            String label = sideLabel(ph.get("side"));
+            session.photos.add(new Photo(String.valueOf(p0.get("code")), url, WaMenuImageService.display(titleCase(p0.get("name")))
+                    + (ph.get("color_name") == null ? "" : " · " + titleCase(ph.get("color_name")))
+                    + (label == null ? "" : " · " + label)
+                    + (ph.get("color_name") == null ? " (foto de referencia)" : "")));
+        }
+        int sent = session.photos.size() - before;
+        if (sent == 0) {
+            return null;
+        }
+        String name = p0.get("name") + (ofColor.isEmpty() ? "" : " en " + titleCase(ofColor.get(0).get("color_name")));
+        return sent + (sent == 1 ? " foto más de " : " fotos más de ") + name + (exact.isEmpty() && !"TODOS".equals(code)
+                ? " (no hay una marcada como la pidió; van los otros lados, dilo así)" : "");
     }
 
     /** Colores de un producto (para la pantalla de fotos por color). */
@@ -759,7 +863,7 @@ public class WaBotTools {
 
     // ------------------------------------------------------------------ fotos
 
-    String queuePhotos(Session session, JsonNode requested, String color) {
+    String queuePhotos(Session session, JsonNode requested, String color, String side) {
         List<String> wanted = new ArrayList<>();
         if (requested != null && requested.isArray()) {
             requested.forEach(c -> wanted.add(c.asText("").trim()));
@@ -769,6 +873,7 @@ public class WaBotTools {
         List<String> queued = new ArrayList<>();
         List<String> missing = new ArrayList<>();
         List<String> ambiguous = new ArrayList<>();
+        boolean moreSides = false;
         for (String item : wanted) {
             if (item.isEmpty()) {
                 continue;
@@ -783,15 +888,26 @@ public class WaBotTools {
                 ambiguous.add(many);
                 continue;
             }
+            if (side != null && !side.isBlank()) {
+                String sides = queueSides(session, products, color, side);
+                if (sides != null) {
+                    queued.add(sides);
+                } else {
+                    missing.add(products.get(0).get("name") + " (no hay más fotos de otros lados)");
+                }
+                continue;
+            }
             if (color != null && !color.isBlank()) {
                 List<Long> ids = products.stream().map(p -> ((Number) p.get("id")).longValue()).toList();
-                String url = colorPhoto(ids, color);
+                List<Map<String, Object>> ofColor = photosOfColor(productPhotos.photosOf(ids), color);
+                String url = ofColor.isEmpty() ? null : String.valueOf(ofColor.get(0).get("image_url"));
                 Map<String, Object> p0 = products.get(0);
                 if (url != null && session.photos.size() < MAX_PHOTOS_PER_ANSWER
                         && session.photos.stream().noneMatch(ph -> ph.url().equals(url))) {
                     session.photos.add(new Photo(String.valueOf(p0.get("code")), url,
                             photoCaption(p0.get("name"), titleCase(color), money((BigDecimal) p0.get("sale_price")))));
                     queued.add(p0.get("name") + " en " + color);
+                    moreSides |= ofColor.size() > 1;
                     continue;
                 }
                 missing.add(p0.get("name") + " en " + color + " (todavía no hay foto de ese color; va la de referencia, "
@@ -838,6 +954,9 @@ public class WaBotTools {
         if (!missing.isEmpty()) {
             sb.append(sb.length() > 0 ? " " : "").append("Sin foto: ").append(String.join(", ", missing))
                     .append(". No prometas esas fotos; ofrece que un asesor las consiga.");
+        }
+        if (moreSides) {
+            sb.append(" Hay más fotos de otros lados: puedes ofrecerle verlo por dentro o por atrás (enviar_fotos con «lado»).");
         }
         for (String a : ambiguous) {
             sb.append(sb.length() > 0 ? "\n" : "").append(a);

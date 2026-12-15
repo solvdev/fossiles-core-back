@@ -431,6 +431,18 @@ public class WhatsAppAdminController {
         return ResponseEntity.ok(productPhotos.add(body));
     }
 
+    @PutMapping("/product-photos/photo/{id}/side")
+    public ResponseEntity<Void> setProductPhotoSide(@PathVariable long id, @RequestBody Map<String, Object> body) throws BusinessException {
+        productPhotos.setSide(id, body);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PutMapping("/product-photos/order")
+    public ResponseEntity<Void> reorderProductPhotos(@RequestBody Map<String, Object> body) throws BusinessException {
+        productPhotos.reorder(body);
+        return ResponseEntity.noContent().build();
+    }
+
     @DeleteMapping("/product-photos/photo/{id}")
     public ResponseEntity<Void> deleteProductPhoto(@PathVariable long id) throws BusinessException {
         productPhotos.delete(id);
