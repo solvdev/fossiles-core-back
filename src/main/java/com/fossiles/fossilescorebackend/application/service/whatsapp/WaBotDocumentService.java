@@ -192,7 +192,7 @@ public class WaBotDocumentService {
         }
     }
 
-    /** Word con su estructura: títulos como «##», viñetas como «-» y tablas como «a | b», en el orden del documento. */
+    /** Word con su estructura: títulos como «#» según su nivel, viñetas como «-» y tablas como «a | b», en el orden del documento. */
     static String docxText(byte[] bytes) throws IOException {
         StringBuilder sb = new StringBuilder();
         try (XWPFDocument doc = new XWPFDocument(new ByteArrayInputStream(bytes))) {
@@ -205,7 +205,7 @@ public class WaBotDocumentService {
                     if (line.isEmpty()) {
                         sb.append('\n');
                     } else {
-                        sb.append(heading ? "\n## " : p.getNumID() != null ? "- " : "").append(line).append('\n');
+                        sb.append(heading ? "\n" + "#".repeat(headingLevel(style)) + " " : p.getNumID() != null ? "- " : "").append(line).append('\n');
                     }
                 } else if (element instanceof XWPFTable table) {
                     for (XWPFTableRow row : table.getRows()) {
@@ -220,6 +220,12 @@ public class WaBotDocumentService {
             }
         }
         return sb.toString();
+    }
+
+    /** «heading2» / «ttulo2» → 2; el título del documento → 1. */
+    private static int headingLevel(String style) {
+        String digits = style.replaceAll("\\D", "");
+        return digits.isEmpty() ? 1 : Math.max(1, Math.min(6, digits.charAt(0) - '0'));
     }
 
     private static String pdfText(byte[] bytes) throws IOException {
