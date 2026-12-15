@@ -86,6 +86,7 @@ public class KioskPosController {
     private final KioscoInternalCountService kioscoInternalCountService;
     private final KioskSalesByProductColorReportService kioskSalesByProductColorReportService;
     private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService customerCodes;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaWarrantyClaimService warrantyClaims;
 
     @GetMapping("/context")
     public ResponseEntity<KioskPosContextResponse> getContext(
@@ -211,6 +212,13 @@ public class KioskPosController {
     @GetMapping("/customer-codes/search")
     public ResponseEntity<java.util.List<java.util.Map<String, Object>>> searchCustomerCodes(@RequestParam String q) {
         return ResponseEntity.ok(customerCodes.search(q));
+    }
+
+    /** Registra el reclamo de una garantía (cualquier kiosco puede atender la de otro) y devuelve su historial. */
+    @PostMapping("/customer-codes/{warrantyId}/claims")
+    public ResponseEntity<java.util.List<java.util.Map<String, Object>>> registerWarrantyClaim(
+            @PathVariable Long warrantyId, @RequestBody java.util.Map<String, Object> body) throws BusinessException {
+        return ResponseEntity.ok(warrantyClaims.register(warrantyId, body));
     }
 
     /**
