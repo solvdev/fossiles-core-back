@@ -316,6 +316,7 @@ public class KioskPosService {
                 .username(user.getUsername())
                 .fullName(buildUserFullName(user))
                 .admin(admin)
+                .canUsePastPromotions(KioskAccessHelper.isAdministrator(user))
                 .kioskId(kiosk.getId())
                 .kioskCode(kiosk.getCode())
                 .kioskName(kiosk.getName())
@@ -373,7 +374,8 @@ public class KioskPosService {
                 && (request.getManualDiscountPercent() == null
                 || request.getManualDiscountPercent().compareTo(BigDecimal.ZERO) <= 0)
                 && request.getPromotionId() != null) {
-            promotion = resolvePromotionIfAny(request.getPromotionId(), saleDate, kiosk.getId());
+            promotion = resolvePromotionIfAny(request.getPromotionId(), saleDate, kiosk.getId(),
+                    KioskAccessHelper.isAdministrator(user));
         }
 
         Map<String, BigDecimal> aggregatedQty = aggregateItemQuantities(request.getItems());
@@ -2169,6 +2171,27 @@ public class KioskPosService {
                 .collect(Collectors.toList());
     }
 
+    /**
+     * Promociones aprobadas que ya no están vigentes en el kiosko (vencidas o desactivadas), la más reciente primero.
+     * Solo administradores: sirven para facturar ventas que quedaron pendientes de esa promoción.
+     */
+    @Transactional(readOnly = true)
+    public List<KioskPromotionResponse> getPastPromotions(Long kioskLocationId) throws BusinessException {
+        UserEntity user = getCurrentUserOrThrow();
+        if (!KioskAccessHelper.isAdministrator(user)) {
+            throw new BusinessException("Solo administración puede usar promociones anteriores.");
+        }
+        LocalDate today = GuatemalaDateTime.today();
+        return kioskPromotionRepository.findAll().stream()
+                .filter(promotion -> isPastPromotion(promotion, today))
+                .filter(promotion -> kioskLocationId == null || promotion.appliesToKiosk(kioskLocationId))
+                .sorted(Comparator.comparing(KioskPromotionEntity::getEndDate,
+                                Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(KioskPromotionEntity::getId, Comparator.reverseOrder()))
+                .map(this::toPromotionResponse)
+                .collect(Collectors.toList());
+    }
+
     public KioskPromotionResponse createPromotion(KioskPromotionRequest request) throws BusinessException {
         UserEntity user = getCurrentUserOrThrow();
         if (!KioskAccessHelper.hasAllKiosksAccess(user)) {
@@ -2455,7 +2478,8 @@ public class KioskPosService {
         if ((request.getManualDiscountPercent() == null
                 || request.getManualDiscountPercent().compareTo(BigDecimal.ZERO) <= 0)
                 && request.getPromotionId() != null) {
-            promotion = resolvePromotionIfAny(request.getPromotionId(), saleDate, kiosk.getId());
+            promotion = resolvePromotionIfAny(request.getPromotionId(), saleDate, kiosk.getId(),
+                    KioskAccessHelper.isAdministrator(user));
         }
 
         KioskPosSaleRequest saleRequest = KioskPosSaleRequest.builder()
@@ -2649,6 +2673,10 @@ public class KioskPosService {
         }
         PromotionRuleEngine.Context context = promotionContext(saleDate, request.getPaymentMethod());
         if (selectedPromotion != null) {
+            if (isPastPromotion(selectedPromotion, saleDate)) {
+                // Promoción anterior (ya autorizada a administración): el día y la hora de hoy no cuentan.
+                context = new PromotionRuleEngine.Context(null, null, request.getPaymentMethod());
+            }
             if (RULES_TYPE.equals(normalizeDiscountType(selectedPromotion.getDiscountType()))) {
                 PromotionRuleEngine.Result result = evaluateRulePromotion(selectedPromotion, lines, context);
                 return new DiscountResolution(
@@ -4011,6 +4039,13 @@ public class KioskPosService {
         return promotion.getEndDate() == null || !date.isAfter(promotion.getEndDate());
     }
 
+    /** Ya se aprobó y empezó, pero hoy no está vigente: venció o la desactivaron. */
+    private boolean isPastPromotion(KioskPromotionEntity promotion, LocalDate today) {
+        return isPromotionApproved(promotion)
+                && (promotion.getStartDate() == null || !today.isBefore(promotion.getStartDate()))
+                && !isPromotionActiveOnDate(promotion, today);
+    }
+
     private KioskPromotionEntity toPromotionEntity(KioskPromotionRequest request, Long userId) {
         String discountType = normalizeDiscountType(request.getDiscountType());
         BigDecimal discountValue = request.getDiscountValue();
@@ -4632,12 +4667,19 @@ public class KioskPosService {
                 .collect(Collectors.toList());
     }
 
-    private KioskPromotionEntity resolvePromotionIfAny(Long promotionId, LocalDate saleDate, Long kioskId)
-            throws BusinessException {
+    /** {@code allowPast}: solo administradores pueden cobrar con una promoción vencida o desactivada. */
+    private KioskPromotionEntity resolvePromotionIfAny(
+            Long promotionId,
+            LocalDate saleDate,
+            Long kioskId,
+            boolean allowPast
+    ) throws BusinessException {
         if (promotionId == null) {
             return null;
         }
-        KioskPromotionEntity promotion = kioskPromotionRepository.findByIdAndActiveTrue(promotionId)
+        KioskPromotionEntity promotion = (allowPast
+                ? kioskPromotionRepository.findById(promotionId)
+                : kioskPromotionRepository.findByIdAndActiveTrue(promotionId))
                 .orElseThrow(() -> new BusinessException("La promoción seleccionada no existe o está inactiva."));
         if (!isPromotionApproved(promotion)) {
             throw new BusinessException("La promoción está en borrador: apruébala antes de usarla en el POS.");
@@ -4650,8 +4692,8 @@ public class KioskPosService {
         if (startDate != null && saleDate.isBefore(startDate)) {
             throw new BusinessException("La promoción todavía no está vigente.");
         }
-        if (endDate != null && saleDate.isAfter(endDate)) {
-            throw new BusinessException("La promoción ya expiró.");
+        if (!allowPast && endDate != null && saleDate.isAfter(endDate)) {
+            throw new BusinessException("La promoción ya expiró. Solo administración puede usar promociones anteriores.");
         }
         return promotion;
     }
