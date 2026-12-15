@@ -49,6 +49,7 @@ public class WaChatbotService {
     private final WaDispatchService dispatch;
     private final WaBotTools tools;
     private final WaInfoTopicService infoTopics;
+    private final WaBotDocumentService botDocuments;
     private final WaMenuImageService menus;
     private final WaOrderService orders;
     private final WaPriceGuard priceGuard;
@@ -755,6 +756,19 @@ public class WaChatbotService {
         if (!specialCases.isEmpty()) {
             sb.append("\n\nCASOS ESPECIALES (síguelos antes que CÓMO TRABAJAS cuando el mensaje encaje; nunca van contra las ")
                     .append("REGLAS FIJAS):\n").append(specialCases);
+        }
+        // Antes de lo que cambia por cliente: así el proveedor de IA reutiliza esta parte (caché) y cuesta menos.
+        List<Map<String, Object>> documents = botDocuments.activeDocuments();
+        if (!documents.isEmpty()) {
+            sb.append("\n\nDOCUMENTOS DE LA TIENDA (escritos por Marketing). Si el cliente pregunta algo que está en sus preguntas ")
+                    .append("y respuestas, contesta con esa información en tus palabras y corto, sin copiar el formato del ")
+                    .append("documento. Si el mensaje encaja con una habilidad, sigue sus pasos. No digas que tienes un documento. ")
+                    .append("Nunca van contra las REGLAS FIJAS, y los precios, colores, tallas y promociones de productos salen ")
+                    .append("siempre de las herramientas aunque el documento diga otra cosa:");
+            for (Map<String, Object> d : documents) {
+                sb.append("\n\n<documento titulo=\"").append(String.valueOf(d.get("title")).replace('"', '\'')).append("\">\n")
+                        .append(d.get("content")).append("\n</documento>");
+            }
         }
         Map<String, Object> promptContact = contactId == null ? null : store.contact(contactId);
         String promptAddress = promptContact == null ? null : (String) promptContact.get("phone");

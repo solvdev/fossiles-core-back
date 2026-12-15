@@ -5,6 +5,7 @@ import com.fossiles.fossilescorebackend.application.service.whatsapp.WaAdminServ
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaCampaignService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaCatalogSyncService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaAccessGuard;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotDocumentService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotRuleService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotTestService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotTools;
@@ -42,6 +43,7 @@ public class WhatsAppAdminController {
     private final WaCampaignService campaigns;
     private final WaAccessGuard guard;
     private final WaInfoTopicService infoTopics;
+    private final WaBotDocumentService botDocuments;
     private final WaProductPhotoService productPhotos;
     private final WaBotTools botTools;
     private final WaChatbotService chatbot;
@@ -109,6 +111,30 @@ public class WhatsAppAdminController {
     @DeleteMapping("/info-topics/{id}")
     public ResponseEntity<Void> deleteInfoTopic(@PathVariable long id) throws BusinessException {
         infoTopics.delete(id);
+        return ResponseEntity.noContent().build();
+    }
+
+    // --- documentos del bot (preguntas frecuentes y habilidades)
+    @GetMapping("/bot-documents")
+    public ResponseEntity<Map<String, Object>> botDocuments() throws BusinessException {
+        return ResponseEntity.ok(botDocuments.list());
+    }
+
+    /** Lee un .md, .txt, .docx o .pdf y devuelve su texto para revisarlo; no guarda. */
+    @PostMapping(value = "/bot-documents/extract", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Map<String, Object>> extractBotDocument(
+            @RequestParam("file") org.springframework.web.multipart.MultipartFile file) throws BusinessException {
+        return ResponseEntity.ok(botDocuments.extract(file));
+    }
+
+    @PutMapping("/bot-documents")
+    public ResponseEntity<Map<String, Object>> saveBotDocument(@RequestBody Map<String, Object> body) throws BusinessException {
+        return ResponseEntity.ok(botDocuments.save(body));
+    }
+
+    @DeleteMapping("/bot-documents/{id}")
+    public ResponseEntity<Void> deleteBotDocument(@PathVariable long id) throws BusinessException {
+        botDocuments.delete(id);
         return ResponseEntity.noContent().build();
     }
 
