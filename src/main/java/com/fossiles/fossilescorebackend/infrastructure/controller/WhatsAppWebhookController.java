@@ -13,6 +13,7 @@ import com.fossiles.fossilescorebackend.application.service.whatsapp.WaStore;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WhatsAppCloudClient;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -49,6 +50,13 @@ public class WhatsAppWebhookController {
     private final WaBotTools botTools;
     private final WaSocialInboundService socialInbound;
     private final WaMediaService media;
+
+    /**
+     * Solo en pruebas: a dónde mandar una garantía que no está en esta base. La plantilla «factura_garantia» salió en
+     * producción con el botón apuntando a coretest; así esos botones ya enviados abren la factura. Vacío en producción.
+     */
+    @Value("${WA_WARRANTY_FALLBACK_URL:}")
+    private String warrantyFallbackUrl;
 
     @GetMapping("/webhook")
     public ResponseEntity<String> verify(
@@ -134,6 +142,11 @@ public class WhatsAppWebhookController {
     public ResponseEntity<String> warranty(@PathVariable String token) {
         String html = publicPage.warrantyHtml(token);
         if (html == null) {
+            if (!warrantyFallbackUrl.isBlank() && token.matches("[a-f0-9]{16,64}")) {
+                return ResponseEntity.status(HttpStatus.FOUND)
+                        .location(java.net.URI.create(warrantyFallbackUrl.trim() + "/api/public/whatsapp/garantia/" + token))
+                        .build();
+            }
             return ResponseEntity.status(HttpStatus.NOT_FOUND).contentType(MediaType.TEXT_HTML)
                     .body("<html><body style=\"font-family:sans-serif;padding:40px\">Enlace no válido.</body></html>");
         }
