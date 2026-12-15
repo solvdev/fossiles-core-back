@@ -70,6 +70,12 @@ public class KioskCashCloseReportResponse {
         private BigDecimal card2InvoiceAmount;
         private BigDecimal card2VoucherAmount;
         private BigDecimal card2VoucherDifference;
+        private BigDecimal card3InvoiceAmount;
+        private BigDecimal card3VoucherAmount;
+        private BigDecimal card3VoucherDifference;
+        private BigDecimal card4InvoiceAmount;
+        private BigDecimal card4VoucherAmount;
+        private BigDecimal card4VoucherDifference;
         /** Texto legible de diferencias de voucher, si aplica. */
         private String voucherDifferenceNote;
     }
