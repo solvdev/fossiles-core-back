@@ -10,6 +10,7 @@ Rama `feature/remarketing-chatbot-demo`. Estos son todos los SQL que necesita el
 | 2 | `02-despues-verificar.sql` | Después del 1 (o del deploy) | Solo lectura. Debe dar 10 tablas, `pausa_asesora = 1`, `bloqueo = 1`, `indice_unico = 1`, 2 permisos, al menos 1 rol y modo `OFF`. |
 | 5 | `05-codigo-unico-y-descuentos-programados.sql` | **Antes** del back que trae el código único | El código pasa a ser del cliente (`wa_contact.customer_code`, uno por celular; los clientes que ya compraron se quedan con el de su primera venta), quita el índice único de `wa_warranty.code` y crea `wa_code_discount` / `wa_code_discount_target` (descuentos programados por fechas). Sin correrlo, el back sigue generando un código por venta. |
 | 6 | `06-anio-de-nacimiento.sql` | **Antes** del back que guarda el año | Agrega `wa_contact.birth_year` (año de nacimiento, para llevar registro de edades). Sin correrlo, el back sigue funcionando y solo no guarda el año. |
+| 7 | `07-reclamos-de-garantia.sql` | **Antes** del back que registra reclamos | Crea `wa_warranty_claim` (reclamos de garantía atendidos en kiosco). Sin correrlo, Garantías sigue igual y no aparece «Registrar reclamo». |
 
 Los dos se pueden correr más de una vez sin problema (en local y fosstest basta volver a correr el 1 para tomar lo nuevo): el 1 usa `IF NOT EXISTS` y `NOT EXISTS`, todo dentro de `BEGIN … COMMIT`.
 Si el back sube sin el script 1, el módulo queda apagado y el resto del sistema funciona igual.
