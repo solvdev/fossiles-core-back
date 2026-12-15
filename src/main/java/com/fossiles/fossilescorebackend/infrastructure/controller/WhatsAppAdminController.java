@@ -120,7 +120,7 @@ public class WhatsAppAdminController {
         return ResponseEntity.ok(botDocuments.list());
     }
 
-    /** Lee un .md, .txt, .docx o .pdf y devuelve su texto para revisarlo; no guarda. */
+    /** Lee un Excel, .docx, .pdf, .md o .txt y devuelve su texto para revisarlo; no guarda. */
     @PostMapping(value = "/bot-documents/extract", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<Map<String, Object>> extractBotDocument(
             @RequestParam("file") org.springframework.web.multipart.MultipartFile file) throws BusinessException {

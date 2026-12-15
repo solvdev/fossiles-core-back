@@ -6,6 +6,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.text.PDFTextStripper;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.DataFormatter;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.apache.poi.xwpf.usermodel.IBodyElement;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.poi.xwpf.usermodel.XWPFParagraph;
@@ -79,6 +85,8 @@ public class WaBotDocumentService {
         String name = file.getOriginalFilename() == null ? "documento" : file.getOriginalFilename().replaceAll("^.*[/\\\\]", "");
         String lower = name.toLowerCase(Locale.ROOT);
         String text;
+        List<String> skippedSheets = new ArrayList<>();
+        boolean excel = lower.endsWith(".xlsx") || lower.endsWith(".xls");
         try {
             byte[] bytes = file.getBytes();
             if (lower.endsWith(".md") || lower.endsWith(".markdown") || lower.endsWith(".txt")) {
@@ -87,14 +95,20 @@ public class WaBotDocumentService {
                 text = docxText(bytes);
             } else if (lower.endsWith(".pdf")) {
                 text = pdfText(bytes);
+            } else if (excel) {
+                text = excelText(bytes, skippedSheets);
             } else {
-                throw new BusinessException("Sube un archivo .md, .txt, .docx o .pdf.");
+                throw new BusinessException("Sube un archivo Excel, Word (.docx), .pdf, .md o .txt.");
             }
         } catch (IOException | RuntimeException ex) {
             log.warn("WhatsApp: no se pudo leer el documento del bot: {}", ex.getMessage());
             throw new BusinessException("No se pudo leer «" + name + "». Revisa que no esté dañado ni tenga contraseña.");
         }
         text = tidy(text);
+        if (text.isEmpty() && excel) {
+            throw new BusinessException("«" + name + "» necesita una fila de encabezados con «Pregunta» y «Respuesta» (y «Categoría» "
+                    + "si quieres agruparlas). Para habilidades: «Habilidad», «Cuándo» y «Pasos».");
+        }
         if (text.isEmpty()) {
             throw new BusinessException("«" + name + "» no tiene texto que se pueda leer. Si es un PDF escaneado, pásalo a Word o a .md.");
         }
@@ -102,6 +116,9 @@ public class WaBotDocumentService {
         out.put("title", cut(name.replaceAll("\\.[^.]+$", "").replaceAll("[_-]+", " ").trim(), 120));
         out.put("file_name", cut(name, 255));
         out.put("content", text);
+        // Excel ya sale con el formato de la plantilla (una fila = una entrada): la pantalla no tiene que adivinar.
+        out.put("structured", excel);
+        out.put("skippedSheets", skippedSheets);
         return out;
     }
 
@@ -226,6 +243,88 @@ public class WaBotDocumentService {
     private static int headingLevel(String style) {
         String digits = style.replaceAll("\\D", "");
         return digits.isEmpty() ? 1 : Math.max(1, Math.min(6, digits.charAt(0) - '0'));
+    }
+
+    /**
+     * Excel: en cada hoja busca la fila de encabezados («Pregunta» y «Respuesta», o «Habilidad»); cada fila siguiente es una
+     * entrada. «Categoría» agrupa. Las hojas sin esos encabezados (resúmenes, gráficas) no se usan y se anotan.
+     */
+    static String excelText(byte[] bytes, List<String> skippedSheets) throws IOException {
+        DataFormatter format = new DataFormatter(Locale.forLanguageTag("es-GT"));
+        format.setUseCachedValuesForFormulaCells(true);
+        StringBuilder sb = new StringBuilder();
+        try (Workbook book = WorkbookFactory.create(new ByteArrayInputStream(bytes))) {
+            for (Sheet sheet : book) {
+                Map<Integer, String> headers = null;
+                int title = -1;
+                int answer = -1;
+                int category = -1;
+                String section = null;
+                String lastCategory = "";
+                for (Row row : sheet) {
+                    if (headers == null) {
+                        Map<Integer, String> cells = new LinkedHashMap<>();
+                        for (Cell cell : row) {
+                            String value = format.formatCellValue(cell).trim();
+                            if (!value.isEmpty()) {
+                                cells.put(cell.getColumnIndex(), value);
+                            }
+                        }
+                        int question = column(cells, "pregunta");
+                        int reply = column(cells, "respuesta");
+                        int skill = column(cells, "habilidad");
+                        if (question >= 0 && reply >= 0 && question != reply) {
+                            title = question;
+                            answer = reply;
+                        } else if (skill >= 0 && cells.size() > 1) {
+                            title = skill;
+                        } else {
+                            continue;
+                        }
+                        category = column(cells, "categoria");
+                        headers = cells;
+                        continue;
+                    }
+                    String name = format.formatCellValue(row.getCell(title)).replaceAll("\\s+", " ").trim();
+                    String body;
+                    if (answer >= 0) {
+                        body = format.formatCellValue(row.getCell(answer)).trim();
+                    } else {
+                        List<String> parts = new ArrayList<>();
+                        for (Map.Entry<Integer, String> h : headers.entrySet()) {
+                            String key = WaPriceGuard.normalize(h.getValue());
+                            String value = format.formatCellValue(row.getCell(h.getKey())).trim();
+                            if (h.getKey() != title && h.getKey() != category && !value.isEmpty() && !key.isEmpty()
+                                    && !key.equals("no") && !key.equals("n")) {
+                                parts.add(h.getValue() + ": " + value);
+                            }
+                        }
+                        body = String.join("\n", parts);
+                    }
+                    if (name.isEmpty() && body.isEmpty()) {
+                        continue;
+                    }
+                    String group = category < 0 ? "" : format.formatCellValue(row.getCell(category)).replaceAll("\\s+", " ").trim();
+                    lastCategory = group.isEmpty() ? lastCategory : group; // celdas combinadas: solo la primera trae el texto
+                    String heading = answer < 0 ? "Habilidades" : lastCategory.isEmpty() ? "Preguntas frecuentes" : lastCategory;
+                    if (!heading.equals(section)) {
+                        sb.append("# ").append(heading).append("\n\n");
+                        section = heading;
+                    }
+                    sb.append("## ").append(name).append('\n').append(body.replaceAll("(?m)^#{1,2}\\s+", "### ")).append("\n\n");
+                }
+                if (headers == null && sheet.getPhysicalNumberOfRows() > 0) {
+                    skippedSheets.add(sheet.getSheetName());
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    /** Columna cuyo encabezado empieza con la palabra («Preguntas», «Respuesta sugerida»), o -1. */
+    private static int column(Map<Integer, String> cells, String word) {
+        return cells.entrySet().stream().filter(e -> WaPriceGuard.normalize(e.getValue()).startsWith(word))
+                .map(Map.Entry::getKey).findFirst().orElse(-1);
     }
 
     private static String pdfText(byte[] bytes) throws IOException {
