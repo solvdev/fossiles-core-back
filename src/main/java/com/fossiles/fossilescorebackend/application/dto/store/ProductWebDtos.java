@@ -68,7 +68,7 @@ public final class ProductWebDtos {
         @Size(max = 150, message = "El nombre web admite hasta 150 caracteres")
         private String webName;
 
-        @Size(max = 20, message = "Departamento inválido")
+        @Size(max = 20, message = "Categoría inválida")
         private String department;
 
         @Size(max = 40, message = "La sección admite hasta 40 caracteres")
