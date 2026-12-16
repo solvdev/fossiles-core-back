@@ -20,7 +20,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 
-/** Gestor de la tienda en línea. Usa los permisos de Marketing > WhatsApp, los mismos de «Fotos por color». */
+/** Gestor de la tienda en línea. Usa los permisos de Marketing > WhatsApp, los mismos de las fotos por color. */
 @RestController
 @RequestMapping("/api/product-web")
 @RequiredArgsConstructor

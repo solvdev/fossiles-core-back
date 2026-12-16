@@ -78,7 +78,7 @@ class ProductWebServiceTest {
     void listaLoQueLeFaltaACadaProducto() throws Exception {
         List<ProductWebRow> rows = service.list();
         assertThat(rows).extracting(ProductWebRow::getCode).containsExactly("T-1", "T-2");
-        assertThat(rows.get(0).getMissing()).containsExactly("el departamento", "la sección");
+        assertThat(rows.get(0).getMissing()).containsExactly("la categoría", "la sección");
         assertThat(rows.get(0).getColors()).extracting("name").containsExactly("Café", "Negro", "Color inventado");
         assertThat(rows.get(0).getColors()).extracting("known").containsExactly(true, true, false);
         assertThat(rows.get(1).getMissing()).contains("una foto");
@@ -102,7 +102,7 @@ class ProductWebServiceTest {
     @Test
     void noPublicaIncompletos() throws Exception {
         assertThatThrownBy(() -> service.save(giorgio, request(true, null, null, null)))
-                .isInstanceOf(BusinessException.class).hasMessageContaining("el departamento");
+                .isInstanceOf(BusinessException.class).hasMessageContaining("la categoría");
         assertThatThrownBy(() -> service.save(giorgio, request(false, "NINOS", "billeteras", null)))
                 .isInstanceOf(BusinessException.class).hasMessageContaining("sección");
         assertThatThrownBy(() -> service.save(giorgio, request(true, "CABALLEROS", "billeteras", List.of("Café", "Negro"))))

@@ -28,13 +28,13 @@ import java.util.stream.Collectors;
 
 /**
  * Gestor de la tienda en línea (Marketing > Tienda en línea): qué se publica, en qué sección y con qué colores.
- * Las fotos son las de «Fotos por color» del bot: se suben una sola vez y sirven para los dos.
+ * Las fotos por color se manejan ahí mismo (WaProductPhotoService) y son las que manda el bot.
  */
 @Service
 @RequiredArgsConstructor
 public class ProductWebService {
 
-    /** Secciones de cada departamento: las mismas del menú de la tienda (fossiles-tienda/src/catalog/types.ts). */
+    /** Secciones de cada categoría (department): las mismas del menú de la tienda (fossiles-tienda/src/catalog/types.ts). */
     static final Map<String, Set<String>> SECTIONS = Map.of(
             "DAMAS", Set.of("billeteras", "bolsos", "cinchos", "cosmetiqueras", "monederos", "maletines", "accesorios"),
             "CABALLEROS", Set.of("cinchos", "billeteras", "portachequeras", "tarjeteros", "maletines", "accesorios"),
@@ -47,13 +47,14 @@ public class ProductWebService {
     private final WaBotRuleService rules;
     private final WaAccessGuard guard;
 
-    /** Productos que se pueden vender en la web (sin los de Entrecueros ni de otras marcas) y los que ya tienen ficha. */
+    /** Productos que se pueden vender en la web (sin los de Entrecueros ni de otras marcas) y los que ya tienen ficha o fotos. */
     @Transactional(readOnly = true)
     public List<ProductWebRow> list() throws BusinessException {
         guard.assertCanView();
         List<Map<String, Object>> found = jdbc.queryForList("SELECT p.id, COALESCE(c.name, '') AS category FROM product p "
                 + "LEFT JOIN product_category c ON c.id = p.category_id "
-                + "WHERE EXISTS (SELECT 1 FROM product_web w WHERE w.product_id = p.id) OR (" + rules.compiled().active() + ") "
+                + "WHERE EXISTS (SELECT 1 FROM product_web w WHERE w.product_id = p.id) "
+                + "OR EXISTS (SELECT 1 FROM wa_product_photo f WHERE f.product_id = p.id) OR (" + rules.compiled().active() + ") "
                 + "ORDER BY p.name, p.code");
         Map<Long, String> categories = new HashMap<>();
         List<Long> ids = new ArrayList<>();
@@ -75,10 +76,10 @@ public class ProductWebService {
         String section = blankToNull(req.getSection());
         section = section == null ? null : section.toLowerCase(Locale.ROOT);
         if (department != null && !SECTIONS.containsKey(department)) {
-            throw new BusinessException("Departamento inválido.");
+            throw new BusinessException("Categoría inválida.");
         }
         if (section != null && (department == null || !SECTIONS.get(department).contains(section))) {
-            throw new BusinessException("Esa sección no existe en el departamento elegido.");
+            throw new BusinessException("Esa sección no existe en la categoría elegida.");
         }
 
         ProductWebEntity web = productWebRepository.findByProductId(productId)
@@ -188,7 +189,7 @@ public class ProductWebService {
             out.add("el precio");
         }
         if (web == null || web.getDepartment() == null) {
-            out.add("el departamento");
+            out.add("la categoría");
         }
         if (web == null || web.getSection() == null) {
             out.add("la sección");
