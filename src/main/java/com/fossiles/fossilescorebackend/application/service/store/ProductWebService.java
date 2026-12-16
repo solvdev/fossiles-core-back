@@ -173,7 +173,7 @@ public class ProductWebService {
                     .webGroup(web == null ? null : web.getWebGroup())
                     .description(web == null ? null : web.getDescription())
                     .sortOrder(web == null || web.getSortOrder() == null ? 0 : web.getSortOrder())
-                    .generalPhotos(photo.general().size()).colors(colors)
+                    .generalPhotos(photo.general().size()).referencePhoto(photo.reference()).colors(colors)
                     .missing(missing(product, web, photo)).build());
         }
         return out;

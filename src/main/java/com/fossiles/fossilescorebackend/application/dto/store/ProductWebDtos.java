@@ -40,6 +40,8 @@ public final class ProductWebDtos {
         private String description;
         private Integer sortOrder;
         private Integer generalPhotos;
+        /** true = la foto es la de referencia del producto: todavía no tiene fotos propias. */
+        private Boolean referencePhoto;
         private List<ColorRow> colors;
         /** Lo que impide publicarlo, en palabras («una foto», «la sección»). Vacío = se puede publicar. */
         private List<String> missing;

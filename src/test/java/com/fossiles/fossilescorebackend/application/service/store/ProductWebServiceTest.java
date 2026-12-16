@@ -100,6 +100,22 @@ class ProductWebServiceTest {
     }
 
     @Test
+    void sinFotosPropiasUsaLaDeReferencia() throws Exception {
+        jdbc.update("UPDATE product SET image_url = 'https://x/ref.jpg'");
+        ProductWebRow saved = service.save(sinFoto, request(true, "CABALLEROS", "billeteras", null));
+        assertThat(saved.getCover()).isEqualTo("https://x/ref.jpg");
+        assertThat(saved.getReferencePhoto()).isTrue();
+        CatalogProduct seen = catalog.getCatalog().getProducts().get(0);
+        assertThat(seen.getColors()).isEmpty();
+        assertThat(seen.getImages()).extracting("url").containsExactly("https://x/ref.jpg");
+
+        photo(sinFoto, "Negro", "https://x/propia.jpg", 1);
+        ProductWebRow own = service.list().stream().filter(r -> r.getProductId() == sinFoto).findFirst().orElseThrow();
+        assertThat(own.getCover()).isEqualTo("https://x/propia.jpg");
+        assertThat(own.getReferencePhoto()).isFalse();
+    }
+
+    @Test
     void noPublicaIncompletos() throws Exception {
         assertThatThrownBy(() -> service.save(giorgio, request(true, null, null, null)))
                 .isInstanceOf(BusinessException.class).hasMessageContaining("la categoría");
