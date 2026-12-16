@@ -378,6 +378,22 @@ public class OnlineSaleController {
         return ResponseEntity.ok(body);
     }
 
+    /** {@code warehouses}: { "idLínea": "DEVOLUCIONES" | "BODEGA_PT" } que eligió el usuario; opcional. */
+    private static Map<Long, String> parseWarehouses(Object raw) throws BusinessException {
+        Map<Long, String> out = new LinkedHashMap<>();
+        if (raw instanceof Map<?, ?> map) {
+            for (Map.Entry<?, ?> e : map.entrySet()) {
+                if (e.getValue() == null) continue;
+                try {
+                    out.put(Long.valueOf(String.valueOf(e.getKey())), e.getValue().toString());
+                } catch (NumberFormatException ex) {
+                    throw new BusinessException("Línea de venta inválida: " + e.getKey());
+                }
+            }
+        }
+        return out;
+    }
+
     /**
      * Nuevo flujo correcto:
      * 1. Bodega PT revisa inventario para cada venta seleccionada.
@@ -397,7 +413,7 @@ public class OnlineSaleController {
 
         List<Long> saleIds = saleIdInts.stream().map(Integer::longValue).toList();
         OnlineSaleProductionOrderService.FulfillmentResult fulfillment =
-                onlineSaleProductionOrderService.processWithInventoryCheck(saleIds);
+                onlineSaleProductionOrderService.processWithInventoryCheck(saleIds, parseWarehouses(request.get("warehouses")));
 
         // Generar materiales para las OPs creadas (tareas se generan aparte desde Centro / plan del dia)
         // Regla: crear OP no debe asignar mesas automáticamente.

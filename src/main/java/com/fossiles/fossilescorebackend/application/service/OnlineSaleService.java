@@ -246,6 +246,29 @@ public class OnlineSaleService {
         return toResponse(saved);
     }
 
+    /**
+     * De dónde sale una línea tomada de inventario: la bodega elegida al revisar la venta y, si no se eligió,
+     * Devoluciones primero. La otra bodega solo completa lo que falte. Las piezas producidas para la venta no
+     * usan esta regla: entran a Bodega PT y salen de ahí.
+     */
+    static ProductInventoryService.DispatchSource stockLineSource(OnlineSaleItemEntity item) {
+        return item != null && OnlineSaleItemEntity.WAREHOUSE_PT.equals(item.getDispatchWarehouse())
+                ? ProductInventoryService.DispatchSource.PT_FIRST
+                : ProductInventoryService.DispatchSource.RETURNS_FIRST;
+    }
+
+    /** Texto para el kardex que explica por qué la línea salió de esa bodega. */
+    static String stockLineSourceNote(OnlineSaleItemEntity item) {
+        String chosen = item != null ? item.getDispatchWarehouse() : null;
+        if (OnlineSaleItemEntity.WAREHOUSE_PT.equals(chosen)) {
+            return " · el usuario eligió Bodega PT";
+        }
+        if (OnlineSaleItemEntity.WAREHOUSE_RETURNS.equals(chosen)) {
+            return " · el usuario eligió Devoluciones";
+        }
+        return " · venta en línea: sale primero de Devoluciones";
+    }
+
     // ─── Qué se puede editar ────────────────────────────────────────
 
     /** Estados en los que la venta ya salió (o se cerró): productos y fecha ya no cambian. */

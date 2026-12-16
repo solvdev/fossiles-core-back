@@ -99,7 +99,7 @@ public class ProductInventoryService {
      * De qué bodega se descuenta primero una salida. Las piezas hechas a pedido (OPL, OPCK, OPI, OPC)
      * entran a Bodega PT al recibirse, así que su salida debe salir de PT; si se descontara
      * Devoluciones, PT quedaría con la pieza de más y Devoluciones con una de menos. El stock libre y
-     * los cambios de venta en línea consumen Devoluciones primero.
+     * las ventas en línea tomadas de inventario consumen Devoluciones primero.
      */
     public enum DispatchSource {
         RETURNS_FIRST,
