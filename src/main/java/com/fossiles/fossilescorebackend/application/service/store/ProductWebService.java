@@ -1,6 +1,7 @@
 package com.fossiles.fossilescorebackend.application.service.store;
 
 import com.fossiles.fossilescorebackend.application.dto.store.ProductWebDtos.ColorRow;
+import com.fossiles.fossilescorebackend.application.dto.store.ProductWebDtos.DiscountRequest;
 import com.fossiles.fossilescorebackend.application.dto.store.ProductWebDtos.ProductWebRequest;
 import com.fossiles.fossilescorebackend.application.dto.store.ProductWebDtos.ProductWebRow;
 import com.fossiles.fossilescorebackend.application.dto.store.ProductWebDtos.PublishRequest;
@@ -18,6 +19,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -93,6 +95,13 @@ public class ProductWebService {
         web.setDescription(blankToNull(req.getDescription()));
         web.setSortOrder(req.getSortOrder() != null ? req.getSortOrder() : 0);
         web.setHiddenColors(StorePhotoService.joinHidden(req.getHiddenColors()));
+        try {
+            web.setVideoUrl(StoreWebRules.normalizeVideo(req.getVideoUrl()));
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException(e.getMessage());
+        }
+        web.setMeasures(blankToNull(req.getMeasures()));
+        web.setDiscountPercent(percentOrNull(req.getDiscountPercent()));
         web.setUpdatedBy(guard.currentUserId());
 
         if (web.getPublished()) {
@@ -134,6 +143,49 @@ public class ProductWebService {
         return PublishResponse.builder().changed(changed).skipped(skipped).build();
     }
 
+    /** Pone (o quita, con 0) el descuento web a todos, a una categoría, a una sección o a los elegidos. Devuelve cuántos cambió. */
+    @Transactional(rollbackFor = Exception.class)
+    public int discount(DiscountRequest req) throws BusinessException {
+        guard.assertCanEdit();
+        String scope = upper(req.getScope());
+        String department = upper(req.getDepartment());
+        String section = blankToNull(req.getSection());
+        List<ProductWebEntity> targets;
+        switch (scope == null ? "" : scope) {
+            case "ALL" -> targets = productWebRepository.findByPublishedTrue();
+            case "DEPARTMENT" -> {
+                if (department == null || !SECTIONS.containsKey(department)) throw new BusinessException("Elige la categoría.");
+                targets = productWebRepository.findAll().stream().filter(w -> department.equals(w.getDepartment())).toList();
+            }
+            case "SECTION" -> {
+                if (department == null || section == null || !SECTIONS.getOrDefault(department, Set.of()).contains(section.toLowerCase(Locale.ROOT))) {
+                    throw new BusinessException("Elige la categoría y la sección.");
+                }
+                String s = section.toLowerCase(Locale.ROOT);
+                targets = productWebRepository.findAll().stream()
+                        .filter(w -> department.equals(w.getDepartment()) && s.equals(w.getSection())).toList();
+            }
+            case "PRODUCTS" -> {
+                if (req.getProductIds() == null || req.getProductIds().isEmpty()) throw new BusinessException("Elige al menos un producto.");
+                targets = productWebRepository.findByProductIdIn(req.getProductIds());
+            }
+            default -> throw new BusinessException("Elige a qué productos aplicar el descuento.");
+        }
+        BigDecimal percent = percentOrNull(req.getPercent());
+        int changed = 0;
+        for (ProductWebEntity web : targets) {
+            if (java.util.Objects.equals(web.getDiscountPercent() == null ? null : web.getDiscountPercent().stripTrailingZeros(),
+                    percent == null ? null : percent.stripTrailingZeros())) {
+                continue;
+            }
+            web.setDiscountPercent(percent);
+            web.setUpdatedBy(guard.currentUserId());
+            productWebRepository.save(web);
+            changed++;
+        }
+        return changed;
+    }
+
     // ─── Internos ───────────────────────────────────────────────────
 
     private List<ProductWebRow> rows(List<Long> ids, Map<Long, String> categories) {
@@ -163,7 +215,7 @@ public class ProductWebService {
             out.add(ProductWebRow.builder()
                     .productId(id).code(product.getCode()).name(product.getName())
                     .category(categories.get(id))
-                    .price(product.getSalePrice()).salePrice(StoreCatalogService.discountedPrice(product))
+                    .price(product.getSalePrice()).salePrice(StoreCatalogService.storePrice(product, web))
                     .cover(cover)
                     .published(web != null && Boolean.TRUE.equals(web.getPublished()))
                     .featured(web != null && Boolean.TRUE.equals(web.getFeatured()))
@@ -173,6 +225,9 @@ public class ProductWebService {
                     .webGroup(web == null ? null : web.getWebGroup())
                     .description(web == null ? null : web.getDescription())
                     .sortOrder(web == null || web.getSortOrder() == null ? 0 : web.getSortOrder())
+                    .videoUrl(web == null ? null : web.getVideoUrl())
+                    .measures(web == null ? null : web.getMeasures())
+                    .discountPercent(web == null ? null : web.getDiscountPercent())
                     .generalPhotos(photo.general().size()).referencePhoto(photo.reference()).colors(colors)
                     .missing(missing(product, web, photo)).build());
         }
@@ -200,6 +255,10 @@ public class ProductWebService {
             out.add("un color visible");
         }
         return out;
+    }
+
+    private static BigDecimal percentOrNull(BigDecimal value) {
+        return value == null || value.signum() <= 0 ? null : value.setScale(2, java.math.RoundingMode.HALF_UP);
     }
 
     private static String upper(String value) {

@@ -1,6 +1,8 @@
 package com.fossiles.fossilescorebackend.application.service.store;
 
+import com.fossiles.fossilescorebackend.application.dto.store.ProductWebDtos.DiscountRequest;
 import com.fossiles.fossilescorebackend.application.dto.store.ProductWebDtos.ProductWebRequest;
+import com.fossiles.fossilescorebackend.application.dto.store.StoreSiteDtos.Slide;
 import com.fossiles.fossilescorebackend.application.dto.store.ProductWebDtos.ProductWebRow;
 import com.fossiles.fossilescorebackend.application.dto.store.ProductWebDtos.PublishRequest;
 import com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.CatalogProduct;
@@ -10,6 +12,10 @@ import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotRuleSe
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductWebRepository;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.StoreLocationRepository;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.StoreSectionImageRepository;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.StoreSettingRepository;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.StoreSlideRepository;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,6 +26,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -48,9 +55,18 @@ class ProductWebServiceTest {
     private ProductRepository products;
     @Autowired
     private ProductWebRepository webs;
+    @Autowired
+    private StoreSlideRepository slideRepo;
+    @Autowired
+    private StoreSectionImageRepository sectionRepo;
+    @Autowired
+    private StoreLocationRepository locationRepo;
+    @Autowired
+    private StoreSettingRepository settingRepo;
 
     private ProductWebService service;
     private StoreCatalogService catalog;
+    private StoreSiteService site;
     private long giorgio;
     private long sinFoto;
 
@@ -63,7 +79,8 @@ class ProductWebServiceTest {
                 "COALESCE(p.sale_price, 0) > 0", "", "", "", List.of(), List.of(), 0));
         StorePhotoService photos = new StorePhotoService(jdbc);
         service = new ProductWebService(jdbc, products, webs, photos, rules, mock(WaAccessGuard.class));
-        catalog = new StoreCatalogService(webs, products, photos);
+        site = new StoreSiteService(slideRepo, sectionRepo, locationRepo, settingRepo, mock(WaAccessGuard.class));
+        catalog = new StoreCatalogService(webs, products, photos, site);
 
         giorgio = product("T-1", "Billetera Giorgio");
         sinFoto = product("T-2", "Billetera sin foto");
@@ -131,8 +148,51 @@ class ProductWebServiceTest {
         assertThat(result.getSkipped()).singleElement().asString().contains("T-2").contains("una foto");
     }
 
+    @Test
+    void videoMedidasYDescuentoWebLleganALaPagina() throws Exception {
+        jdbc.update("UPDATE product SET sale_price = 375");
+        ProductWebRequest req = request(true, "CABALLEROS", "billeteras", null);
+        req.setVideoUrl("<iframe width=\"560\" src=\"https://www.youtube.com/embed/dQw4w9WgXcQ?si=abc\" allowfullscreen></iframe>");
+        req.setMeasures("Alto 9 cm\nAncho 11 cm");
+        req.setDiscountPercent(new BigDecimal("15"));
+        ProductWebRow saved = service.save(giorgio, req);
+        assertThat(saved.getVideoUrl()).isEqualTo("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ");
+        assertThat(saved.getSalePrice()).isEqualByComparingTo("319");
+
+        CatalogProduct seen = catalog.getCatalog().getProducts().get(0);
+        assertThat(seen.getVideoUrl()).isEqualTo("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ");
+        assertThat(seen.getMeasures()).contains("Ancho 11 cm");
+        assertThat(seen.getSalePrice()).isEqualByComparingTo("319");
+
+        req.setVideoUrl("<script>alert(1)</script>");
+        assertThatThrownBy(() -> service.save(giorgio, req)).isInstanceOf(BusinessException.class).hasMessageContaining("video");
+
+        assertThat(service.discount(new DiscountRequest("SECTION", "CABALLEROS", "billeteras", null, BigDecimal.ZERO))).isEqualTo(1);
+        em.flush();
+        assertThat(catalog.getCatalog().getProducts().get(0).getSalePrice()).isNull();
+    }
+
+    @Test
+    void portadaYAjustesSoloLoValidoYActivo() throws Exception {
+        site.saveSlide(null, Slide.builder().imageUrl("https://s3/portada.jpg").linkUrl("/damas/bolsos").title("Navidad").build());
+        site.saveSlide(null, Slide.builder().imageUrl("https://s3/vieja.jpg").active(false).build());
+        assertThatThrownBy(() -> site.saveSlide(null, Slide.builder().imageUrl("javascript:alert(1)").build()))
+                .isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> site.saveSlide(null, Slide.builder().imageUrl("https://s3/a.jpg").linkUrl("javascript:x").build()))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("enlace");
+
+        site.saveSettings(Map.of("CART_ENABLED", "false", "SHIPPING_COST", "15"));
+        assertThatThrownBy(() -> site.saveSettings(Map.of("SHIPPING_COST", "mucho"))).isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> site.saveSettings(Map.of("OTRA_COSA", "x"))).isInstanceOf(BusinessException.class);
+        em.flush();
+
+        var content = catalog.getCatalog().getSite();
+        assertThat(content.getSlides()).extracting("title").containsExactly("Navidad");
+        assertThat(content.getSettings()).containsEntry("CART_ENABLED", "false").containsEntry("SHIPPING_COST", "15");
+    }
+
     private static ProductWebRequest request(boolean published, String department, String section, List<String> hidden) {
-        return new ProductWebRequest(published, false, null, department, section, null, null, 0, hidden);
+        return new ProductWebRequest(published, false, null, department, section, null, null, 0, hidden, null, null, null);
     }
 
     private long product(String code, String name) {
