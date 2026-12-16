@@ -238,7 +238,9 @@ public class WaAdminService {
     }
 
     /**
-     * Cola liviana para el aviso con sonido: quién espera asesor y cuándo escribió por última vez.
+     * Cola liviana para el aviso con sonido: quién espera asesor y cuándo escribió por última vez, y en «messages» los
+     * mensajes nuevos que el bot no va a contestar (bot_state vacío: está apagado en general, en esa red o en ese chat).
+     * «lastMessageId» es hasta dónde se leyó: la pantalla solo avisa de los mensajes con id mayor al de su vuelta anterior.
      * La consulta cada pocos segundos el navegador de quien tiene activado el aviso en Marketing > WhatsApp.
      */
     public Map<String, Object> advisorQueue() throws BusinessException {
@@ -250,9 +252,18 @@ public class WaAdminService {
                 + "ORDER BY c.last_inbound_at DESC NULLS LAST LIMIT 20");
         Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM wa_contact WHERE tags LIKE '%,REQUIERE_ASESOR,%' "
                 + "AND blocked_at IS NULL", Integer.class);
+        Long last = jdbc.queryForObject("SELECT COALESCE(MAX(id), 0) FROM wa_message", Long.class);
+        long lastId = last == null ? 0L : last;
+        // Solo entre los últimos 500 mensajes de la bitácora: se consulta cada pocos segundos y no debe recorrerla toda.
+        List<Map<String, Object>> messages = jdbc.queryForList("SELECT m.id AS message_id, m.contact_id, c.name, c.phone, "
+                + "m.body AS last_text, m.msg_type FROM wa_message m JOIN wa_contact c ON c.id = m.contact_id "
+                + "WHERE m.id > ? AND m.direction = 'IN' AND m.bot_state IS NULL AND c.blocked_at IS NULL "
+                + "AND COALESCE(c.tags, '') NOT LIKE '%,REQUIERE_ASESOR,%' ORDER BY m.id DESC LIMIT 20", lastId - 500);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("count", count == null ? 0 : count);
         out.put("items", items);
+        out.put("messages", messages);
+        out.put("lastMessageId", lastId);
         return out;
     }
 
