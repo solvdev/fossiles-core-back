@@ -137,6 +137,10 @@ public final class StoreDtos {
         @Size(max = 100)
         private String transactionId;
 
+        /** TARJETA (pagado con BAC, por omisión) o CONTRA_ENTREGA (se cobra al entregar). */
+        @Pattern(regexp = "TARJETA|CONTRA_ENTREGA", message = "Forma de pago inválida")
+        private String paymentMethod;
+
         @NotEmpty(message = "El pedido no tiene productos")
         @Size(max = 30, message = "El pedido admite hasta 30 líneas")
         @Valid
