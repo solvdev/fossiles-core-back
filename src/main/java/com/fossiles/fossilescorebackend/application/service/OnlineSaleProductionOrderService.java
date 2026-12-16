@@ -985,7 +985,7 @@ public class OnlineSaleProductionOrderService {
                 desc,
                 ProductInventoryService.REF_ONLINE_SALE_PREPARE,
                 saleItemId,
-                // Venta normal: Bodega PT primero. Un cambio usa la pieza que acaba de volver a Devoluciones.
+                // Venta normal: Bodega PT primero. Un cambio usa primero lo que ya esté recibido en Devoluciones.
                 OnlineSaleService.isExchangeSale(sale)
                         ? ProductInventoryService.DispatchSource.RETURNS_FIRST
                         : ProductInventoryService.DispatchSource.PT_FIRST);

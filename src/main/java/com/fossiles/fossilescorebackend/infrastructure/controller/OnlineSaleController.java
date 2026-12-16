@@ -3,12 +3,15 @@ package com.fossiles.fossilescorebackend.infrastructure.controller;
 import com.fossiles.fossilescorebackend.application.dto.request.OnlineSaleRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.OnlineSaleExchangeRequest;
 import com.fossiles.fossilescorebackend.application.dto.response.OnlineSaleDailySummaryResponse;
+import com.fossiles.fossilescorebackend.application.dto.request.OnlineSaleReturnReceptionRequest;
+import com.fossiles.fossilescorebackend.application.dto.response.OnlineSalePendingReturnResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.OnlineSaleReturnPrintResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.OnlineSaleResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.OnlineSaleVoidPreviewResponse;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.exception.ResourceNotFoundException;
 import com.fossiles.fossilescorebackend.application.service.OnlineSaleProductionOrderService;
+import com.fossiles.fossilescorebackend.application.service.OnlineSaleReturnReceptionService;
 import com.fossiles.fossilescorebackend.application.service.OnlineSalesReadCache;
 import com.fossiles.fossilescorebackend.application.service.OnlineSaleService;
 import com.fossiles.fossilescorebackend.application.service.ProductionTaskGenerationService;
@@ -41,6 +44,7 @@ public class OnlineSaleController {
     private final ProductionOrderItemRepository productionOrderItemRepository;
     private final SmartMaterialRequestService smartMaterialRequestService;
     private final OnlineSalesReadCache readCache;
+    private final OnlineSaleReturnReceptionService returnReceptionService;
     private final ProductionTaskGenerationService productionTaskGenerationService;
 
     // ─── CRUD ───────────────────────────────────────────────────────
@@ -232,6 +236,9 @@ public class OnlineSaleController {
                     row.put("exchangeShipmentNumber", e.getExchangeShipmentNumber());
                     row.put("returnReason", e.getReturnReason());
                     row.put("itemCondition", e.getItemCondition());
+                    row.put("receptionStatus", e.getReceptionStatus());
+                    row.put("receivedAt", e.getReceivedAt());
+                    row.put("receptionNotes", e.getReceptionNotes());
                     row.put("createdAt", e.getCreatedAt());
                     row.put("createdBy", e.getCreatedBy());
                     Map<String, String> lineSummary = summaries.getOrDefault(e.getId(), Map.of());
@@ -241,6 +248,39 @@ public class OnlineSaleController {
                 }).sorted(Comparator.comparing(r -> (Long) r.get("id"), Comparator.reverseOrder())).toList();
                 });
         return ResponseEntity.ok(rows);
+    }
+
+    /** Cambios registrados cuyo producto todavía no llega a bodega. */
+    @GetMapping("/returns/pending-reception")
+    public ResponseEntity<List<OnlineSalePendingReturnResponse>> getPendingReceptions() {
+        return ResponseEntity.ok(returnReceptionService.listPending());
+    }
+
+    /** El producto llegó: aquí (y solo aquí) entra a inventario. */
+    @PostMapping("/returns/{returnId}/receive")
+    public ResponseEntity<Void> receiveReturn(
+            @PathVariable Long returnId,
+            @RequestBody OnlineSaleReturnReceptionRequest request) throws ResourceNotFoundException, BusinessException {
+        returnReceptionService.receive(returnId, request);
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Lo que falta no va a llegar: sale de pendientes sin mover inventario. */
+    @PostMapping("/returns/{returnId}/not-received")
+    public ResponseEntity<Void> closeReturnNotReceived(
+            @PathVariable Long returnId,
+            @RequestBody(required = false) Map<String, String> body) throws ResourceNotFoundException, BusinessException {
+        returnReceptionService.closeNotReceived(returnId, body != null ? body.get("reason") : null);
+        return ResponseEntity.noContent().build();
+    }
+
+    /** Se recibió por error o entró solo al registrarse: sale de inventario y vuelve a pendientes. */
+    @PostMapping("/returns/{returnId}/undo-reception")
+    public ResponseEntity<Void> undoReturnReception(
+            @PathVariable Long returnId,
+            @RequestBody(required = false) Map<String, String> body) throws ResourceNotFoundException, BusinessException {
+        returnReceptionService.undoReception(returnId, body != null ? body.get("reason") : null);
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/returns/{returnId}")
