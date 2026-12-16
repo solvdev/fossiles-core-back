@@ -22,6 +22,7 @@ public class WarehouseOrderViewAssembler {
     private final ProductRepository productRepository;
     private final ColorRepository colorRepository;
     private final TaskRepository taskRepository;
+    private final ProductionOrderTaskLinkService productionOrderTaskLinkService;
     private final OnlineSaleRepository onlineSaleRepository;
     private final ProductDistributionRepository distributionRepository;
     private final ProductShipmentRepository shipmentRepository;
@@ -32,7 +33,7 @@ public class WarehouseOrderViewAssembler {
 
     public WarehouseOrderViewResponse toWarehouseView(ProductionOrderEntity po) {
         List<ProductionOrderItemEntity> items = productionOrderItemRepository.findByProductionOrderId(po.getId());
-        List<TaskEntity> tasks = taskRepository.findByProductionOrderId(po.getId());
+        List<TaskEntity> tasks = productionOrderTaskLinkService.tasksOf(po.getId());
 
         int completedTasks = (int) tasks.stream().filter(t -> "COMPLETED".equals(t.getStatus())).count();
         int totalQuantity = items.stream().mapToInt(i -> i.getQuantity() != null ? i.getQuantity() : 0).sum();

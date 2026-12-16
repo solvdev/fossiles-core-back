@@ -32,6 +32,10 @@ public class PayrollRunLineEntity {
     @Column(name = "department_id")
     private Long departmentId;
 
+    /** Sección al calcular la línea; los cambios posteriores de departamento no alteran la visibilidad histórica. */
+    @Column(name = "pay_section", length = 20)
+    private String paySection;
+
     @Column(name = "cost_center_id")
     private Long costCenterId;
 

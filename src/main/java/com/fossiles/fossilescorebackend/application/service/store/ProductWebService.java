@@ -1,270 +1,212 @@
 package com.fossiles.fossilescorebackend.application.service.store;
 
-import com.fossiles.fossilescorebackend.application.dto.store.ProductWebDtos.ImageOrderItem;
-import com.fossiles.fossilescorebackend.application.dto.store.ProductWebDtos.ImageResponse;
+import com.fossiles.fossilescorebackend.application.dto.store.ProductWebDtos.ColorRow;
 import com.fossiles.fossilescorebackend.application.dto.store.ProductWebDtos.ProductWebRequest;
-import com.fossiles.fossilescorebackend.application.dto.store.ProductWebDtos.ProductWebResponse;
+import com.fossiles.fossilescorebackend.application.dto.store.ProductWebDtos.ProductWebRow;
+import com.fossiles.fossilescorebackend.application.dto.store.ProductWebDtos.PublishRequest;
+import com.fossiles.fossilescorebackend.application.dto.store.ProductWebDtos.PublishResponse;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.exception.ResourceNotFoundException;
-import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ColorEntity;
-import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductColorImageEntity;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaAccessGuard;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotRuleService;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductWebEntity;
-import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ColorRepository;
-import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductColorImageRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductWebRepository;
-import com.fossiles.fossilescorebackend.infrastructure.service.S3StorageService;
-import com.fossiles.fossilescorebackend.infrastructure.util.SecurityUtil;
 import lombok.RequiredArgsConstructor;
-import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.multipart.MultipartFile;
 
-import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
-/** Ficha web de un producto y sus imágenes por color (lo que la tienda en línea publica). */
+/**
+ * Gestor de la tienda en línea (Marketing > Tienda en línea): qué se publica, en qué sección y con qué colores.
+ * Las fotos son las de «Fotos por color» del bot: se suben una sola vez y sirven para los dos.
+ */
 @Service
 @RequiredArgsConstructor
 public class ProductWebService {
 
-    public static final Set<String> DEPARTMENTS = Set.of("DAMAS", "CABALLEROS", "NINOS");
+    /** Secciones de cada departamento: las mismas del menú de la tienda (fossiles-tienda/src/catalog/types.ts). */
+    static final Map<String, Set<String>> SECTIONS = Map.of(
+            "DAMAS", Set.of("billeteras", "bolsos", "cinchos", "cosmetiqueras", "monederos", "maletines", "accesorios"),
+            "CABALLEROS", Set.of("cinchos", "billeteras", "portachequeras", "tarjeteros", "maletines", "accesorios"),
+            "NINOS", Set.of("bolsos", "cinchos"));
 
-    private static final Pattern SECTION_SLUG = Pattern.compile("[a-z0-9-]{1,40}");
-    private static final int MAX_LEGACY_REF = 120;
-
+    private final JdbcTemplate jdbc;
     private final ProductRepository productRepository;
     private final ProductWebRepository productWebRepository;
-    private final ProductColorImageRepository imageRepository;
-    private final ColorRepository colorRepository;
-    private final S3StorageService s3StorageService;
-    private final SecurityUtil securityUtil;
+    private final StorePhotoService photos;
+    private final WaBotRuleService rules;
+    private final WaAccessGuard guard;
 
+    /** Productos que se pueden vender en la web (sin los de Entrecueros ni de otras marcas) y los que ya tienen ficha. */
     @Transactional(readOnly = true)
-    public ProductWebResponse get(Long productId) throws ResourceNotFoundException {
-        requireProduct(productId);
-        ProductWebEntity web = productWebRepository.findByProductId(productId).orElse(null);
-        return toResponse(productId, web);
+    public List<ProductWebRow> list() throws BusinessException {
+        guard.assertCanView();
+        List<Map<String, Object>> found = jdbc.queryForList("SELECT p.id, COALESCE(c.name, '') AS category FROM product p "
+                + "LEFT JOIN product_category c ON c.id = p.category_id "
+                + "WHERE EXISTS (SELECT 1 FROM product_web w WHERE w.product_id = p.id) OR (" + rules.compiled().active() + ") "
+                + "ORDER BY p.name, p.code");
+        Map<Long, String> categories = new HashMap<>();
+        List<Long> ids = new ArrayList<>();
+        for (Map<String, Object> row : found) {
+            Long id = ((Number) row.get("id")).longValue();
+            ids.add(id);
+            categories.put(id, String.valueOf(row.get("category")));
+        }
+        return rows(ids, categories);
     }
 
     @Transactional(rollbackFor = Exception.class)
-    public ProductWebResponse upsert(Long productId, ProductWebRequest req)
-            throws ResourceNotFoundException, BusinessException {
-        requireProduct(productId);
+    public ProductWebRow save(Long productId, ProductWebRequest req) throws ResourceNotFoundException, BusinessException {
+        guard.assertCanEdit();
+        ProductEntity product = productRepository.findById(productId)
+                .orElseThrow(() -> new ResourceNotFoundException("Product", productId));
 
-        String department = blankToNull(req.getDepartment());
-        if (department != null) {
-            department = department.toUpperCase(Locale.ROOT);
-            if (!DEPARTMENTS.contains(department)) {
-                throw new BusinessException("Departamento inválido. Use DAMAS, CABALLEROS o NINOS.");
-            }
-        }
+        String department = upper(req.getDepartment());
         String section = blankToNull(req.getSection());
-        if (section != null) {
-            section = section.toLowerCase(Locale.ROOT);
-            if (!SECTION_SLUG.matcher(section).matches()) {
-                throw new BusinessException(
-                        "Sección inválida. Use solo minúsculas, números y guiones (máximo 40 caracteres).");
-            }
+        section = section == null ? null : section.toLowerCase(Locale.ROOT);
+        if (department != null && !SECTIONS.containsKey(department)) {
+            throw new BusinessException("Departamento inválido.");
+        }
+        if (section != null && (department == null || !SECTIONS.get(department).contains(section))) {
+            throw new BusinessException("Esa sección no existe en el departamento elegido.");
         }
 
-        Long userId = securityUtil.getCurrentUserId();
-        ProductWebEntity web = productWebRepository.findByProductId(productId).orElse(null);
-        if (web == null) {
-            web = ProductWebEntity.builder().productId(productId).createdBy(userId).build();
-        }
+        ProductWebEntity web = productWebRepository.findByProductId(productId)
+                .orElseGet(() -> ProductWebEntity.builder().productId(productId).createdBy(guard.currentUserId()).build());
         web.setPublished(Boolean.TRUE.equals(req.getPublished()));
+        web.setFeatured(Boolean.TRUE.equals(req.getFeatured()));
         web.setWebName(blankToNull(req.getWebName()));
         web.setDepartment(department);
         web.setSection(section);
         web.setWebGroup(blankToNull(req.getWebGroup()));
         web.setDescription(blankToNull(req.getDescription()));
         web.setSortOrder(req.getSortOrder() != null ? req.getSortOrder() : 0);
-        web.setLegacyCode(blankToNull(req.getLegacyCode()));
-        web.setUpdatedBy(userId);
-        ProductWebEntity saved = productWebRepository.save(web);
-        return toResponse(productId, saved);
+        web.setHiddenColors(StorePhotoService.joinHidden(req.getHiddenColors()));
+        web.setUpdatedBy(guard.currentUserId());
+
+        if (web.getPublished()) {
+            List<String> missing = missing(product, web, photos.load(List.of(productId)).get(productId));
+            if (!missing.isEmpty()) {
+                throw new BusinessException("Para publicarlo falta " + String.join(", ", missing) + ".");
+            }
+        }
+        productWebRepository.saveAndFlush(web);
+        return rows(List.of(productId), Map.of()).get(0);
     }
 
-    /**
-     * Sube una imagen del producto (general o de un color). Con {@code legacyRef}, si el producto ya tiene una
-     * imagen con esa referencia se devuelve esa y no se sube nada: la carga desde la tienda vieja se puede repetir.
-     *
-     * <p>Sin transacción a propósito: la subida a S3 no debe mantener abierta una conexión a la base.
-     */
-    public ImageResponse addImage(Long productId, MultipartFile file, MultipartFile thumb, Long colorId,
-                                  Integer sortOrder, String legacyRef)
-            throws ResourceNotFoundException, BusinessException, IOException {
-        requireProduct(productId);
-
-        String ref = blankToNull(legacyRef);
-        if (ref != null && ref.length() > MAX_LEGACY_REF) {
-            throw new BusinessException("La referencia anterior admite hasta " + MAX_LEGACY_REF + " caracteres.");
-        }
-        if (sortOrder != null && sortOrder < 0) {
-            throw new BusinessException("El orden no puede ser negativo.");
-        }
-        ColorEntity color = null;
-        if (colorId != null) {
-            color = colorRepository.findById(colorId)
-                    .orElseThrow(() -> new BusinessException("El color indicado no existe."));
-        }
-        if (ref != null) {
-            Optional<ProductColorImageEntity> existing = imageRepository.findFirstByProductIdAndLegacyRef(productId, ref);
-            if (existing.isPresent()) {
-                return toImageResponse(existing.get(), colorNames(List.of(existing.get())));
-            }
-        }
-
-        requireImage(file, "El archivo");
-        boolean hasThumb = thumb != null && !thumb.isEmpty();
-        if (hasThumb) {
-            requireImage(thumb, "La miniatura");
-        }
-
-        String url = s3StorageService.uploadImage(file).getUrl();
-        String thumbUrl = hasThumb ? s3StorageService.uploadImage(thumb).getUrl() : null;
-
-        ProductColorImageEntity entity = ProductColorImageEntity.builder()
-                .productId(productId)
-                .colorId(colorId)
-                .url(url)
-                .thumbUrl(thumbUrl)
-                .sortOrder(sortOrder != null ? sortOrder : 0)
-                .legacyRef(ref)
-                .createdBy(securityUtil.getCurrentUserId())
-                .build();
-        try {
-            ProductColorImageEntity saved = imageRepository.save(entity);
-            Map<Long, String> names = new HashMap<>();
-            if (color != null) {
-                names.put(color.getId(), color.getName());
-            }
-            return toImageResponse(saved, names);
-        } catch (DataIntegrityViolationException e) {
-            // Dos cargas simultáneas de la misma referencia: gana la primera y se devuelve esa.
-            if (ref != null) {
-                Optional<ProductColorImageEntity> existing =
-                        imageRepository.findFirstByProductIdAndLegacyRef(productId, ref);
-                if (existing.isPresent()) {
-                    return toImageResponse(existing.get(), colorNames(List.of(existing.get())));
-                }
-            }
-            throw e;
-        }
-    }
-
+    /** Publica o quita varios a la vez. Al publicar, los que no están completos se dejan como estaban y se dice por qué. */
     @Transactional(rollbackFor = Exception.class)
-    public List<ImageResponse> reorderImages(Long productId, List<ImageOrderItem> order)
-            throws ResourceNotFoundException, BusinessException {
-        requireProduct(productId);
-        List<ProductColorImageEntity> images = imageRepository.findByProductIdOrderBySortOrderAscIdAsc(productId);
-        Map<Long, ProductColorImageEntity> byId = images.stream()
-                .collect(Collectors.toMap(ProductColorImageEntity::getId, i -> i));
-        if (order != null) {
-            for (ImageOrderItem item : order) {
-                if (item == null || item.getId() == null || item.getSortOrder() == null || item.getSortOrder() < 0) {
-                    throw new BusinessException("Cada imagen necesita su id y un orden mayor o igual a cero.");
+    public PublishResponse publish(PublishRequest req) throws BusinessException {
+        guard.assertCanEdit();
+        Map<Long, ProductWebEntity> webs = productWebRepository.findByProductIdIn(req.getProductIds()).stream()
+                .collect(Collectors.toMap(ProductWebEntity::getProductId, w -> w));
+        Map<Long, StorePhotoService.ProductPhotos> loaded = req.isPublished() ? photos.load(req.getProductIds()) : Map.of();
+        List<String> skipped = new ArrayList<>();
+        int changed = 0;
+        for (ProductEntity product : productRepository.findAllById(req.getProductIds())) {
+            ProductWebEntity web = webs.get(product.getId());
+            if (req.isPublished()) {
+                List<String> missing = missing(product, web, loaded.get(product.getId()));
+                if (!missing.isEmpty()) {
+                    skipped.add(product.getCode() + " " + product.getName() + ": falta " + String.join(", ", missing));
+                    continue;
                 }
-                ProductColorImageEntity image = byId.get(item.getId());
-                if (image == null) {
-                    throw new BusinessException("La imagen " + item.getId() + " no pertenece a este producto.");
-                }
-                image.setSortOrder(item.getSortOrder());
             }
-            imageRepository.saveAll(images);
-            imageRepository.flush();
+            if (web == null || Boolean.valueOf(req.isPublished()).equals(web.getPublished())) {
+                continue;
+            }
+            web.setPublished(req.isPublished());
+            web.setUpdatedBy(guard.currentUserId());
+            productWebRepository.save(web);
+            changed++;
         }
-        return listImages(productId);
-    }
-
-    /** Borra la referencia a la imagen. El archivo queda en S3 (el servicio de almacenamiento no borra objetos). */
-    @Transactional(rollbackFor = Exception.class)
-    public void deleteImage(Long imageId) throws ResourceNotFoundException {
-        ProductColorImageEntity image = imageRepository.findById(imageId)
-                .orElseThrow(() -> new ResourceNotFoundException("ProductColorImage", imageId));
-        imageRepository.delete(image);
+        return PublishResponse.builder().changed(changed).skipped(skipped).build();
     }
 
     // ─── Internos ───────────────────────────────────────────────────
 
-    private void requireProduct(Long productId) throws ResourceNotFoundException {
-        if (productId == null || !productRepository.existsById(productId)) {
-            throw new ResourceNotFoundException("Product", productId);
+    private List<ProductWebRow> rows(List<Long> ids, Map<Long, String> categories) {
+        if (ids.isEmpty()) {
+            return List.of();
         }
-    }
+        Map<Long, ProductEntity> products = productRepository.findAllById(ids).stream()
+                .collect(Collectors.toMap(ProductEntity::getId, p -> p));
+        Map<Long, ProductWebEntity> webs = productWebRepository.findByProductIdIn(ids).stream()
+                .collect(Collectors.toMap(ProductWebEntity::getProductId, w -> w));
+        Map<Long, StorePhotoService.ProductPhotos> loaded = photos.load(ids);
 
-    private static void requireImage(MultipartFile file, String label) throws BusinessException {
-        if (file == null || file.isEmpty()) {
-            throw new BusinessException(label + " está vacío.");
-        }
-        String contentType = file.getContentType();
-        if (contentType == null || !contentType.toLowerCase(Locale.ROOT).startsWith("image/")) {
-            throw new BusinessException(label + " debe ser una imagen.");
-        }
-    }
-
-    private ProductWebResponse toResponse(Long productId, ProductWebEntity web) {
-        return ProductWebResponse.builder()
-                .productId(productId)
-                .published(web != null && Boolean.TRUE.equals(web.getPublished()))
-                .webName(web != null ? web.getWebName() : null)
-                .department(web != null ? web.getDepartment() : null)
-                .section(web != null ? web.getSection() : null)
-                .webGroup(web != null ? web.getWebGroup() : null)
-                .description(web != null ? web.getDescription() : null)
-                .sortOrder(web != null && web.getSortOrder() != null ? web.getSortOrder() : 0)
-                .legacyCode(web != null ? web.getLegacyCode() : null)
-                .images(listImages(productId))
-                .build();
-    }
-
-    private List<ImageResponse> listImages(Long productId) {
-        List<ProductColorImageEntity> images = imageRepository.findByProductIdOrderBySortOrderAscIdAsc(productId);
-        Map<Long, String> names = colorNames(images);
-        return images.stream().map(i -> toImageResponse(i, names)).collect(Collectors.toList());
-    }
-
-    private Map<Long, String> colorNames(List<ProductColorImageEntity> images) {
-        Set<Long> ids = images.stream()
-                .map(ProductColorImageEntity::getColorId)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toSet());
-        Map<Long, String> names = new HashMap<>();
-        if (!ids.isEmpty()) {
-            for (ColorEntity color : colorRepository.findAllById(ids)) {
-                names.put(color.getId(), color.getName());
+        List<ProductWebRow> out = new ArrayList<>();
+        for (Long id : ids) {
+            ProductEntity product = products.get(id);
+            if (product == null) {
+                continue;
             }
+            ProductWebEntity web = webs.get(id);
+            StorePhotoService.ProductPhotos photo = loaded.get(id);
+            Set<String> hidden = StorePhotoService.hidden(web);
+            List<ColorRow> colors = photo.colors().stream().map(c -> ColorRow.builder()
+                    .name(c.name()).cover(c.urls().get(0)).photos(c.urls().size())
+                    .hidden(hidden.contains(c.key())).known(c.id() != null).build()).toList();
+            String cover = colors.stream().filter(c -> !c.getHidden()).map(ColorRow::getCover).findFirst()
+                    .orElse(photo.general().isEmpty() ? null : photo.general().get(0));
+            out.add(ProductWebRow.builder()
+                    .productId(id).code(product.getCode()).name(product.getName())
+                    .category(categories.get(id))
+                    .price(product.getSalePrice()).salePrice(StoreCatalogService.discountedPrice(product))
+                    .cover(cover)
+                    .published(web != null && Boolean.TRUE.equals(web.getPublished()))
+                    .featured(web != null && Boolean.TRUE.equals(web.getFeatured()))
+                    .webName(web == null ? null : web.getWebName())
+                    .department(web == null ? null : web.getDepartment())
+                    .section(web == null ? null : web.getSection())
+                    .webGroup(web == null ? null : web.getWebGroup())
+                    .description(web == null ? null : web.getDescription())
+                    .sortOrder(web == null || web.getSortOrder() == null ? 0 : web.getSortOrder())
+                    .generalPhotos(photo.general().size()).colors(colors)
+                    .missing(missing(product, web, photo)).build());
         }
-        return names;
+        return out;
     }
 
-    private static ImageResponse toImageResponse(ProductColorImageEntity image, Map<Long, String> colorNames) {
-        return ImageResponse.builder()
-                .id(image.getId())
-                .colorId(image.getColorId())
-                .colorName(image.getColorId() != null ? colorNames.get(image.getColorId()) : null)
-                .url(image.getUrl())
-                .thumbUrl(image.getThumbUrl())
-                .sortOrder(image.getSortOrder())
-                .legacyRef(image.getLegacyRef())
-                .build();
+    /** Lo indispensable para que la tienda lo pueda mostrar y cobrar. */
+    private static List<String> missing(ProductEntity product, ProductWebEntity web, StorePhotoService.ProductPhotos photo) {
+        List<String> out = new ArrayList<>();
+        if (!StoreCatalogService.isActive(product)) {
+            out.add("que esté activo en Productos");
+        }
+        if (product.getSalePrice() == null || product.getSalePrice().signum() <= 0) {
+            out.add("el precio");
+        }
+        if (web == null || web.getDepartment() == null) {
+            out.add("el departamento");
+        }
+        if (web == null || web.getSection() == null) {
+            out.add("la sección");
+        }
+        if (photo == null || (photo.colors().isEmpty() && photo.general().isEmpty())) {
+            out.add("una foto");
+        } else if (!photo.colors().isEmpty() && photo.visible(web).isEmpty()) {
+            out.add("un color visible");
+        }
+        return out;
+    }
+
+    private static String upper(String value) {
+        String v = blankToNull(value);
+        return v == null ? null : v.toUpperCase(Locale.ROOT);
     }
 
     private static String blankToNull(String value) {
-        if (value == null) {
-            return null;
-        }
-        String trimmed = value.trim();
-        return trimmed.isEmpty() ? null : trimmed;
+        return value == null || value.isBlank() ? null : value.trim();
     }
 }

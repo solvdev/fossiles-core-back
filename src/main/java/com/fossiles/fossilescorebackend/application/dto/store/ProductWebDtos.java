@@ -2,16 +2,17 @@ package com.fossiles.fossilescorebackend.application.dto.store;
 
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
-import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.math.BigDecimal;
 import java.util.List;
 
-/** Administración de la ficha web de un producto (pantalla de Productos del ERP). */
+/** Gestor de la tienda en línea: qué productos y colores se publican en la web. */
 public final class ProductWebDtos {
 
     private ProductWebDtos() {
@@ -21,31 +22,40 @@ public final class ProductWebDtos {
     @Builder
     @NoArgsConstructor
     @AllArgsConstructor
-    public static class ProductWebResponse {
+    public static class ProductWebRow {
         private Long productId;
+        private String code;
+        private String name;
+        private String category;
+        private BigDecimal price;
+        /** Precio rebajado; null si no hay rebaja. */
+        private BigDecimal salePrice;
+        private String cover;
         private Boolean published;
+        private Boolean featured;
         private String webName;
         private String department;
         private String section;
         private String webGroup;
         private String description;
         private Integer sortOrder;
-        private String legacyCode;
-        private List<ImageResponse> images;
+        private Integer generalPhotos;
+        private List<ColorRow> colors;
+        /** Lo que impide publicarlo, en palabras («una foto», «la sección»). Vacío = se puede publicar. */
+        private List<String> missing;
     }
 
     @Data
     @Builder
     @NoArgsConstructor
     @AllArgsConstructor
-    public static class ImageResponse {
-        private Long id;
-        private Long colorId;
-        private String colorName;
-        private String url;
-        private String thumbUrl;
-        private Integer sortOrder;
-        private String legacyRef;
+    public static class ColorRow {
+        private String name;
+        private String cover;
+        private Integer photos;
+        private Boolean hidden;
+        /** false = el color no está en el catálogo de colores y la web no lo puede vender. */
+        private Boolean known;
     }
 
     @Data
@@ -53,15 +63,14 @@ public final class ProductWebDtos {
     @AllArgsConstructor
     public static class ProductWebRequest {
         private Boolean published;
+        private Boolean featured;
 
         @Size(max = 150, message = "El nombre web admite hasta 150 caracteres")
         private String webName;
 
-        /** DAMAS, CABALLEROS o NINOS (se valida en el servicio, sin distinguir mayúsculas). */
         @Size(max = 20, message = "Departamento inválido")
         private String department;
 
-        /** Slug [a-z0-9-]{1,40} (se valida en el servicio). */
         @Size(max = 40, message = "La sección admite hasta 40 caracteres")
         private String section;
 
@@ -75,20 +84,28 @@ public final class ProductWebDtos {
         @Max(value = 100000, message = "El orden es demasiado grande")
         private Integer sortOrder;
 
-        @Size(max = 30, message = "El código anterior admite hasta 30 caracteres")
-        private String legacyCode;
+        /** Colores que no se muestran en la web. */
+        @Size(max = 100, message = "Demasiados colores")
+        private List<@Size(max = 80) String> hiddenColors;
     }
 
     @Data
     @NoArgsConstructor
     @AllArgsConstructor
-    public static class ImageOrderItem {
-        @NotNull(message = "Falta el id de la imagen")
-        private Long id;
+    public static class PublishRequest {
+        @NotEmpty(message = "Elige al menos un producto")
+        @Size(max = 1000, message = "Demasiados productos a la vez")
+        private List<Long> productIds;
+        private boolean published;
+    }
 
-        @NotNull(message = "Falta el orden de la imagen")
-        @Min(value = 0, message = "El orden no puede ser negativo")
-        @Max(value = 100000, message = "El orden es demasiado grande")
-        private Integer sortOrder;
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class PublishResponse {
+        private int changed;
+        /** Los que no se publicaron, con lo que les falta. */
+        private List<String> skipped;
     }
 }

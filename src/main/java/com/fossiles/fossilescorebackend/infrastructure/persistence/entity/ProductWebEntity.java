@@ -49,6 +49,15 @@ public class ProductWebEntity {
     @Builder.Default
     private Integer sortOrder = 0;
 
+    /** Sale primero en los destacados del inicio y de su departamento. */
+    @Column(nullable = false)
+    @Builder.Default
+    private Boolean featured = false;
+
+    /** Colores que no se muestran en la web, uno por línea. */
+    @Column(name = "hidden_colors", columnDefinition = "TEXT")
+    private String hiddenColors;
+
     /** Código del producto en la tienda anterior. */
     @Column(name = "legacy_code", length = 30)
     private String legacyCode;
@@ -71,6 +80,7 @@ public class ProductWebEntity {
         updatedAt = LocalDateTime.now();
         if (published == null) published = false;
         if (sortOrder == null) sortOrder = 0;
+        if (featured == null) featured = false;
     }
 
     @PreUpdate

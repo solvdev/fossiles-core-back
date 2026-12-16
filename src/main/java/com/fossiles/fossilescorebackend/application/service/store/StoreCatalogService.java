@@ -5,12 +5,8 @@ import com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.CatalogI
 import com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.CatalogProduct;
 import com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.CatalogResponse;
 import com.fossiles.fossilescorebackend.application.util.KioscoInventoryInitRules;
-import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ColorEntity;
-import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductColorImageEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductWebEntity;
-import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ColorRepository;
-import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductColorImageRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductWebRepository;
 import lombok.RequiredArgsConstructor;
@@ -22,11 +18,9 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -43,8 +37,7 @@ public class StoreCatalogService {
 
     private final ProductWebRepository productWebRepository;
     private final ProductRepository productRepository;
-    private final ProductColorImageRepository imageRepository;
-    private final ColorRepository colorRepository;
+    private final StorePhotoService photoService;
 
     @Transactional(readOnly = true)
     public CatalogResponse getCatalog() {
@@ -60,31 +53,13 @@ public class StoreCatalogService {
                 : productRepository.findAllById(webByProduct.keySet()).stream()
                         .filter(StoreCatalogService::isSellable)
                         .collect(Collectors.toList());
-        Set<Long> productIds = products.stream().map(ProductEntity::getId).collect(Collectors.toSet());
-
-        Map<Long, List<ProductColorImageEntity>> imagesByProduct = new HashMap<>();
-        Map<Long, String> colorNames = new HashMap<>();
-        if (!productIds.isEmpty()) {
-            List<ProductColorImageEntity> images = imageRepository.findByProductIdInOrderBySortOrderAscIdAsc(productIds);
-            for (ProductColorImageEntity image : images) {
-                imagesByProduct.computeIfAbsent(image.getProductId(), k -> new ArrayList<>()).add(image);
-            }
-            Set<Long> colorIds = images.stream()
-                    .map(ProductColorImageEntity::getColorId)
-                    .filter(Objects::nonNull)
-                    .collect(Collectors.toSet());
-            if (!colorIds.isEmpty()) {
-                for (ColorEntity color : colorRepository.findAllById(colorIds)) {
-                    colorNames.put(color.getId(), color.getName());
-                }
-            }
-        }
+        Map<Long, StorePhotoService.ProductPhotos> photos =
+                photoService.load(products.stream().map(ProductEntity::getId).toList());
 
         List<CatalogProduct> result = new ArrayList<>();
         for (ProductEntity product : products) {
             ProductWebEntity web = webByProduct.get(product.getId());
-            result.add(toCatalogProduct(product, web,
-                    imagesByProduct.getOrDefault(product.getId(), List.of()), colorNames));
+            result.add(toCatalogProduct(product, web, photos.get(product.getId())));
         }
         result.sort(Comparator
                 .comparing(CatalogProduct::getSortOrder)
@@ -98,27 +73,11 @@ public class StoreCatalogService {
     }
 
     private static CatalogProduct toCatalogProduct(ProductEntity product, ProductWebEntity web,
-                                                   List<ProductColorImageEntity> images,
-                                                   Map<Long, String> colorNames) {
-        List<CatalogImage> general = new ArrayList<>();
-        // Las imágenes ya vienen por sort_order; el color aparece en el orden de su primera imagen.
-        Map<Long, List<CatalogImage>> byColor = new LinkedHashMap<>();
-        for (ProductColorImageEntity image : images) {
-            CatalogImage dto = CatalogImage.builder().url(image.getUrl()).thumbUrl(image.getThumbUrl()).build();
-            if (image.getColorId() == null) {
-                general.add(dto);
-            } else if (colorNames.containsKey(image.getColorId())) {
-                byColor.computeIfAbsent(image.getColorId(), k -> new ArrayList<>()).add(dto);
-            }
-        }
-        List<CatalogColor> colors = new ArrayList<>();
-        for (Map.Entry<Long, List<CatalogImage>> entry : byColor.entrySet()) {
-            colors.add(CatalogColor.builder()
-                    .id(entry.getKey())
-                    .name(colorNames.get(entry.getKey()))
-                    .images(entry.getValue())
-                    .build());
-        }
+                                                   StorePhotoService.ProductPhotos photos) {
+        List<CatalogImage> general = images(photos.general());
+        List<CatalogColor> colors = photos.visible(web).stream()
+                .map(c -> CatalogColor.builder().id(c.id()).name(c.name()).images(images(c.urls())).build())
+                .toList();
 
         String webName = web.getWebName();
         return CatalogProduct.builder()
@@ -132,10 +91,15 @@ public class StoreCatalogService {
                 .price(product.getSalePrice())
                 .salePrice(discountedPrice(product))
                 .sortOrder(web.getSortOrder() != null ? web.getSortOrder() : 0)
+                .featured(Boolean.TRUE.equals(web.getFeatured()))
                 .sizes(sizesOf(product))
                 .images(general)
                 .colors(colors)
                 .build();
+    }
+
+    private static List<CatalogImage> images(List<String> urls) {
+        return urls.stream().map(url -> CatalogImage.builder().url(url).build()).toList();
     }
 
     // ─── Reglas compartidas con los pedidos ─────────────────────────

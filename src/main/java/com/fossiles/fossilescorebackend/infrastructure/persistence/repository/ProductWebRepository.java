@@ -12,5 +12,5 @@ import java.util.Optional;
 public interface ProductWebRepository extends JpaRepository<ProductWebEntity, Long> {
     Optional<ProductWebEntity> findByProductId(Long productId);
     List<ProductWebEntity> findByPublishedTrue();
-    List<ProductWebEntity> findByProductIdInAndPublishedTrue(Collection<Long> productIds);
+    List<ProductWebEntity> findByProductIdIn(Collection<Long> productIds);
 }

@@ -130,6 +130,7 @@ public class ProductDistributionService {
     private final KioscoStockRepository kioscoStockRepository;
     private final KioscoMovementRepository kioscoMovementRepository;
     private final SecurityUtil securityUtil;
+    private final KioskSupervisorAssignmentReader kioskSupervisorAssignmentReader;
     private final ProductionOrderWarehouseUnitService productionOrderWarehouseUnitService;
     private final ProductionOrderPartialReleaseRepository partialReleaseRepository;
     private final CustomerAccountService customerAccountService;
@@ -2017,7 +2018,8 @@ public class ProductDistributionService {
                         + " ya fue enviado. Para cambiar sus productos regréselo a confirmado («Regresar»), "
                         + "edítelo y envíelo de nuevo.");
             }
-            lfOrderShipmentEditService.assertLinesFitOrder(lfReserveOrder.get(), detailsBeforeEdit, normalized);
+            lfOrderShipmentEditService.assertLinesFitOrder(
+                    lfReserveOrder.get(), shipment.getPartialReleaseId(), detailsBeforeEdit, normalized);
         }
 
         DispatchPlan editPlan = null;
@@ -2035,6 +2037,11 @@ public class ProductDistributionService {
             DispatchPlan planForEdit = editPlan;
             boolean fallbackForEdit = editUsesFallback;
             reverseSentShipmentDispatchInventory(shipment);
+            if (isDirectSaleShipment(shipment)) {
+                // El paso por la bodega de Luis Felipe se rehace con las líneas nuevas al reenviar.
+                productInventoryService.reverseDirectSaleThroughReserve(
+                        shipment.getId(), shipment.getShipmentNumber());
+            }
             try {
                 // Cada línea se valida contra su bodega (los cinchos, contra Bodega PT).
                 Map<ProductInventoryService.DispatchSource, List<ProductShipmentRequest.ProductShipmentDetailRequest>>
@@ -2519,6 +2526,11 @@ public class ProductDistributionService {
             String description = "Reenvío tras edición hacia " + destinationLabel
                     + (linePlan != basePlan ? wholeFallbackNote(linePlan, authorizedBy) : "");
             dispatchShipmentLine(shipment, detail, qty, description, linePlan, useFallback, authorizedBy);
+            if (isDirectSaleShipment(shipment)) {
+                productInventoryService.passDirectSaleLineThroughReserve(
+                        shipment.getId(), shipment.getShipmentNumber(), detail.getId(), detail.getProductId(),
+                        detail.getColorId(), detail.getSizeLabel(), qty, destinationLabel);
+            }
             creditShipmentLineInTransit(shipment, detail, qty, destinationLabel);
         }
     }
@@ -5365,14 +5377,18 @@ public class ProductDistributionService {
 
     /**
      * Todos los envíos de un kiosko (cualquier estado) en un rango de fechas, para consultarlos o imprimirlos.
-     * Admin ve cualquier kiosko; encargada solo los suyos. Sin {@code from}/{@code to}: últimos 90 días.
+     * Admin ve cualquier kiosko; encargada solo los suyos y supervisora los que supervisa. Sin
+     * {@code from}/{@code to}: últimos 90 días.
      */
     public List<ProductShipmentResponse> getShipmentsByKiosk(Long kioskLocationId, LocalDate from, LocalDate to)
             throws BusinessException {
         if (kioskLocationId == null) {
             throw new BusinessException("Indica el kiosko para consultar sus envíos.");
         }
-        assertMayAccessKioskLocation(kioskLocationId, resolveReceiptLocationScope());
+        Set<Long> viewScope = resolveShipmentViewScope();
+        if (viewScope != null && !viewScope.contains(kioskLocationId)) {
+            throw new BusinessException("No tienes acceso para ver los envíos de este kiosko.");
+        }
         LocalDate end = to != null ? to : LocalDate.now();
         LocalDate start = from != null ? from : end.minusDays(KIOSK_SHIPMENTS_DEFAULT_DAYS);
         if (start.isAfter(end)) {
@@ -5383,6 +5399,34 @@ public class ProductDistributionService {
                 start.atStartOfDay(),
                 end.plusDays(1).atStartOfDay(),
                 org.springframework.data.domain.PageRequest.of(0, KIOSK_SHIPMENTS_MAX)));
+    }
+
+    /**
+     * Kioscos cuyos envíos puede consultar (solo lectura): los que tiene como encargada más los que supervisa.
+     * null = sin filtro (admin). No aplica a confirmar recepciones, que sigue siendo solo de la encargada.
+     */
+    private Set<Long> resolveShipmentViewScope() throws BusinessException {
+        Long userId = securityUtil.getCurrentUserId();
+        if (userId == null) {
+            throw new BusinessException("No se pudo identificar el usuario autenticado.");
+        }
+        UserEntity user = userRepository.findById(userId)
+                .orElseThrow(() -> new BusinessException("No se encontró el usuario autenticado."));
+        if (isAdminUser(user)) {
+            return null;
+        }
+        Set<Long> scope = new HashSet<>();
+        List<LocationEntity> assigned = locationRepository.findByEncargadoIdOrderByNameAsc(userId);
+        if (assigned != null) {
+            assigned.stream().map(LocationEntity::getId).filter(id -> id != null && id > 0).forEach(scope::add);
+        }
+        kioskSupervisorAssignmentReader.supervisors().stream()
+                .filter(s -> userId.equals(s.userId()))
+                .forEach(s -> scope.addAll(s.kioskLocationIds()));
+        if (scope.isEmpty()) {
+            throw new BusinessException("Tu usuario no tiene kioscos asignados para consultar envíos.");
+        }
+        return scope;
     }
 
     public long countShipmentsInTransit(Long kioskLocationId) throws BusinessException {

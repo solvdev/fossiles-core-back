@@ -47,6 +47,7 @@ public class ReconciliationRecomputeService {
     private final ReconEventService events;
     private final ReconciliationProperties props;
     private final JdbcTemplate jdbc;
+    private final EffectiveSaleStatus effectiveStatus;
 
     @Transactional
     public void recompute(ReconCaseEntity c) {
@@ -208,7 +209,7 @@ public class ReconciliationRecomputeService {
                 if (!other.getId().equals(c.getOnlineSaleId())) sameReference.add(other.getShipmentNumber() == null ? "venta " + other.getId() : other.getShipmentNumber());
             }
         }
-        return new CaseFacts(c.getOrigin(), sale == null ? "DESCONOCIDO" : sale.getStatus(), c.getShipmentNumber(), c.getGuideNumber(),
+        return new CaseFacts(c.getOrigin(), sale == null ? "DESCONOCIDO" : ctx.statuses.get(sale.getId()), c.getShipmentNumber(), c.getGuideNumber(),
                 c.getCarrier(), c.getPaymentMethod(), auth, c.getSaleDate(), c.getDispatchedAt(), c.getExpectedAmount(),
                 sale == null ? c.getExpectedAmount() : sale.getNetAmount(), sale == null ? BigDecimal.ZERO : sale.getShippingCost(),
                 itemsSubtotal, sale == null ? null : sale.getTotalAmount(), invoiceTotal,
@@ -218,7 +219,7 @@ public class ReconciliationRecomputeService {
 
     // ───────── carga en lote ─────────
 
-    private record Ctx(Map<Long, OnlineSaleEntity> sales, Map<Long, List<OnlineSaleItemEntity>> items,
+    private record Ctx(Map<Long, OnlineSaleEntity> sales, Map<Long, String> statuses, Map<Long, List<OnlineSaleItemEntity>> items,
                        Map<Long, List<ReconReceiptApplicationEntity>> apps, Map<Long, ReconReceiptEntity> receipts,
                        Map<Long, ReconCommissionLineEntity> commissions, Map<Long, BigDecimal> invoiceTotals,
                        Map<String, List<ReconCaseEntity>> casesByGuide, Map<Long, ReconDifferenceEntity> adjustments,
@@ -269,7 +270,7 @@ public class ReconciliationRecomputeService {
             }
         }
         List<ReconSellerEntity> sellers = sellerRepository.findAll();
-        return new Ctx(sales, items, apps, receipts, commissions, invoiceTotals, byGuide, adjustments,
+        return new Ctx(sales, effectiveStatus.of(sales.values()), items, apps, receipts, commissions, invoiceTotals, byGuide, adjustments,
                 sellers.stream().collect(Collectors.toMap(ReconSellerEntity::getId, s -> s)),
                 sellers.stream().collect(Collectors.toMap(s -> s.getName().trim(), s -> s, (a, b) -> a)));
     }

@@ -126,7 +126,9 @@ public class StoreOrderService {
         for (ProductEntity product : productRepository.findAllById(productIds)) {
             products.put(product.getId(), product);
         }
-        Set<Long> published = productWebRepository.findByProductIdInAndPublishedTrue(productIds).stream()
+        // El pedido ya está pagado: basta con que el producto tenga ficha web, aunque lo hayan quitado de la tienda mientras
+        // el cliente pagaba. Rechazarlo dejaría un cobro sin venta.
+        Set<Long> inStore = productWebRepository.findByProductIdIn(productIds).stream()
                 .map(ProductWebEntity::getProductId)
                 .collect(Collectors.toSet());
         Set<Long> knownColors = colorIds.isEmpty()
@@ -136,8 +138,8 @@ public class StoreOrderService {
         List<OnlineSaleRequest.SaleItemRequest> items = new ArrayList<>();
         for (OrderItem line : orderItems) {
             ProductEntity product = products.get(line.getProductId());
-            if (product == null || !published.contains(line.getProductId())
-                    || !StoreCatalogService.isSellable(product)) {
+            if (product == null || !inStore.contains(line.getProductId())
+                    || (line.getUnitPrice() == null && !StoreCatalogService.isSellable(product))) {
                 throw unprocessable("El producto " + line.getProductId() + " no está disponible en la tienda.");
             }
             if (line.getColorId() != null && !knownColors.contains(line.getColorId())) {

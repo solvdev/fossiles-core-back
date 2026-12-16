@@ -41,5 +41,8 @@ public class SupplierRequest {
     @jakarta.validation.constraints.Min(value = 0, message = "Credit days must not be negative")
     @jakarta.validation.constraints.Max(value = 365, message = "Credit days must not exceed 365")
     private Integer creditDays;
+
+    /** Verdadero = a crédito, falso = de contado. Sin valor: al crear queda a crédito y al editar no cambia. */
+    private Boolean credit;
 }
 

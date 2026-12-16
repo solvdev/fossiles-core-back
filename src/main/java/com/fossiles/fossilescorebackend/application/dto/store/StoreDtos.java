@@ -54,6 +54,7 @@ public final class StoreDtos {
         /** Precio rebajado; null si no hay rebaja. */
         private BigDecimal salePrice;
         private Integer sortOrder;
+        private Boolean featured;
         private List<String> sizes;
         /** Imágenes generales (sin color). */
         private List<CatalogImage> images;

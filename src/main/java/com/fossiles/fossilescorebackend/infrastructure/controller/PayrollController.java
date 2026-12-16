@@ -3,12 +3,14 @@ package com.fossiles.fossilescorebackend.infrastructure.controller;
 import com.fossiles.fossilescorebackend.application.dto.request.EmployeeChargeCreateRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.EmployeeChargeSettlementRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.PayrollAnnulRequest;
+import com.fossiles.fossilescorebackend.application.dto.request.PayrollDraftOpenRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.PayrollChequeAssignRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.PayrollParameterRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.PayrollPayDateRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.PayrollProfileRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.PayrollRunCreateRequest;
 import com.fossiles.fossilescorebackend.application.dto.response.EmployeeChargeResponse;
+import com.fossiles.fossilescorebackend.application.dto.response.PayrollAccessResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.PayrollParameterResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.PayrollPayDayResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.PayrollProfileResponse;
@@ -16,11 +18,14 @@ import com.fossiles.fossilescorebackend.application.dto.response.PayrollRunRespo
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.exception.ResourceNotFoundException;
 import com.fossiles.fossilescorebackend.application.service.EmployeeChargeService;
+import com.fossiles.fossilescorebackend.application.service.PayrollAccessGuard;
+import com.fossiles.fossilescorebackend.application.service.PayrollDraftAccess;
 import com.fossiles.fossilescorebackend.application.service.PayrollParameterService;
 import com.fossiles.fossilescorebackend.application.service.PayrollProfileService;
 import com.fossiles.fossilescorebackend.application.service.PayrollRunService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -46,6 +51,13 @@ public class PayrollController {
     private final PayrollParameterService parameterService;
     private final EmployeeChargeService chargeService;
     private final PayrollProfileService profileService;
+    private final PayrollAccessGuard accessGuard;
+    private final PayrollDraftAccess draftAccess;
+
+    @GetMapping("/access")
+    public ResponseEntity<PayrollAccessResponse> access() {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(accessGuard.access());
+    }
 
     @GetMapping("/pay-days")
     public ResponseEntity<List<PayrollPayDayResponse>> payDays(
@@ -61,24 +73,41 @@ public class PayrollController {
 
     @GetMapping("/runs/{id}")
     public ResponseEntity<PayrollRunResponse> getRun(@PathVariable Long id) throws ResourceNotFoundException {
-        return ResponseEntity.ok(runService.get(id));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(runService.get(id, false));
+    }
+
+    @PostMapping("/runs/{id}/open")
+    public ResponseEntity<PayrollRunResponse> openDraft(@PathVariable Long id,
+            @Valid @RequestBody PayrollDraftOpenRequest request) throws ResourceNotFoundException {
+        draftAccess.verifyPassword(request.getEncryptedPassword());
+        return opened(runService.get(id));
     }
 
     @PostMapping("/runs")
     public ResponseEntity<PayrollRunResponse> createRun(@Valid @RequestBody PayrollRunCreateRequest request)
             throws BusinessException {
-        return ResponseEntity.ok(runService.create(request));
+        draftAccess.verifyPassword(request.getEncryptedPassword());
+        return opened(runService.create(request));
+    }
+
+    private ResponseEntity<PayrollRunResponse> opened(PayrollRunResponse run) {
+        if (PayrollRunService.STATUS_DRAFT.equals(run.getStatus())) {
+            run.setDraftAccessToken(draftAccess.issue(run.getId()));
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(run);
     }
 
     @PostMapping("/runs/{id}/recalculate")
     public ResponseEntity<PayrollRunResponse> recalculate(@PathVariable Long id)
             throws BusinessException, ResourceNotFoundException {
+        draftAccess.requireProof(id);
         return ResponseEntity.ok(runService.recalculate(id));
     }
 
     @PostMapping("/runs/{id}/approve")
     public ResponseEntity<PayrollRunResponse> approve(@PathVariable Long id)
             throws BusinessException, ResourceNotFoundException {
+        draftAccess.requireProof(id);
         return ResponseEntity.ok(runService.approve(id));
     }
 
@@ -97,6 +126,7 @@ public class PayrollController {
     @PostMapping("/runs/{id}/pay-date")
     public ResponseEntity<PayrollRunResponse> changePayDate(@PathVariable Long id,
             @Valid @RequestBody PayrollPayDateRequest request) throws BusinessException, ResourceNotFoundException {
+        draftAccess.requireProofIfDraft(id);
         return ResponseEntity.ok(runService.changePayDate(id, request.getPayDate()));
     }
 
@@ -114,6 +144,7 @@ public class PayrollController {
     @PostMapping("/runs/{id}/annul")
     public ResponseEntity<PayrollRunResponse> annul(@PathVariable Long id,
             @Valid @RequestBody PayrollAnnulRequest request) throws BusinessException, ResourceNotFoundException {
+        draftAccess.requireProofIfDraft(id);
         return ResponseEntity.ok(runService.annul(id, request.getReason()));
     }
 
@@ -133,6 +164,11 @@ public class PayrollController {
             @RequestParam(required = false) String status,
             @RequestParam(required = false) Long employeeId) {
         return ResponseEntity.ok(chargeService.list(status, employeeId));
+    }
+
+    @GetMapping("/charges/employee-options")
+    public ResponseEntity<List<EmployeeChargeService.EmployeeOption>> chargeEmployeeOptions() {
+        return ResponseEntity.ok(chargeService.employeeOptions());
     }
 
     @PostMapping("/charges")
