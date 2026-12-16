@@ -36,6 +36,8 @@ import java.util.stream.Collectors;
 public class StoreOrderService {
 
     static final String PAYMENT_METHOD = "TARJETA_PAGADO";
+    /** Pedido web que se cobra al entregarlo (la misma forma de pago que las ventas por WhatsApp). */
+    static final String CASH_ON_DELIVERY = "CONTRA_ENTREGA";
     /** Canal «Página web» de las ventas en línea (el mismo valor que usan la importación y el libro). */
     static final String SOCIAL_NETWORK = "WEB";
     static final String NO_TAX_ID = "CF";
@@ -89,14 +91,15 @@ public class StoreOrderService {
         List<OnlineSaleRequest.SaleItemRequest> items = resolveItems(req.getItems());
 
         String nit = trimToNull(req.getNit());
+        boolean cashOnDelivery = isCashOnDelivery(req);
         OnlineSaleRequest sale = OnlineSaleRequest.builder()
                 .customerName(req.getCustomerName().trim())
                 .email(trimToNull(req.getEmail()))
                 .phone(req.getPhone().trim())
                 .address(truncate(req.getAddress().trim() + ", " + req.getDepartment().trim(), MAX_ADDRESS))
-                .paymentMethod(PAYMENT_METHOD)
+                .paymentMethod(cashOnDelivery ? CASH_ON_DELIVERY : PAYMENT_METHOD)
                 .socialNetwork(SOCIAL_NETWORK)
-                .paymentAuthorization(trimToNull(req.getPaymentAuthorization()))
+                .paymentAuthorization(cashOnDelivery ? null : trimToNull(req.getPaymentAuthorization()))
                 .invoiceTaxId(nit != null ? nit : NO_TAX_ID)
                 .observations(buildObservations(req, storeOrderId))
                 .shippingCost(req.getShippingCost())
@@ -126,7 +129,7 @@ public class StoreOrderService {
         for (ProductEntity product : productRepository.findAllById(productIds)) {
             products.put(product.getId(), product);
         }
-        // El pedido ya está pagado: basta con que el producto tenga ficha web, aunque lo hayan quitado de la tienda mientras
+        // El pedido ya está pagado (o confirmado contra entrega): basta con que el producto tenga ficha web, aunque lo hayan quitado de la tienda mientras
         // el cliente pagaba. Rechazarlo dejaría un cobro sin venta.
         Set<Long> inStore = productWebRepository.findByProductIdIn(productIds).stream()
                 .map(ProductWebEntity::getProductId)
@@ -165,6 +168,9 @@ public class StoreOrderService {
         if (notes != null) {
             parts.add(notes);
         }
+        if (isCashOnDelivery(req)) {
+            parts.add("Pago contra entrega");
+        }
         if (Boolean.TRUE.equals(req.getGiftWrap())) {
             parts.add("Empaque de regalo");
         }
@@ -174,6 +180,10 @@ public class StoreOrderService {
         }
         parts.add("Pedido web " + storeOrderId);
         return truncate(String.join(" | ", parts), MAX_OBSERVATIONS);
+    }
+
+    static boolean isCashOnDelivery(OrderRequest req) {
+        return CASH_ON_DELIVERY.equals(req.getPaymentMethod());
     }
 
     private OrderResponse toResponse(StoreOrderEntity order) {
