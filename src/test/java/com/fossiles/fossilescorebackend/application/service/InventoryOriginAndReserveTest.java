@@ -278,7 +278,7 @@ class InventoryOriginAndReserveTest {
     }
 
     @Test
-    void ventaNormalDesdeStock_salePrimeroDePt() throws Exception {
+    void ventaNormalDesdeStock_salePrimeroDeDevoluciones() throws Exception {
         seed(devoluciones, 2);
         seed(bodegaPt, 2);
         OnlineSaleEntity sale = saveOnlineSale("V-ORG-NORMAL", "PENDIENTE", false, null);
@@ -286,8 +286,50 @@ class InventoryOriginAndReserveTest {
 
         onlineSaleProductionOrderService.prepareDirectSaleFromInventory(sale.getId());
 
-        assertThat(stockAt(bodegaPt)).isEqualByComparingTo("1");
+        assertThat(stockAt(devoluciones)).isEqualByComparingTo("1");
+        assertThat(stockAt(bodegaPt)).isEqualByComparingTo("2");
+    }
+
+    @Test
+    void ventaNormalDesdeStock_siEligenBodegaPt_saleDePt() throws Exception {
+        seed(devoluciones, 2);
+        seed(bodegaPt, 2);
+        OnlineSaleEntity sale = saveOnlineSale("V-ORG-ELIGE-PT", "PENDIENTE", false, null);
+        saveSaleItem(sale, 1);
+        Long itemId = onlineSaleItemRepository.findByOnlineSaleIdOrderByIdAsc(sale.getId()).get(0).getId();
+
+        onlineSaleProductionOrderService.processWithInventoryCheck(
+                List.of(sale.getId()), Map.of(itemId, "BODEGA_PT"));
+
         assertThat(stockAt(devoluciones)).isEqualByComparingTo("2");
+        assertThat(stockAt(bodegaPt)).isEqualByComparingTo("1");
+    }
+
+    /** Caso ENVL-02122: una pieza producida (entra a PT) y otra igual que estaba en Devoluciones. */
+    @Test
+    void ventaMixta_laProducidaSaleDePt_yLaDeInventarioDeDevoluciones() throws Exception {
+        seed(devoluciones, 1);
+        seed(bodegaPt, 3);
+        OnlineSaleEntity sale = saveOnlineSale("V-ORG-MIXTA", "PRODUCIDO", true, null);
+        saveSaleItem(sale, 1);
+        saveSaleItem(sale, 1);
+        List<OnlineSaleItemEntity> items = onlineSaleItemRepository.findByOnlineSaleIdOrderByIdAsc(sale.getId());
+        items.get(0).setFulfillmentRoute("PRODUCE");
+        items.get(1).setFulfillmentRoute("DISPATCH");
+        onlineSaleItemRepository.saveAll(items);
+        ProductionOrderEntity po = productionOrderRepository.save(ProductionOrderEntity.builder()
+                .code("OPL-ORG-MIX").orderType("VENTA_EN_LINEA").status("IN_PROGRESS").startDate(LocalDate.now()).build());
+        productionOrderItemRepository.save(ProductionOrderItemEntity.builder()
+                .productionOrderId(po.getId()).productId(product.getId()).colorId(color.getId())
+                .onlineSaleId(sale.getId()).onlineSaleItemId(items.get(0).getId())
+                .quantity(1).warehouseReceivedQty(0).build());
+        receiveAll(po);
+        assertThat(stockAt(bodegaPt)).isEqualByComparingTo("4");
+
+        customerShipmentDispatchService.dispatchCustomerShipment(po.getId(), sale.getId(), Map.of());
+
+        assertThat(stockAt(bodegaPt)).isEqualByComparingTo("3");
+        assertThat(stockAt(devoluciones)).isEqualByComparingTo("0");
     }
 
     @Test

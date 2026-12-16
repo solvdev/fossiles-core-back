@@ -250,12 +250,10 @@ public class CustomerShipmentDispatchService {
     /**
      * Descuenta las líneas con ruta DISPATCH que todavía no tienen salida de inventario. Usa el mismo
      * movimiento y el mismo id de línea que «Preparar envío» ({@code ONLINE_SALE_PREPARE}), así que si ya
-     * se prepararon no vuelve a descontar. El despacho no se bloquea si falta stock.
+     * se prepararon no vuelve a descontar. Sale de la bodega elegida al revisar la venta o, si no se eligió,
+     * de Devoluciones primero. El despacho no se bloquea si falta stock.
      */
     private void deductUnpreparedDispatchLines(OnlineSaleEntity sale) throws BusinessException {
-        ProductInventoryService.DispatchSource source = OnlineSaleService.isExchangeSale(sale)
-                ? ProductInventoryService.DispatchSource.RETURNS_FIRST
-                : ProductInventoryService.DispatchSource.PT_FIRST;
         String ref = sale.getShipmentNumber() != null && !sale.getShipmentNumber().isBlank()
                 ? sale.getShipmentNumber()
                 : sale.getSaleNumber();
@@ -271,7 +269,7 @@ public class CustomerShipmentDispatchService {
             String description = "Despacho venta en línea " + (ref != null ? ref : "#" + sale.getId())
                     + customerSuffix(sale)
                     + " · línea marcada «despachar desde inventario» que no se había preparado; "
-                    + "se descuenta al despachar el envío";
+                    + "se descuenta al despachar el envío" + OnlineSaleService.stockLineSourceNote(item);
             productInventoryService.decrementFromDispatchWarehouses(
                     item.getProductId(),
                     item.getColorId(),
@@ -284,7 +282,7 @@ public class CustomerShipmentDispatchService {
                     ProductInventoryService.REF_ONLINE_SALE_PREPARE,
                     item.getId(),
                     false,
-                    source);
+                    OnlineSaleService.stockLineSource(item));
         }
     }
 
