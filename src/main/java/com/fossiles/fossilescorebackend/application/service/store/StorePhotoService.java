@@ -29,7 +29,8 @@ public class StorePhotoService {
     public record ColorPhotos(Long id, String key, String name, List<String> urls) {
     }
 
-    public record ProductPhotos(List<ColorPhotos> colors, List<String> general) {
+    /** @param reference true = no tiene fotos por color ni generales y se usa la foto de su ficha en Productos. */
+    public record ProductPhotos(List<ColorPhotos> colors, List<String> general, boolean reference) {
 
         /** Colores que muestra la web: los que existen en Core y no se ocultaron en el gestor. */
         public List<ColorPhotos> visible(ProductWebEntity web) {
@@ -42,7 +43,7 @@ public class StorePhotoService {
     public Map<Long, ProductPhotos> load(Collection<Long> productIds) {
         Map<Long, ProductPhotos> out = new HashMap<>();
         for (Long id : productIds) {
-            out.put(id, new ProductPhotos(new ArrayList<>(), new ArrayList<>()));
+            out.put(id, new ProductPhotos(new ArrayList<>(), new ArrayList<>(), false));
         }
         if (out.isEmpty()) {
             return out;
@@ -68,6 +69,17 @@ public class StorePhotoService {
                             .urls().add(url);
                 }, (Object) out.keySet().toArray(new Long[0]));
         byColor.forEach((id, colors) -> out.get(id).colors().addAll(colors.values()));
+
+        // Sin fotos propias: la de referencia del producto, la misma que manda el bot en ese caso.
+        Long[] empty = out.entrySet().stream()
+                .filter(e -> e.getValue().colors().isEmpty() && e.getValue().general().isEmpty())
+                .map(Map.Entry::getKey).toArray(Long[]::new);
+        if (empty.length > 0) {
+            jdbc.query("SELECT id, TRIM(image_url) AS image_url FROM product WHERE id = ANY(?) AND LOWER(TRIM(image_url)) LIKE 'https://%'",
+                    rs -> {
+                        out.put(rs.getLong("id"), new ProductPhotos(List.of(), List.of(rs.getString("image_url")), true));
+                    }, (Object) empty);
+        }
         return out;
     }
 
