@@ -146,8 +146,9 @@ public class OnlineSaleProductionOrderService {
     ) {}
 
     /**
-     * {@code warehouse} (BODEGA_PT o DEVOLUCIONES) solo se usa en una línea DISPATCH sin stock suficiente:
-     * la pieza está físicamente ahí y se ingresa con un ajuste antes de darle salida.
+     * {@code warehouse} (BODEGA_PT o DEVOLUCIONES): de dónde sale una línea DISPATCH; se guarda en la línea y
+     * manda al preparar o despachar. Sin valor sale primero de Devoluciones. Si no hay stock suficiente, además
+     * indica dónde está físicamente la pieza, que se ingresa con un ajuste antes de darle salida.
      */
     public record ItemResolution(Long saleItemId, String action, String warehouse) {
         public ItemResolution(Long saleItemId, String action) {
@@ -155,8 +156,13 @@ public class OnlineSaleProductionOrderService {
         }
     }
 
-    private static final String WAREHOUSE_PT = "BODEGA_PT";
-    private static final String WAREHOUSE_RETURNS = "DEVOLUCIONES";
+    private static final String WAREHOUSE_PT = OnlineSaleItemEntity.WAREHOUSE_PT;
+    private static final String WAREHOUSE_RETURNS = OnlineSaleItemEntity.WAREHOUSE_RETURNS;
+
+    /** La pieza producida para la venta entró a Bodega PT al recibirse: de ahí sale. */
+    private static final ProductInventoryService.DispatchSource PIECE_FROM_PT =
+            ProductInventoryService.DispatchSource.PT_FIRST;
+    private static final String PIECE_FROM_PT_NOTE = " · pieza producida para la venta: sale de Bodega PT";
 
     public record ResolveMixedResult(
             Long originalSaleId,
@@ -186,9 +192,13 @@ public class OnlineSaleProductionOrderService {
      * 2. Las ventas que tienen stock disponible se despachan directamente
      *    (se descuenta inventario, la venta pasa a PRODUCIDO).
      * 3. Solo las ventas SIN stock generan órdenes de producción.
+     *
+     * @param warehouseByItem bodega elegida por línea de venta (DEVOLUCIONES o BODEGA_PT); la que no venga sale
+     *                        primero de Devoluciones
      */
     @Transactional(rollbackFor = Exception.class)
-    public FulfillmentResult processWithInventoryCheck(List<Long> saleIds) throws BusinessException {
+    public FulfillmentResult processWithInventoryCheck(List<Long> saleIds, Map<Long, String> warehouseByItem)
+            throws BusinessException {
         if (saleIds == null || saleIds.isEmpty()) {
             throw new BusinessException("Debe seleccionar al menos una venta");
         }
@@ -228,6 +238,13 @@ public class OnlineSaleProductionOrderService {
                                 + "en lugar de generar OP automatica sobre toda la venta.");
             }
             if (!sourceWarehouses.isEmpty() && canFulfillFromInventory(sale, sourceWarehouses)) {
+                for (OnlineSaleItemEntity item : onlineSaleItemRepository.findByOnlineSaleIdOrderByIdAsc(sale.getId())) {
+                    String chosen = normalizeWarehouse(warehouseByItem != null ? warehouseByItem.get(item.getId()) : null);
+                    if (chosen != null) {
+                        item.setDispatchWarehouse(chosen);
+                        onlineSaleItemRepository.save(item);
+                    }
+                }
                 // Descontar inventario y marcar como producido (ENVL se asigna en "Preparar envío", no aquí)
                 fulfillFromInventory(sale, sourceWarehouses, false);
                 sale.setStatus("PRODUCIDO");
@@ -698,7 +715,8 @@ public class OnlineSaleProductionOrderService {
 
     /**
      * Descuenta el inventario para todos los items de la venta.
-     * Regla: consumir primero Bodega Devoluciones (si existe) y luego Bodega PT.
+     * Regla: la bodega elegida en la línea o, sin elección, Devoluciones y luego Bodega PT. Si la venta viene de
+     * una orden de producción (sin rutas por línea), sus piezas están en Bodega PT y salen de ahí.
      *
      * @param assignShipmentNumber si true, asigna ENVL-nnnnn cuando aún no existe
      */
@@ -713,17 +731,23 @@ public class OnlineSaleProductionOrderService {
 
         List<OnlineSaleItemEntity> items = onlineSaleItemRepository
                 .findByOnlineSaleIdOrderByIdAsc(sale.getId());
+        // Un cambio sale de Devoluciones aunque esté en una orden.
+        boolean produced = Boolean.TRUE.equals(sale.getInProductionOrder()) && !OnlineSaleService.isExchangeSale(sale);
 
         if (items != null && !items.isEmpty()) {
             for (OnlineSaleItemEntity item : items) {
                 if (item.getProductId() == null) continue;
                 int qty = item.getQuantity() != null ? item.getQuantity() : 1;
-                consumeAcrossWarehouses(sale, item.getId(), item.getProductId(), item.getColorId(), BigDecimal.valueOf(qty), item.getSize());
+                consumeAcrossWarehouses(sale, item.getId(), item.getProductId(), item.getColorId(), BigDecimal.valueOf(qty), item.getSize(),
+                        produced ? PIECE_FROM_PT : OnlineSaleService.stockLineSource(item),
+                        produced ? PIECE_FROM_PT_NOTE : OnlineSaleService.stockLineSourceNote(item));
             }
         } else {
             if (sale.getProductId() != null) {
                 int qty = sale.getQuantity() != null ? sale.getQuantity() : 1;
-                consumeAcrossWarehouses(sale, null, sale.getProductId(), sale.getColorId(), BigDecimal.valueOf(qty), sale.getSize());
+                consumeAcrossWarehouses(sale, null, sale.getProductId(), sale.getColorId(), BigDecimal.valueOf(qty), sale.getSize(),
+                        produced ? PIECE_FROM_PT : OnlineSaleService.stockLineSource(null),
+                        produced ? PIECE_FROM_PT_NOTE : OnlineSaleService.stockLineSourceNote(null));
             }
         }
     }
@@ -881,7 +905,9 @@ public class OnlineSaleProductionOrderService {
                 continue;
             }
             int qty = item.getQuantity() != null ? item.getQuantity() : 1;
-            consumeAcrossWarehouses(sale, item.getId(), item.getProductId(), item.getColorId(), BigDecimal.valueOf(qty), item.getSize());
+            consumeAcrossWarehouses(sale, item.getId(), item.getProductId(), item.getColorId(), BigDecimal.valueOf(qty), item.getSize(),
+                    ACTION_PRODUCE.equals(r) ? PIECE_FROM_PT : OnlineSaleService.stockLineSource(item),
+                    ACTION_PRODUCE.equals(r) ? PIECE_FROM_PT_NOTE : OnlineSaleService.stockLineSourceNote(item));
         }
     }
 
@@ -898,7 +924,8 @@ public class OnlineSaleProductionOrderService {
                 continue;
             }
             int qty = item.getQuantity() != null ? item.getQuantity() : 1;
-            consumeAcrossWarehouses(sale, item.getId(), item.getProductId(), item.getColorId(), BigDecimal.valueOf(qty), item.getSize());
+            consumeAcrossWarehouses(sale, item.getId(), item.getProductId(), item.getColorId(), BigDecimal.valueOf(qty), item.getSize(),
+                    OnlineSaleService.stockLineSource(item), OnlineSaleService.stockLineSourceNote(item));
         }
     }
 
@@ -951,8 +978,7 @@ public class OnlineSaleProductionOrderService {
     }
 
     /**
-     * Descuenta el inventario de una línea de venta consumiendo Devoluciones primero y luego Bodega
-     * PT. El id de la línea es el candado de idempotencia: sin él, dos tallas del mismo producto y
+     * Descuenta el inventario de una línea de venta empezando por la bodega que indica {@code source}. El id de la línea es el candado de idempotencia: sin él, dos tallas del mismo producto y
      * color dentro de la misma venta se tomaban por el mismo movimiento y la segunda no se descargaba.
      */
     private void consumeAcrossWarehouses(
@@ -961,7 +987,9 @@ public class OnlineSaleProductionOrderService {
             Long productId,
             Long colorId,
             BigDecimal qty,
-            String sizeLabel) throws BusinessException {
+            String sizeLabel,
+            ProductInventoryService.DispatchSource source,
+            String sourceNote) throws BusinessException {
         if (qty == null || qty.compareTo(BigDecimal.ZERO) <= 0) {
             return;
         }
@@ -970,10 +998,7 @@ public class OnlineSaleProductionOrderService {
                 : "venta #" + (sale.getSaleNumber() != null ? sale.getSaleNumber() : sale.getId());
         String customer = sale.getCustomerName() != null && !sale.getCustomerName().isBlank()
                 ? " · cliente " + sale.getCustomerName().trim() : "";
-        String desc = "Preparar envío venta en línea " + ref + customer
-                + (OnlineSaleService.isExchangeSale(sale)
-                        ? " · cambio: sale primero de Devoluciones"
-                        : " · venta normal: sale primero de Bodega PT, luego Devoluciones");
+        String desc = "Preparar envío venta en línea " + ref + customer + sourceNote;
         productInventoryService.decrementFromDispatchWarehouses(
                 productId,
                 colorId,
@@ -985,10 +1010,18 @@ public class OnlineSaleProductionOrderService {
                 desc,
                 ProductInventoryService.REF_ONLINE_SALE_PREPARE,
                 saleItemId,
-                // Venta normal: Bodega PT primero. Un cambio usa primero lo que ya esté recibido en Devoluciones.
-                OnlineSaleService.isExchangeSale(sale)
-                        ? ProductInventoryService.DispatchSource.RETURNS_FIRST
-                        : ProductInventoryService.DispatchSource.PT_FIRST);
+                source);
+    }
+
+    private static String normalizeWarehouse(String warehouse) throws BusinessException {
+        if (warehouse == null || warehouse.isBlank()) {
+            return null;
+        }
+        String code = warehouse.trim().toUpperCase(Locale.ROOT);
+        if (!WAREHOUSE_PT.equals(code) && !WAREHOUSE_RETURNS.equals(code)) {
+            throw new BusinessException("Bodega invalida (use BODEGA_PT o DEVOLUCIONES): " + warehouse);
+        }
+        return code;
     }
 
     /**
@@ -1087,8 +1120,9 @@ public class OnlineSaleProductionOrderService {
 
         Map<Long, String> foundIn = new HashMap<>();
         for (ItemResolution r : resolutions) {
-            if (r.warehouse() != null && !r.warehouse().isBlank()) {
-                foundIn.put(r.saleItemId(), r.warehouse().trim().toUpperCase(Locale.ROOT));
+            String warehouse = normalizeWarehouse(r.warehouse());
+            if (warehouse != null && dispatchIds.contains(r.saleItemId())) {
+                foundIn.put(r.saleItemId(), warehouse);
             }
         }
         List<OnlineSaleItemEntity> dispatchItems = dispatchIds.stream()
@@ -1106,6 +1140,7 @@ public class OnlineSaleProductionOrderService {
         if (produceIds.isEmpty()) {
             for (OnlineSaleItemEntity it : items) {
                 it.setFulfillmentRoute(ACTION_DISPATCH);
+                it.setDispatchWarehouse(foundIn.get(it.getId()));
                 onlineSaleItemRepository.save(it);
             }
             fulfillFromInventory(sale, warehouses, false);
@@ -1119,6 +1154,7 @@ public class OnlineSaleProductionOrderService {
 
         for (OnlineSaleItemEntity it : items) {
             it.setFulfillmentRoute(dispatchIds.contains(it.getId()) ? ACTION_DISPATCH : ACTION_PRODUCE);
+            it.setDispatchWarehouse(foundIn.get(it.getId()));
             onlineSaleItemRepository.save(it);
         }
 
