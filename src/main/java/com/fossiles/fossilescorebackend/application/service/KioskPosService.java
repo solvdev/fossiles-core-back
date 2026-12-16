@@ -2159,6 +2159,7 @@ public class KioskPosService {
         
         return promotions.stream()
                 .filter(p -> !onlyActive || isPromotionActiveOnDate(p, today))
+                .filter(p -> manageView || p.isForKiosks())
                 .filter(p -> manageView
                         || p.effectiveKioskIds().isEmpty()
                         || (finalEffectiveKioskId != null && p.appliesToKiosk(finalEffectiveKioskId)))
@@ -2184,6 +2185,7 @@ public class KioskPosService {
         LocalDate today = GuatemalaDateTime.today();
         return kioskPromotionRepository.findAll().stream()
                 .filter(promotion -> isPastPromotion(promotion, today))
+                .filter(KioskPromotionEntity::isForKiosks)
                 .filter(promotion -> kioskLocationId == null || promotion.appliesToKiosk(kioskLocationId))
                 .sorted(Comparator.comparing(KioskPromotionEntity::getEndDate,
                                 Comparator.nullsLast(Comparator.reverseOrder()))
@@ -2764,6 +2766,159 @@ public class KioskPosService {
         );
     }
 
+    // ------------------------------------------------------------------ promociones en venta en línea
+
+    /** Línea de una venta en línea o de un pedido web, con el precio sobre el que se calcula la promoción. */
+    public record OnlineLine(Long productId, Long colorId, String size, BigDecimal quantity, BigDecimal unitPrice) {}
+
+    /** Descuento de la promoción en línea: por línea (mismo orden que las líneas) y en total. */
+    public record OnlineDiscount(
+            Long promotionId,
+            String promotionName,
+            BigDecimal discountAmount,
+            List<BigDecimal> lineDiscounts,
+            List<String> lineNotes
+    ) {
+        static OnlineDiscount none(int lines) {
+            return new OnlineDiscount(null, null, BigDecimal.ZERO.setScale(2),
+                    new ArrayList<>(java.util.Collections.nCopies(lines, BigDecimal.ZERO.setScale(2))),
+                    new ArrayList<>(java.util.Collections.nCopies(lines, (String) null)));
+        }
+
+        public boolean applies() {
+            return promotionId != null && discountAmount.signum() > 0;
+        }
+    }
+
+    /** Promociones aprobadas, activas y vigentes hoy que aplican en venta en línea. */
+    @Transactional(readOnly = true)
+    public List<KioskPromotionResponse> getOnlinePromotions() {
+        return loadOnlinePromotions(GuatemalaDateTime.today()).stream()
+                .map(this::toPromotionResponse)
+                .collect(Collectors.toList());
+    }
+
+    private List<KioskPromotionEntity> loadOnlinePromotions(LocalDate date) {
+        return kioskPromotionRepository.findByActiveTrueOrderByNameAsc().stream()
+                .filter(KioskPromotionEntity::isForOnline)
+                .filter(promotion -> isPromotionApproved(promotion))
+                .filter(promotion -> isPromotionActiveOnDate(promotion, date))
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * Calcula la promoción de venta en línea con el mismo motor del POS. Con {@code promotionId} usa esa (debe aplicar
+     * en línea y estar vigente); sin él, la que dé más descuento. Los tipos sin descuento por línea (%, monto, combo,
+     * escalonada) reparten el total entre las líneas que entran, en proporción a su valor.
+     */
+    @Transactional(readOnly = true)
+    public OnlineDiscount estimateOnlinePromotion(List<OnlineLine> lines, Long promotionId, String paymentMethod)
+            throws BusinessException {
+        if (lines == null || lines.isEmpty()) {
+            return OnlineDiscount.none(0);
+        }
+        LocalDate today = GuatemalaDateTime.today();
+        List<PreparedLine> prepared = new ArrayList<>();
+        for (OnlineLine line : lines) {
+            if (line == null || line.productId() == null) {
+                throw new BusinessException("Todos los renglones deben tener producto.");
+            }
+            ProductEntity product = productRepository.findById(line.productId())
+                    .orElseThrow(() -> new BusinessException("El producto " + line.productId() + " no existe."));
+            ColorEntity color = line.colorId() == null ? null : colorRepository.findById(line.colorId()).orElse(null);
+            BigDecimal qty = line.quantity() == null || line.quantity().signum() <= 0 ? BigDecimal.ONE : line.quantity();
+            BigDecimal unit = line.unitPrice() == null ? BigDecimal.ZERO : line.unitPrice().max(BigDecimal.ZERO);
+            prepared.add(new PreparedLine(product, color, line.size(), qty, unit,
+                    unit.multiply(qty).setScale(2, RoundingMode.HALF_UP), false, null));
+        }
+        BigDecimal subtotal = prepared.stream().map(PreparedLine::lineTotal).reduce(BigDecimal.ZERO, BigDecimal::add);
+        KioskPosSaleRequest context = KioskPosSaleRequest.builder()
+                .paymentMethod(promotionPaymentMethod(paymentMethod))
+                .build();
+
+        List<KioskPromotionEntity> candidates;
+        if (promotionId != null) {
+            KioskPromotionEntity chosen = kioskPromotionRepository.findByIdAndActiveTrue(promotionId)
+                    .orElseThrow(() -> new BusinessException("La promoción no existe o está inactiva."));
+            if (!chosen.isForOnline()) {
+                throw new BusinessException("La promoción «" + chosen.getName() + "» es solo de kioscos.");
+            }
+            if (!isPromotionApproved(chosen)) {
+                throw new BusinessException("La promoción está en borrador: apruébala antes de usarla.");
+            }
+            if (!isPromotionActiveOnDate(chosen, today)) {
+                throw new BusinessException("La promoción no está vigente hoy.");
+            }
+            candidates = List.of(chosen);
+        } else {
+            candidates = loadOnlinePromotions(today);
+        }
+
+        OnlineDiscount best = OnlineDiscount.none(prepared.size());
+        for (KioskPromotionEntity promotion : candidates) {
+            DiscountResolution resolution = resolveSaleDiscount(subtotal, prepared, false, context, promotion, null, today);
+            if (resolution.discountAmount() == null || resolution.discountAmount().signum() <= 0) {
+                continue;
+            }
+            if (best.applies() && resolution.discountAmount().compareTo(best.discountAmount()) <= 0) {
+                continue;
+            }
+            best = toOnlineDiscount(promotion, resolution, prepared);
+        }
+        return best;
+    }
+
+    private OnlineDiscount toOnlineDiscount(KioskPromotionEntity promotion, DiscountResolution resolution, List<PreparedLine> lines) {
+        BigDecimal total = resolution.discountAmount().setScale(2, RoundingMode.HALF_UP);
+        List<BigDecimal> perLine = new ArrayList<>();
+        List<String> notes = new ArrayList<>();
+        if (resolution.lineDiscounts() != null) {
+            for (int i = 0; i < lines.size(); i++) {
+                BigDecimal d = resolution.lineDiscount(i);
+                perLine.add((d == null ? BigDecimal.ZERO : d).min(lines.get(i).lineTotal()).setScale(2, RoundingMode.HALF_UP));
+                notes.add(resolution.lineNote(i));
+            }
+        } else {
+            // Reparte el total entre las líneas que entran a la promoción (audiencia y sin empaque).
+            BigDecimal base = BigDecimal.ZERO;
+            List<Boolean> entra = new ArrayList<>();
+            for (PreparedLine line : lines) {
+                boolean ok = isDiscountEligibleProduct(line.product())
+                        && ("TIERED_PERCENT".equals(normalizeDiscountType(promotion.getDiscountType()))
+                        || ProductAudienceCategory.productMatchesPromotion(line.product().getAudienceCategory(), promotion.getAudienceCategory()));
+                entra.add(ok);
+                if (ok) base = base.add(line.lineTotal());
+            }
+            BigDecimal repartido = BigDecimal.ZERO;
+            int last = -1;
+            for (int i = 0; i < lines.size(); i++) if (entra.get(i)) last = i;
+            for (int i = 0; i < lines.size(); i++) {
+                BigDecimal d = BigDecimal.ZERO;
+                if (entra.get(i) && base.signum() > 0) {
+                    d = i == last
+                            ? total.subtract(repartido)
+                            : total.multiply(lines.get(i).lineTotal()).divide(base, 2, RoundingMode.HALF_UP);
+                    d = d.max(BigDecimal.ZERO).min(lines.get(i).lineTotal());
+                    repartido = repartido.add(d);
+                }
+                perLine.add(d.setScale(2, RoundingMode.HALF_UP));
+                notes.add(null);
+            }
+        }
+        BigDecimal sum = perLine.stream().reduce(BigDecimal.ZERO, BigDecimal::add).setScale(2, RoundingMode.HALF_UP);
+        return new OnlineDiscount(promotion.getId(), resolvePromotionDisplayName(promotion, null), sum, perLine, notes);
+    }
+
+    /** Forma de pago de la venta en línea → la que entienden las condiciones de la promoción. */
+    static String promotionPaymentMethod(String onlineMethod) {
+        if (onlineMethod == null || onlineMethod.isBlank()) return null;
+        String m = onlineMethod.trim().toUpperCase();
+        if (m.startsWith("TARJETA") || m.startsWith("VISALINK")) return "TARJETA";
+        if (m.equals("CONTRA_ENTREGA") || m.equals("EFECTIVO")) return "EFECTIVO";
+        if (m.startsWith("TRANSFERENCIA") || m.startsWith("DEPOSITO") || m.equals("CONTRA_ENTREGA_DEPOSITO")) return "TRANSFERENCIA";
+        return null;
+    }
+
     // ------------------------------------------------------------------ promociones dinámicas (RULES)
 
     static final String RULES_TYPE = "RULES";
@@ -3112,6 +3267,7 @@ public class KioskPosService {
     private List<KioskPromotionEntity> loadActivePromotions(Long kioskId, LocalDate saleDate) {
         return kioskPromotionRepository.findByActiveTrueOrderByNameAsc().stream()
                 .filter(promotion -> isPromotionActiveOnDate(promotion, saleDate))
+                .filter(KioskPromotionEntity::isForKiosks)
                 .filter(promotion -> promotion.appliesToKiosk(kioskId))
                 .collect(Collectors.toList());
     }
@@ -4106,6 +4262,8 @@ public class KioskPosService {
         entity.setStartDate(request.getStartDate());
         entity.setEndDate(request.getEndDate());
         entity.setActive(request.getActive() == null || request.getActive());
+        entity.setAppliesKiosks(request.getAppliesKiosks() == null || request.getAppliesKiosks());
+        entity.setAppliesOnline(Boolean.TRUE.equals(request.getAppliesOnline()));
         entity.setUpdatedBy(userId);
     }
 
@@ -4631,6 +4789,8 @@ public class KioskPosService {
                 .comboPayQty(entity.getComboPayQty())
                 .kioskLocationId(entity.effectiveKioskIds().size() == 1 ? entity.effectiveKioskIds().iterator().next() : null)
                 .kioskLocationIds(new ArrayList<>(entity.effectiveKioskIds()))
+                .appliesKiosks(entity.isForKiosks())
+                .appliesOnline(entity.isForOnline())
                 .audienceCategory(ProductAudienceCategory.normalizePromotionAudience(entity.getAudienceCategory()))
                 .startDate(entity.getStartDate())
                 .endDate(entity.getEndDate())
@@ -4684,6 +4844,9 @@ public class KioskPosService {
         if (!isPromotionApproved(promotion)) {
             throw new BusinessException("La promoción está en borrador: apruébala antes de usarla en el POS.");
         }
+        if (!promotion.isForKiosks()) {
+            throw new BusinessException("La promoción es solo de venta en línea.");
+        }
         if (!promotion.appliesToKiosk(kioskId)) {
             throw new BusinessException("La promoción no aplica a este kiosko.");
         }
@@ -4704,6 +4867,9 @@ public class KioskPosService {
         }
         if (safeTrim(request.getName()).isBlank()) {
             throw new BusinessException("El nombre de la promoción es obligatorio.");
+        }
+        if (Boolean.FALSE.equals(request.getAppliesKiosks()) && !Boolean.TRUE.equals(request.getAppliesOnline())) {
+            throw new BusinessException("Marca dónde aplica la promoción: kioscos, venta en línea o los dos.");
         }
         String discountType = normalizeDiscountType(request.getDiscountType());
         if (RULES_TYPE.equals(discountType)) {

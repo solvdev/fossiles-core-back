@@ -27,6 +27,8 @@ public class KioskPromotionResponse {
     private Long kioskLocationId;
     /** Kioscos donde aplica; vacío = todos. */
     private List<Long> kioskLocationIds;
+    private Boolean appliesKiosks;
+    private Boolean appliesOnline;
     private String audienceCategory;
     private LocalDate startDate;
     private LocalDate endDate;

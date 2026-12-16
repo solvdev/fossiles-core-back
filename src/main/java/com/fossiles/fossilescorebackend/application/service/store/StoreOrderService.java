@@ -103,6 +103,8 @@ public class StoreOrderService {
                 .invoiceTaxId(nit != null ? nit : NO_TAX_ID)
                 .observations(buildObservations(req, storeOrderId))
                 .shippingCost(req.getShippingCost())
+                .promotionName(trimToNull(req.getPromotionName()))
+                .promotionDiscount(trimToNull(req.getPromotionName()) == null ? null : req.getPromotionDiscount())
                 .items(items)
                 .build();
 
@@ -170,6 +172,10 @@ public class StoreOrderService {
         }
         if (isCashOnDelivery(req)) {
             parts.add("Pago contra entrega");
+        }
+        String promotion = trimToNull(req.getPromotionName());
+        if (promotion != null) {
+            parts.add("Promoción " + promotion);
         }
         if (Boolean.TRUE.equals(req.getGiftWrap())) {
             parts.add("Empaque de regalo");
