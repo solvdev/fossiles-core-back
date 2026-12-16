@@ -38,6 +38,7 @@ public class StoreCatalogService {
     private final ProductWebRepository productWebRepository;
     private final ProductRepository productRepository;
     private final StorePhotoService photoService;
+    private final StoreSiteService siteService;
 
     @Transactional(readOnly = true)
     public CatalogResponse getCatalog() {
@@ -69,6 +70,7 @@ public class StoreCatalogService {
         return CatalogResponse.builder()
                 .generatedAt(Instant.now().toString())
                 .products(result)
+                .site(siteService.publicContent())
                 .build();
     }
 
@@ -89,9 +91,11 @@ public class StoreCatalogService {
                 .group(web.getWebGroup())
                 .description(web.getDescription())
                 .price(product.getSalePrice())
-                .salePrice(discountedPrice(product))
+                .salePrice(storePrice(product, web))
                 .sortOrder(web.getSortOrder() != null ? web.getSortOrder() : 0)
                 .featured(Boolean.TRUE.equals(web.getFeatured()))
+                .videoUrl(web.getVideoUrl())
+                .measures(web.getMeasures())
                 .sizes(sizesOf(product))
                 .images(general)
                 .colors(colors)
@@ -124,6 +128,12 @@ public class StoreCatalogService {
             return null;
         }
         return discounted.compareTo(BigDecimal.ZERO) > 0 && discounted.compareTo(price) < 0 ? discounted : null;
+    }
+
+    /** Precio rebajado en la web: el descuento web del gestor si tiene, si no la rebaja de Productos. Null si no hay. */
+    public static BigDecimal storePrice(ProductEntity product, ProductWebEntity web) {
+        BigDecimal web_ = web == null ? null : StoreWebRules.webPrice(product.getSalePrice(), web.getDiscountPercent());
+        return web_ != null ? web_ : discountedPrice(product);
     }
 
     /** Precio que paga hoy el cliente: el rebajado si aplica, si no el normal. */
