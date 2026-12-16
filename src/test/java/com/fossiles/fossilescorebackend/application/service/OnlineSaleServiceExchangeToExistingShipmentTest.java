@@ -101,7 +101,6 @@ class OnlineSaleServiceExchangeToExistingShipmentTest {
         when(itemRepository.save(any(OnlineSaleItemEntity.class))).thenAnswer(i -> i.getArgument(0));
         when(itemRepository.findByOnlineSaleIdOrderByIdAsc(1L)).thenReturn(List.of(soldItem(1L)));
         when(onlineSaleReturnLineRepository.findByOnlineSaleId(1L)).thenReturn(List.of());
-        when(returnsWarehouseLocator.find()).thenReturn(Optional.of(LocationEntity.builder().id(99L).build()));
         when(onlineSaleReturnRepository.save(any())).thenAnswer(i -> i.getArgument(0));
 
         service.createExchange(1L, request(2L));
@@ -139,7 +138,6 @@ class OnlineSaleServiceExchangeToExistingShipmentTest {
         when(itemRepository.save(any(OnlineSaleItemEntity.class))).thenAnswer(i -> i.getArgument(0));
         when(itemRepository.findByOnlineSaleIdOrderByIdAsc(1L)).thenReturn(List.of(soldItem(1L)));
         when(onlineSaleReturnLineRepository.findByOnlineSaleId(1L)).thenReturn(List.of());
-        when(returnsWarehouseLocator.find()).thenReturn(Optional.of(LocationEntity.builder().id(99L).build()));
         when(onlineSaleReturnRepository.save(any())).thenAnswer(i -> i.getArgument(0));
         when(productRepository.existsById(55L)).thenReturn(true);
 
@@ -161,10 +159,9 @@ class OnlineSaleServiceExchangeToExistingShipmentTest {
         assertThat(itemCaptor.getValue().getQuantity()).isEqualTo(2);
         assertThat(itemCaptor.getValue().getUnitPrice()).isEqualByComparingTo(BigDecimal.ZERO);
 
-        // Lo que regresa a Devoluciones es el artículo original
-        verify(productInventoryService).creditReturnsWithReturnMovement(
-                org.mockito.ArgumentMatchers.eq(7L), any(), any(), any(),
-                org.mockito.ArgumentMatchers.eq("M"), any(), any(), any(), any(), any());
+        // Registrar el cambio no mueve inventario: el original queda por recibir
+        verify(productInventoryService, never()).creditReturnsWithReturnMovement(
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -175,7 +172,6 @@ class OnlineSaleServiceExchangeToExistingShipmentTest {
         when(saleRepository.findById(2L)).thenReturn(Optional.of(target));
         when(itemRepository.findByOnlineSaleIdOrderByIdAsc(1L)).thenReturn(List.of(soldItem(1L)));
         when(onlineSaleReturnLineRepository.findByOnlineSaleId(1L)).thenReturn(List.of());
-        when(returnsWarehouseLocator.find()).thenReturn(Optional.of(LocationEntity.builder().id(99L).build()));
         when(onlineSaleReturnRepository.save(any())).thenAnswer(i -> i.getArgument(0));
         when(productRepository.existsById(55L)).thenReturn(true);
 
@@ -198,10 +194,9 @@ class OnlineSaleServiceExchangeToExistingShipmentTest {
         assertThat(savedTarget.getObservations()).contains("ENVL-00001");
         assertThat(savedTarget.getTotalAmount()).isEqualByComparingTo("415.00");
 
-        // Lo devuelto sí regresa a Devoluciones y queda ligado al envío destino
-        verify(productInventoryService).creditReturnsWithReturnMovement(
-                org.mockito.ArgumentMatchers.eq(7L), any(), any(), any(),
-                org.mockito.ArgumentMatchers.eq("M"), any(), any(), any(), any(), any());
+        // Lo devuelto queda por recibir (sin mover inventario) y ligado al envío destino
+        verify(productInventoryService, never()).creditReturnsWithReturnMovement(
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
         ArgumentCaptor<OnlineSaleReturnEntity> returnCaptor = ArgumentCaptor.forClass(OnlineSaleReturnEntity.class);
         verify(onlineSaleReturnRepository).save(returnCaptor.capture());
         assertThat(returnCaptor.getValue().getExchangeShipmentNumber()).isEqualTo("ENVL-00002");

@@ -33,6 +33,7 @@ FROM online_sale_return r
 JOIN online_sale s ON s.id = r.online_sale_id
 JOIN online_sale_return_line l ON l.return_id = r.id
 WHERE r.created_at >= '2026-10-15'
+  AND r.reception_status = 'RECIBIDO'  -- por recibir / no recibido: no debe tener entrada completa
   AND l.quantity <> COALESCE((SELECT SUM(k.quantity) FROM product_inventory_kardex k
                  WHERE k.movement_type = 'RETURN'
                    AND ((k.reference_type = 'ONLINE_SALE_RETURN' AND k.reference_id = r.online_sale_id
