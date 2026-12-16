@@ -1,5 +1,7 @@
 package com.fossiles.fossilescorebackend.application.dto.store;
 
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotEmpty;
@@ -39,6 +41,11 @@ public final class ProductWebDtos {
         private String webGroup;
         private String description;
         private Integer sortOrder;
+        /** Enlace de inserción del video (YouTube o Vimeo). */
+        private String videoUrl;
+        private String measures;
+        /** Descuento solo para la web, en %. */
+        private BigDecimal discountPercent;
         private Integer generalPhotos;
         /** true = la foto es la de referencia del producto: todavía no tiene fotos propias. */
         private Boolean referencePhoto;
@@ -89,6 +96,35 @@ public final class ProductWebDtos {
         /** Colores que no se muestran en la web. */
         @Size(max = 100, message = "Demasiados colores")
         private List<@Size(max = 80) String> hiddenColors;
+
+        /** Enlace de YouTube o Vimeo, o el iframe completo. Vacío = sin video. */
+        @Size(max = 2000, message = "El video es demasiado largo")
+        private String videoUrl;
+
+        @Size(max = 2000, message = "Las medidas admiten hasta 2000 caracteres")
+        private String measures;
+
+        @DecimalMin(value = "0", message = "El descuento no puede ser negativo")
+        @DecimalMax(value = "90", message = "El descuento web admite hasta 90 %")
+        private BigDecimal discountPercent;
+    }
+
+    /** Descuento web a varios productos a la vez (como «Descuentos» de la página vieja). */
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class DiscountRequest {
+        /** ALL = todos los publicados; DEPARTMENT = una categoría; SECTION = una sección; PRODUCTS = los elegidos. */
+        @jakarta.validation.constraints.NotBlank(message = "Elige a qué productos aplicar el descuento")
+        private String scope;
+        private String department;
+        private String section;
+        @Size(max = 1000, message = "Demasiados productos a la vez")
+        private List<Long> productIds;
+        /** 0 o vacío = quitar el descuento web. */
+        @DecimalMin(value = "0", message = "El descuento no puede ser negativo")
+        @DecimalMax(value = "90", message = "El descuento web admite hasta 90 %")
+        private BigDecimal percent;
     }
 
     @Data

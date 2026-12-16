@@ -35,6 +35,8 @@ public final class StoreDtos {
         /** Instante ISO-8601 (UTC) en que se armó el catálogo. */
         private String generatedAt;
         private List<CatalogProduct> products;
+        /** Portada, fotos de categorías, tiendas y ajustes que se editan en el gestor. */
+        private StoreSiteDtos.SiteContent site;
     }
 
     @Data
@@ -55,6 +57,9 @@ public final class StoreDtos {
         private BigDecimal salePrice;
         private Integer sortOrder;
         private Boolean featured;
+        /** Enlace de inserción (YouTube o Vimeo). */
+        private String videoUrl;
+        private String measures;
         private List<String> sizes;
         /** Imágenes generales (sin color). */
         private List<CatalogImage> images;

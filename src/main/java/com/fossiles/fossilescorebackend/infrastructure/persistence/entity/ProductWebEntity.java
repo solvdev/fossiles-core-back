@@ -59,6 +59,18 @@ public class ProductWebEntity {
     private String hiddenColors;
 
     /** Código del producto en la tienda anterior. */
+    /** Video del producto ya normalizado (enlace de inserción de YouTube o Vimeo). */
+    @Column(name = "video_url", length = 300)
+    private String videoUrl;
+
+    /** Medidas, una por línea (la «descL2» de la página vieja). */
+    @Column(columnDefinition = "TEXT")
+    private String measures;
+
+    /** Descuento solo para la web, en %. Null o 0 = sin descuento web. */
+    @Column(name = "discount_percent", precision = 5, scale = 2)
+    private java.math.BigDecimal discountPercent;
+
     @Column(name = "legacy_code", length = 30)
     private String legacyCode;
 
