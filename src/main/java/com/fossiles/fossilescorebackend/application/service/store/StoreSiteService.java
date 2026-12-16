@@ -45,9 +45,13 @@ public class StoreSiteService {
         SETTINGS.put("DELIVERY_TEXT", v -> v.length() <= 120);
         SETTINGS.put("RETURNS_TEXT", v -> v.length() <= 160);
         SETTINGS.put("WHATSAPP_NUMBER", v -> v.isEmpty() || v.matches("\\d{8,15}"));
+        SETTINGS.put("COD_ENABLED", v -> v.equals("true") || v.equals("false"));
+        SETTINGS.put("COD_SHIPPING_COST", v -> v.matches("\\d{1,3}(\\.\\d{1,2})?") && new BigDecimal(v).compareTo(new BigDecimal("500")) <= 0);
     }
 
     private static final Map<String, String> SETTING_ERRORS = Map.of(
+            "COD_ENABLED", "El pago contra entrega debe estar encendido o apagado.",
+            "COD_SHIPPING_COST", "El envío contra entrega debe ser un monto entre 0 y 500.",
             "CART_ENABLED", "El carrito debe estar encendido o apagado.",
             "CART_DISABLED_TEXT", "El aviso de carrito apagado admite hasta 200 caracteres.",
             "SHIPPING_COST", "El envío debe ser un monto entre 0 y 500.",

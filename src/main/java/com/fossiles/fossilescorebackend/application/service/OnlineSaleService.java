@@ -2052,6 +2052,13 @@ public class OnlineSaleService {
         // no por edición manual desde formularios genéricos.
         if (req.getObservations() != null) entity.setObservations(req.getObservations());
         if (req.getSalesperson() != null) entity.setSalesperson(req.getSalesperson());
+        if (req.getPromotionName() != null) {
+            String promo = req.getPromotionName().trim();
+            entity.setPromotionName(promo.isEmpty() ? null : (promo.length() > 150 ? promo.substring(0, 150) : promo));
+            entity.setPromotionDiscount(promo.isEmpty() || req.getPromotionDiscount() == null
+                    ? null
+                    : req.getPromotionDiscount().max(java.math.BigDecimal.ZERO).setScale(2, java.math.RoundingMode.HALF_UP));
+        }
         return entity;
     }
 
@@ -2189,6 +2196,8 @@ public class OnlineSaleService {
                 .status(e.getStatus())
                 .observations(e.getObservations())
                 .salesperson(e.getSalesperson())
+                .promotionName(e.getPromotionName())
+                .promotionDiscount(e.getPromotionDiscount())
                 .inProductionOrder(e.getInProductionOrder())
                 .productionOrderId(e.getProductionOrderId())
                 .createdAt(e.getCreatedAt())

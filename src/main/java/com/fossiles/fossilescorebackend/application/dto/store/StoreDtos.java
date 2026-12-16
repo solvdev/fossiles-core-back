@@ -137,6 +137,18 @@ public final class StoreDtos {
         @Size(max = 100)
         private String transactionId;
 
+        /** TARJETA (pagado con BAC, por omisión) o CONTRA_ENTREGA (se cobra al entregar). */
+        @Pattern(regexp = "TARJETA|CONTRA_ENTREGA", message = "Forma de pago inválida")
+        private String paymentMethod;
+
+        /** Promoción aplicada en el carrito (los precios de las líneas ya la traen). */
+        @Size(max = 150)
+        private String promotionName;
+
+        @DecimalMin(value = "0")
+        @DecimalMax(value = "100000")
+        private BigDecimal promotionDiscount;
+
         @NotEmpty(message = "El pedido no tiene productos")
         @Size(max = 30, message = "El pedido admite hasta 30 líneas")
         @Valid
@@ -173,5 +185,41 @@ public final class StoreDtos {
     public static class OrderResponse {
         private Long saleId;
         private String saleNumber;
+    }
+
+    /** Carrito que la página manda a cotizar con promociones. */
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class QuoteRequest {
+        @NotEmpty(message = "El carrito está vacío")
+        @Size(max = 30)
+        @Valid
+        private List<OrderItem> items;
+
+        @Pattern(regexp = "TARJETA|CONTRA_ENTREGA", message = "Forma de pago inválida")
+        private String paymentMethod;
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class QuoteLine {
+        private Integer index;
+        /** Precio unitario final de la línea: con la promoción o con el descuento web, el que salga más barato. */
+        private BigDecimal unitPrice;
+        private String note;
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class QuoteResponse {
+        /** Promoción que se usó, o null si quedó el precio web. */
+        private String promotionName;
+        private BigDecimal promotionDiscount;
+        private List<QuoteLine> lines;
     }
 }
