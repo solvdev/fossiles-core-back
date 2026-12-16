@@ -68,6 +68,7 @@ public class OnlineSaleService {
     private final ProductionOrderItemRepository productionOrderItemRepository;
     private final ProductionOrderRepository productionOrderRepository;
     private final ProductionOrderWarehouseUnitService productionOrderWarehouseUnitService;
+    private final OnlineSaleReturnReceptionService returnReceptionService;
     private final OnlineSaleAccountingRepository accountingRepository;
     private final OnlineLedgerPeriodService periodService;
     private final ApplicationEventPublisher eventPublisher;
@@ -800,8 +801,8 @@ public class OnlineSaleService {
     }
 
     /**
-     * Lo que el cliente todavía tiene de la venta: lo vendido menos lo que ya regresó a Devoluciones por
-     * un CAMBIO. Sin este descuento, devolver una venta que tuvo un cambio acreditaba dos veces la pieza.
+     * Lo que el cliente todavía tiene de la venta: lo vendido menos lo que ya regresó o está por
+     * recibirse por un CAMBIO. Sin este descuento, devolver una venta que tuvo un cambio acreditaba dos veces la pieza.
      */
     private List<ExchangeLine> linesStillWithCustomer(OnlineSaleEntity sale) {
         Map<String, Integer> alreadyReturned = new HashMap<>(returnedQuantityByLine(sale.getId()));
@@ -1103,6 +1104,13 @@ public class OnlineSaleService {
                     "Solo se puede anular el envío de ventas en estado ENVIADO. Estado actual: " + sale.getStatus());
         }
 
+        // Anular el envío regresa toda la venta a Devoluciones; con un cambio por recibir entraría dos veces.
+        if (onlineSaleReturnRepository.existsByOnlineSaleIdAndReceptionStatus(
+                id, OnlineSaleReturnEntity.RECEPTION_PENDING)) {
+            throw new BusinessException("Esta venta tiene un cambio con producto por recibir. Recíbalo o ciérrelo en "
+                    + "«Cambios y devoluciones» antes de anular el envío.");
+        }
+
         restoreOnlineSaleStockToReturns(sale, "Anulación de envío venta online", true);
 
         String previousStatus = Boolean.TRUE.equals(sale.getInProductionOrder()) ? "EN_PRODUCCION" : "PRODUCIDO";
@@ -1290,7 +1298,9 @@ public class OnlineSaleService {
 
     /**
      * Crear un CAMBIO (nuevo envío a Q0) relacionado a una venta original.
-     * Las mismas líneas regresan a bodega Devoluciones. La venta original no cambia de estado.
+     * Lo que devuelve el cliente queda POR RECIBIR: entra a inventario cuando bodega confirma que llegó
+     * ({@link OnlineSaleReturnReceptionService}), no al registrar, producir ni despachar el cambio. La venta
+     * original no cambia de estado.
      */
     @Transactional(rollbackFor = Exception.class)
     public OnlineSaleResponse createExchange(Long originalOnlineSaleId, OnlineSaleExchangeRequest req)
@@ -1310,8 +1320,7 @@ public class OnlineSaleService {
 
         if (req != null && req.getTargetOnlineSaleId() != null) {
             OnlineSaleEntity target = addExchangeItemsToExistingShipment(original, req, exchangeLines);
-            creditExchangeLinesToReturns(original, exchangeLines, exchangeReason(req), target.getShipmentNumber());
-            noteOriginalSaleExchange(original, target.getShipmentNumber());
+            registerExchangeReturn(original, exchangeLines, req, target.getShipmentNumber());
             return toResponse(target);
         }
 
@@ -1370,8 +1379,7 @@ public class OnlineSaleService {
         saved.setUpdatedBy(securityUtil.getCurrentUserId());
         saleRepository.save(saved);
 
-        creditExchangeLinesToReturns(original, exchangeLines, exchangeReason(req), saved.getShipmentNumber());
-        noteOriginalSaleExchange(original, saved.getShipmentNumber());
+        registerExchangeReturn(original, exchangeLines, req, saved.getShipmentNumber());
 
         return toResponse(saved);
     }
@@ -1576,60 +1584,42 @@ public class OnlineSaleService {
                 .build());
     }
 
+    /** Por producto: lo que el cliente ya devolvió o tiene pendiente de entregar por un cambio. */
     private Map<String, Integer> returnedQuantityByLine(Long onlineSaleId) {
         Map<String, Integer> returned = new HashMap<>();
+        Map<Long, OnlineSaleReturnEntity> headers = onlineSaleReturnRepository
+                .findByOnlineSaleIdInOrderByIdAsc(List.of(onlineSaleId)).stream()
+                .collect(Collectors.toMap(OnlineSaleReturnEntity::getId, h -> h));
         for (OnlineSaleReturnLineEntity line : onlineSaleReturnLineRepository.findByOnlineSaleId(onlineSaleId)) {
             if (line.getProductId() == null) {
                 continue;
             }
             returned.merge(
                     exchangeLineKey(line.getProductId(), line.getColorId(), line.getSize()),
-                    lineQuantity(line.getQuantity()),
+                    OnlineSaleReturnReceptionService.committedUnits(headers.get(line.getReturnId()), line),
                     Integer::sum);
         }
         return returned;
     }
 
-    private void creditExchangeLinesToReturns(
+    /**
+     * Documento del cambio: qué devuelve el cliente y qué se le envía. No mueve inventario, salvo que quien
+     * registra indique que el producto ya está en bodega.
+     */
+    private void registerExchangeReturn(
             OnlineSaleEntity original,
             List<ExchangeLine> lines,
-            String reason,
-            String exchangeShipmentNumber) throws BusinessException {
-        LocationEntity returnsLocation = returnsWarehouseLocator.find()
-                .orElseThrow(() -> new BusinessException(
-                        "No está configurada la ubicación de inventario de devoluciones "
-                                + "(active un tipo DEVOLUCION / BODEGA_DEVOLUCIONES en inventory_location_type "
-                                + "y cree la ubicación con el mismo código)."));
-
+            OnlineSaleExchangeRequest req,
+            String exchangeShipmentNumber) throws ResourceNotFoundException, BusinessException {
         OnlineSaleReturnEntity header = onlineSaleReturnRepository.save(OnlineSaleReturnEntity.builder()
                 .onlineSaleId(original.getId())
                 .relatedShipmentNumber(original.getShipmentNumber())
                 .exchangeShipmentNumber(exchangeShipmentNumber)
-                .returnReason(truncate(reason, 500))
-                .itemCondition("BUENO")
+                .returnReason(truncate(exchangeReason(req), 500))
+                .itemCondition(OnlineSaleReturnEntity.CONDITION_UNCHECKED)
+                .receptionStatus(OnlineSaleReturnEntity.RECEPTION_PENDING)
                 .createdBy(securityUtil.getCurrentUserId())
                 .build());
-
-        // Cada cambio es su propio documento: se referencia por el id del registro de devolución y no
-        // por la venta, para que un segundo cambio de la misma línea también regrese a inventario.
-        String saleRef = original.getSaleNumber() != null ? original.getSaleNumber() : String.valueOf(original.getId());
-        for (ExchangeLine line : lines) {
-            OnlineSaleItemEntity source = line.source();
-            int q = line.quantity();
-            if (source.getProductId() != null && q > 0) {
-                productInventoryService.creditReturnsWithReturnMovement(
-                        source.getProductId(),
-                        returnsLocation.getId(),
-                        source.getColorId(),
-                        BigDecimal.valueOf(q),
-                        source.getSize(),
-                        "ONLINE_SALE_EXCHANGE_RETURN",
-                        header.getId(),
-                        original.getSaleNumber(),
-                        "Cambio venta online #" + saleRef,
-                        source.getId());
-            }
-        }
 
         for (ExchangeLine line : lines) {
             OnlineSaleItemEntity source = line.source();
@@ -1651,39 +1641,33 @@ public class OnlineSaleService {
                     .sentColorId(sent.getColorId())
                     .sentColorName(sent.getColorName())
                     .sentSize(sent.getSize())
-                    .build());
-            returnInventoryRepository.save(ReturnInventoryEntity.builder()
-                    .onlineSaleId(original.getId())
-                    .productId(source.getProductId())
-                    .productCode(source.getProductCode())
-                    .productName(source.getProductName())
-                    .colorId(source.getColorId())
-                    .colorName(source.getColorName())
-                    .size(source.getSize())
-                    .quantity(line.quantity())
-                    .unitPrice(source.getUnitPrice())
-                    .returnDate(GuatemalaDateTime.today())
-                    .returnReason(truncate(reason, 500))
-                    .itemCondition("BUENO")
-                    .createdBy(securityUtil.getCurrentUserId())
+                    .receivedQuantity(0)
+                    .receivedDamagedQuantity(0)
                     .build());
         }
+
+        boolean alreadyInWarehouse = req != null && Boolean.TRUE.equals(req.getProductReceived());
+        if (alreadyInWarehouse) {
+            returnReceptionService.receiveAll(header.getId(), req.getReceivedCondition());
+        }
+        noteOriginalSaleExchange(original, exchangeShipmentNumber, alreadyInWarehouse);
     }
 
     /** Marca que deja `createExchange` en las observaciones de la venta de reemplazo. */
     public static final String EXCHANGE_TAG_PREFIX = "CAMBIO_Q0(";
 
     /**
-     * True si la venta es un cambio (envío Q0 de reemplazo). La pieza regresó a Devoluciones al crear el
-     * cambio, así que el despacho debe consumir Devoluciones primero.
+     * True si la venta es un cambio (envío Q0 de reemplazo): su despacho consume Devoluciones primero. Lo que
+     * devuelve el cliente no cuenta ahí hasta que bodega lo recibe.
      */
     public static boolean isExchangeSale(OnlineSaleEntity sale) {
         return sale != null && sale.getObservations() != null
                 && sale.getObservations().contains(EXCHANGE_TAG_PREFIX);
     }
 
-    private void noteOriginalSaleExchange(OnlineSaleEntity original, String exchangeShipmentNumber) {
-        String note = "CAMBIO: líneas regresadas a devoluciones"
+    private void noteOriginalSaleExchange(
+            OnlineSaleEntity original, String exchangeShipmentNumber, boolean alreadyInWarehouse) {
+        String note = (alreadyInWarehouse ? "CAMBIO: producto recibido en bodega" : "CAMBIO: producto por recibir")
                 + (exchangeShipmentNumber != null && !exchangeShipmentNumber.isBlank()
                 ? " · envío " + exchangeShipmentNumber.trim()
                 : "");
@@ -1723,7 +1707,7 @@ public class OnlineSaleService {
     }
 
     /**
-     * {@code source} es lo que el cliente devuelve (regresa a Devoluciones). Si {@code replacementProductId}
+     * {@code source} es lo que el cliente devuelve (entra a Devoluciones al recibirlo). Si {@code replacementProductId}
      * es null se reenvía el mismo artículo; si no, sale ese otro artículo (con su color y talla).
      * Con {@code noShipmentLine} lo que se envía ya va en el envío destino: solo se registra la devolución.
      */
@@ -1850,6 +1834,7 @@ public class OnlineSaleService {
                 .phone2(sale.getPhone2())
                 .returnReason(header.getReturnReason())
                 .itemCondition(header.getItemCondition())
+                .receptionStatus(header.getReceptionStatus())
                 .returnDate(returnDate)
                 .totalAmount(total)
                 .items(items)

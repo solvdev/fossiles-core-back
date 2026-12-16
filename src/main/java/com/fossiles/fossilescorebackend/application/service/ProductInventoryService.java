@@ -99,7 +99,7 @@ public class ProductInventoryService {
      * De qué bodega se descuenta primero una salida. Las piezas hechas a pedido (OPL, OPCK, OPI, OPC)
      * entran a Bodega PT al recibirse, así que su salida debe salir de PT; si se descontara
      * Devoluciones, PT quedaría con la pieza de más y Devoluciones con una de menos. El stock libre y
-     * los cambios de venta en línea (la pieza acaba de regresar a Devoluciones) consumen Devoluciones primero.
+     * los cambios de venta en línea consumen Devoluciones primero.
      */
     public enum DispatchSource {
         RETURNS_FIRST,
@@ -831,7 +831,7 @@ public class ProductInventoryService {
         BigDecimal alreadyIn = productInventoryKardexRepository.sumSignedQuantityForLine(
                 refType,
                 referenceId,
-                List.of(MOVEMENT_RETURN),
+                movementFamily(MOVEMENT_RETURN),
                 productId,
                 returnsLocationId,
                 colorId,
@@ -875,6 +875,52 @@ public class ProductInventoryService {
         } catch (ResourceNotFoundException e) {
             throw new BusinessException("No se pudo ingresar stock en devoluciones: " + e.getMessage());
         }
+    }
+
+    /**
+     * Saca de bodega lo que un documento ingresó con {@link #creditReturnsWithReturnMovement} (se recibió por
+     * error). Deja el neto del documento en cero, así que puede volver a recibirse. Devuelve lo revertido.
+     */
+    public BigDecimal reverseReturnEntries(String referenceType, Long referenceId, String description)
+            throws BusinessException {
+        if (referenceType == null || referenceId == null) {
+            return BigDecimal.ZERO;
+        }
+        Map<String, ProductInventoryKardex> samples = new LinkedHashMap<>();
+        Map<String, BigDecimal> nets = new LinkedHashMap<>();
+        for (ProductInventoryKardex row : productInventoryKardexRepository.findByReferenceAndMovementTypes(
+                referenceType, referenceId, movementFamily(MOVEMENT_RETURN))) {
+            if (row.getQuantity() == null) {
+                continue;
+            }
+            String key = reversalGroupKey(row);
+            samples.putIfAbsent(key, row);
+            nets.merge(key, row.getQuantity(), BigDecimal::add);
+        }
+        BigDecimal reversed = BigDecimal.ZERO;
+        for (Map.Entry<String, ProductInventoryKardex> e : samples.entrySet()) {
+            ProductInventoryKardex sample = e.getValue();
+            BigDecimal net = nets.get(e.getKey());
+            if (net.signum() <= 0) {
+                continue;
+            }
+            try {
+                BigDecimal before = readQuantity(sample.getProductId(), sample.getLocationId(), sample.getColorId());
+                // Sin referencia: el kardex se escribe abajo. Con ella, el candado de salidas repetidas
+                // impediría deshacer por segunda vez un documento que se volvió a recibir.
+                decrementInventory(sample.getProductId(), sample.getLocationId(), sample.getColorId(), net,
+                        null, null, null, null, sample.getSizeLabel(), null, null);
+                BigDecimal after = readQuantity(sample.getProductId(), sample.getLocationId(), sample.getColorId());
+                recordMovement(sample.getProductId(), sample.getLocationId(), sample.getColorId(),
+                        reversalMovementType(MOVEMENT_RETURN), net.negate(), before, after, null,
+                        referenceType, referenceId, sample.getReferenceNumber(), description,
+                        sample.getSizeLabel(), sample.getReferenceLineId());
+                reversed = reversed.add(net);
+            } catch (ResourceNotFoundException ex) {
+                throw new BusinessException("No se pudo sacar de inventario lo recibido: " + ex.getMessage());
+            }
+        }
+        return reversed;
     }
 
     /** Pieza que está físicamente en bodega pero el sistema no la tenía, declarada al revisar una venta en línea. */
