@@ -152,6 +152,14 @@ public class OnlineSaleEntity {
     @Column(name = "observations", length = 2000)
     private String observations;
 
+    /** Promoción aplicada (de kioscos o solo en línea); los precios de las líneas ya llevan el descuento. */
+    @Column(name = "promotion_name", length = 150)
+    private String promotionName;
+
+    /** Descuento total que dio la promoción. */
+    @Column(name = "promotion_discount", precision = 12, scale = 2)
+    private java.math.BigDecimal promotionDiscount;
+
     /** Vendedor asignado: "Anthony Ixcajo" o "Eduardo Ramirez" */
     @Column(name = "salesperson", length = 100)
     private String salesperson;

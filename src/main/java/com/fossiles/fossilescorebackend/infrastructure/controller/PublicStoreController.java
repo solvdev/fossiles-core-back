@@ -26,6 +26,14 @@ public class PublicStoreController {
 
     private final StoreCatalogService catalogService;
     private final StoreOrderService orderService;
+    private final com.fossiles.fossilescorebackend.application.service.store.StorePromotionService promotionService;
+
+    /** Precios finales del carrito con la promoción en línea que más convenga (o el precio web). */
+    @PostMapping("/quote")
+    public ResponseEntity<com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.QuoteResponse> quote(
+            @Valid @RequestBody com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.QuoteRequest request) {
+        return ResponseEntity.ok(promotionService.quote(request.getItems(), request.getPaymentMethod()));
+    }
 
     @GetMapping("/catalog")
     public ResponseEntity<CatalogResponse> catalog() {
