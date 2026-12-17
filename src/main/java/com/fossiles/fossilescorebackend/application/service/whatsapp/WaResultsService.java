@@ -271,8 +271,11 @@ public class WaResultsService {
                        COALESCE(SUM(total) FILTER (WHERE status = 'VENTA_CREADA'), 0) AS created_amount,
                        COUNT(*) FILTER (WHERE status = 'BORRADOR') AS pending,
                        COUNT(*) FILTER (WHERE status = 'DESCARTADO') AS discarded
-                  FROM wa_order WHERE created_at >= :from AND created_at < :to AND (:includeTest OR NOT test_mode)
+                  FROM wa_order w WHERE created_at >= :from AND created_at < :to AND (:includeTest OR NOT test_mode)
+                   AND COALESCE(TO_JSONB(w) ->> 'source', 'BOT') = 'BOT'
                 """, p));
+
+        out.put("chatSales", safe("ventas desde el chat", () -> chatSales(named, p)));
 
         out.put("ai", aiUsage(named, p));
         out.put("codes", codes(named, p));
@@ -363,6 +366,33 @@ public class WaResultsService {
         return h;
     }
 
+    /**
+     * Ventas que un asesor cerró desde Conversaciones: qué mensaje las originó (oferta, campaña, cumpleaños o ninguno),
+     * cuántas llevan código y quién las cerró. No dependen del celular: quedan ligadas al chat.
+     */
+    private Map<String, Object> chatSales(NamedParameterJdbcTemplate named, MapSqlParameterSource p) {
+        String scope = """
+                  FROM wa_order w JOIN online_sale o ON o.id = w.online_sale_id
+                  LEFT JOIN wa_contact c ON c.id = w.contact_id
+                  LEFT JOIN users u ON u.id = w.created_by
+                 WHERE w.source = 'ASESOR' AND COALESCE(o.status, '') NOT IN ('ANULADA', 'CANCELADO', 'DEVOLUCION')
+                   AND w.created_at + MAKE_INTERVAL(hours => :tz) >= :from
+                   AND w.created_at + MAKE_INTERVAL(hours => :tz) < :to
+                   AND (:includeTest OR c.tags IS NULL OR c.tags NOT LIKE '%,PRUEBA,%')
+                """;
+        String measures = """
+                COUNT(*) AS sales, COALESCE(SUM(o.total_amount), 0) AS amount,
+                COUNT(w.customer_code) AS with_code, COALESCE(SUM(w.discount), 0) AS discount
+                """;
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("totals", named.queryForMap("SELECT " + measures + scope, p));
+        out.put("byOrigin", named.queryForList("SELECT COALESCE(w.origin_purpose, 'NINGUNO') AS origin, " + measures + scope
+                + " GROUP BY 1 ORDER BY sales DESC", p));
+        out.put("byAdvisor", named.queryForList("SELECT COALESCE(NULLIF(TRIM(CONCAT(u.first_name, ' ', u.last_name)), ''), "
+                + "u.username, '—') AS advisor, " + measures + scope + " GROUP BY 1 ORDER BY sales DESC", p));
+        return out;
+    }
+
     private BigDecimal price(String key) {
         try {
             String raw = settings.get(key).trim().replace(",", ".");
@@ -392,13 +422,16 @@ public class WaResultsService {
                      WHERE r.reverted_at IS NULL AND r.created_at >= :from AND r.created_at < :to
                     """, p));
             c.put("byKiosk", named.queryForList("""
-                    SELECT COALESCE(l.name, '—') AS kiosk, COUNT(*) AS used,
+                    SELECT CASE WHEN r.channel = 'EN_LINEA' AND o.social_network = 'WEB' THEN 'Página web'
+                                WHEN r.channel = 'EN_LINEA' THEN 'Venta en línea'
+                                ELSE COALESCE(l.name, '—') END AS kiosk, COUNT(*) AS used,
                            COALESCE(SUM(r.sale_total), 0) AS sales_amount, COALESCE(SUM(r.discount_amount), 0) AS discount_amount
                       FROM wa_code_redemption r
                       LEFT JOIN kiosk_sale s ON s.id = r.sale_id AND r.channel = 'KIOSCO'
+                      LEFT JOIN online_sale o ON o.id = r.sale_id AND r.channel = 'EN_LINEA'
                       LEFT JOIN locations l ON l.id = s.kiosk_location_id
                      WHERE r.reverted_at IS NULL AND r.created_at >= :from AND r.created_at < :to
-                     GROUP BY COALESCE(l.name, '—') ORDER BY used DESC
+                     GROUP BY 1 ORDER BY used DESC
                     """, p));
             c.put("bySource", named.queryForList("""
                     SELECT src, COUNT(*) AS used, COALESCE(SUM(sale_total), 0) AS sales_amount,

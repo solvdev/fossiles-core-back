@@ -103,8 +103,8 @@ public class StoreOrderService {
                 .invoiceTaxId(nit != null ? nit : NO_TAX_ID)
                 .observations(buildObservations(req, storeOrderId))
                 .shippingCost(req.getShippingCost())
-                .promotionName(trimToNull(req.getPromotionName()))
-                .promotionDiscount(trimToNull(req.getPromotionName()) == null ? null : req.getPromotionDiscount())
+                .promotionName(discountName(req))
+                .promotionDiscount(discountTotal(req))
                 .items(items)
                 .build();
 
@@ -177,6 +177,10 @@ public class StoreOrderService {
         if (promotion != null) {
             parts.add("Promoción " + promotion);
         }
+        String code = trimToNull(req.getCustomerCode());
+        if (code != null) {
+            parts.add("Código de cliente " + code);
+        }
         if (Boolean.TRUE.equals(req.getGiftWrap())) {
             parts.add("Empaque de regalo");
         }
@@ -186,6 +190,28 @@ public class StoreOrderService {
         }
         parts.add("Pedido web " + storeOrderId);
         return truncate(String.join(" | ", parts), MAX_OBSERVATIONS);
+    }
+
+    private static boolean codeDiscounts(OrderRequest req) {
+        return trimToNull(req.getCustomerCode()) != null && req.getCodeDiscount() != null && req.getCodeDiscount().signum() > 0;
+    }
+
+    /** «NAVIDAD + Código FOS-7K3P», lo que haya. */
+    static String discountName(OrderRequest req) {
+        String promotion = trimToNull(req.getPromotionName());
+        if (!codeDiscounts(req)) {
+            return promotion;
+        }
+        String code = "Código " + req.getCustomerCode().trim();
+        return promotion == null ? code : truncate(promotion, 120) + " + " + code;
+    }
+
+    static java.math.BigDecimal discountTotal(OrderRequest req) {
+        java.math.BigDecimal promo = trimToNull(req.getPromotionName()) == null ? null : req.getPromotionDiscount();
+        if (!codeDiscounts(req)) {
+            return promo;
+        }
+        return promo == null ? req.getCodeDiscount() : promo.add(req.getCodeDiscount());
     }
 
     static boolean isCashOnDelivery(OrderRequest req) {

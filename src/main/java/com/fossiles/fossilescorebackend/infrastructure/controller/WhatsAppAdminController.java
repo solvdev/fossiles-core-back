@@ -54,6 +54,7 @@ public class WhatsAppAdminController {
     private final WaDemographicsService demographics;
     private final WaBotRuleService botRules;
     private final WaSocialClient socialClient;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaQuickReplyService quickReplies;
     private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService customerCodes;
 
     @GetMapping("/overview")
@@ -325,6 +326,22 @@ public class WhatsAppAdminController {
     public ResponseEntity<Map<String, Object>> block(@PathVariable long contactId, @RequestBody Map<String, Boolean> body)
             throws BusinessException {
         return ResponseEntity.ok(admin.setBlocked(contactId, Boolean.TRUE.equals(body.get("blocked"))));
+    }
+
+    // --- respuestas rápidas (/nombre en el chat)
+    @GetMapping("/quick-replies")
+    public ResponseEntity<List<Map<String, Object>>> quickReplies() throws BusinessException {
+        return ResponseEntity.ok(quickReplies.list());
+    }
+
+    @PutMapping("/quick-replies")
+    public ResponseEntity<List<Map<String, Object>>> saveQuickReply(@RequestBody Map<String, Object> body) throws BusinessException {
+        return ResponseEntity.ok(quickReplies.save(body));
+    }
+
+    @DeleteMapping("/quick-replies/{id}")
+    public ResponseEntity<List<Map<String, Object>>> deleteQuickReply(@PathVariable long id) throws BusinessException {
+        return ResponseEntity.ok(quickReplies.delete(id));
     }
 
     // --- contactos y etiquetas

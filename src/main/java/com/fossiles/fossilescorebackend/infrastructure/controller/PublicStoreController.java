@@ -35,6 +35,7 @@ public class PublicStoreController {
     private final com.fossiles.fossilescorebackend.application.service.store.StorePromotionService promotionService;
 
     private final FelReceptorLookupService taxpayerLookup;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaOnlineCodeService onlineCodes;
 
     /** Nombre del NIT en SAT para que el cliente lo confirme antes de pagar. Va por POST para no dejar el NIT en los registros. */
     @PostMapping("/taxpayer")
@@ -51,7 +52,8 @@ public class PublicStoreController {
     @PostMapping("/quote")
     public ResponseEntity<com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.QuoteResponse> quote(
             @Valid @RequestBody com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.QuoteRequest request) {
-        return ResponseEntity.ok(promotionService.quote(request.getItems(), request.getPaymentMethod()));
+        return ResponseEntity.ok(promotionService.quote(request.getItems(), request.getPaymentMethod(),
+                request.getCustomerCode(), request.getPhone()));
     }
 
     @GetMapping("/catalog")
@@ -62,12 +64,27 @@ public class PublicStoreController {
     @PostMapping("/orders")
     public ResponseEntity<OrderResponse> createOrder(@Valid @RequestBody OrderRequest request) {
         try {
-            return ResponseEntity.ok(orderService.placeOrder(request));
+            OrderResponse order = orderService.placeOrder(request);
+            registerCode(request, order);
+            return ResponseEntity.ok(order);
         } catch (DataIntegrityViolationException e) {
             // El mismo pedido llegó dos veces a la vez: la otra petición ya creó la venta; se devuelve esa.
             return orderService.findExisting(request.getStoreOrderId().trim())
                     .map(ResponseEntity::ok)
                     .orElseThrow(() -> e);
+        }
+    }
+
+    /** Liga el código de cliente a la venta para medir el remarketing. Si falla, el pedido (ya cobrado) no se pierde. */
+    private void registerCode(OrderRequest request, OrderResponse order) {
+        if (request.getCustomerCode() == null || request.getCustomerCode().isBlank() || order.getSaleId() == null) {
+            return;
+        }
+        try {
+            onlineCodes.registerStoreOrder(order.getSaleId(), order.getSaleNumber(), request.getCustomerCode(),
+                    request.getPhone(), request.getCodeDiscount());
+        } catch (RuntimeException e) {
+            log.warn("Tienda: la venta {} quedó sin su código de cliente: {}", order.getSaleNumber(), e.getMessage());
         }
     }
 }

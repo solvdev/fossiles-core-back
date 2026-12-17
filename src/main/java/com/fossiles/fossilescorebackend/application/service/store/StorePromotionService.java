@@ -5,6 +5,7 @@ import com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.QuoteLin
 import com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.QuoteResponse;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.service.KioskPosService;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaOnlineCodeService;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductWebEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductRepository;
@@ -27,7 +28,8 @@ import java.util.stream.Collectors;
 /**
  * Promoción del carrito de la página web. Usa las promociones marcadas «Venta en línea» con el mismo motor del POS,
  * calculadas sobre el precio normal del producto. Si el producto ya tiene descuento web, gana lo que deje el carrito
- * más barato: la promoción o el descuento web (no se suman).
+ * más barato: la promoción o el descuento web (no se suman). El código de cliente se aplica después, con las reglas del
+ * kiosco (Marketing > WhatsApp > Kioscos).
  */
 @Service
 @RequiredArgsConstructor
@@ -36,9 +38,10 @@ public class StorePromotionService {
     private final KioskPosService kioskPosService;
     private final ProductRepository productRepository;
     private final ProductWebRepository productWebRepository;
+    private final WaOnlineCodeService onlineCodes;
 
     @Transactional(readOnly = true)
-    public QuoteResponse quote(List<OrderItem> items, String paymentMethod) {
+    public QuoteResponse quote(List<OrderItem> items, String paymentMethod, String customerCode, String phone) {
         List<Long> ids = items.stream().map(OrderItem::getProductId).distinct().toList();
         Map<Long, ProductEntity> products = new HashMap<>();
         productRepository.findAllById(ids).forEach(p -> products.put(p.getId(), p));
@@ -76,6 +79,7 @@ public class StorePromotionService {
         boolean usePromo = promo.applies() && regularTotal.subtract(promo.discountAmount()).compareTo(webTotal) < 0;
 
         List<QuoteLine> out = new ArrayList<>();
+        List<WaOnlineCodeService.Line> codeLines = new ArrayList<>();
         for (int i = 0; i < lines.size(); i++) {
             KioskPosService.OnlineLine line = lines.get(i);
             BigDecimal unit = webPrices.get(i);
@@ -85,11 +89,25 @@ public class StorePromotionService {
                 unit = lineTotal.max(BigDecimal.ZERO).divide(line.quantity(), 2, RoundingMode.HALF_UP);
                 note = promo.lineNotes().get(i);
             }
-            out.add(QuoteLine.builder().index(i).unitPrice(unit.setScale(2, RoundingMode.HALF_UP)).note(note).build());
+            unit = unit.setScale(2, RoundingMode.HALF_UP);
+            out.add(QuoteLine.builder().index(i).unitPrice(unit).note(note).build());
+            codeLines.add(new WaOnlineCodeService.Line(line.quantity(), line.unitPrice(), unit,
+                    kioskPosService.acceptsDiscount(products.get(line.productId()))));
+        }
+        WaOnlineCodeService.Priced code = onlineCodes.price(codeLines, customerCode, phone, false);
+        if (code != null) {
+            for (int i = 0; i < out.size(); i++) {
+                out.get(i).setUnitPrice(code.unitPrices().get(i));
+            }
+            usePromo = usePromo && !code.replacedPromotion();
         }
         return QuoteResponse.builder()
                 .promotionName(usePromo ? promo.promotionName() : null)
                 .promotionDiscount(usePromo ? promo.discountAmount() : BigDecimal.ZERO.setScale(2))
+                .codeStatus(code == null ? null : code.status())
+                // A la página no se le cuenta de quién es un código que no coincide con el celular.
+                .customerCode(code == null || WaOnlineCodeService.INVALID.equals(code.status()) ? null : code.code())
+                .codeDiscount(code == null ? null : code.discount())
                 .lines(out)
                 .build();
     }
