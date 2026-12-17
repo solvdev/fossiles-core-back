@@ -187,6 +187,24 @@ public final class StoreDtos {
         private String saleNumber;
     }
 
+    /** NIT que el cliente escribió en la página (sin guiones). */
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class TaxpayerRequest {
+        @NotBlank(message = "Falta el NIT")
+        @Pattern(regexp = "[0-9]{1,12}[0-9Kk]", message = "NIT inválido")
+        private String nit;
+    }
+
+    /** Nombre del NIT en SAT; null si no se encontró o la consulta no respondió. */
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class TaxpayerResponse {
+        private String name;
+    }
+
     /** Carrito que la página manda a cotizar con promociones. */
     @Data
     @NoArgsConstructor
