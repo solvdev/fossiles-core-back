@@ -58,7 +58,9 @@ public class StorePromotionService {
             }
             BigDecimal qty = BigDecimal.valueOf(item.getQuantity() == null ? 1 : item.getQuantity());
             BigDecimal regular = product.getSalePrice();
-            BigDecimal webPrice = StoreCatalogService.storePrice(product, web);
+            // Precio que muestra la página: con descuento web u oferta; sin ninguno, el precio normal.
+            BigDecimal offer = StoreCatalogService.storePrice(product, web);
+            BigDecimal webPrice = offer != null ? offer : StoreCatalogService.currentPrice(product);
             lines.add(new KioskPosService.OnlineLine(product.getId(), item.getColorId(), item.getSize(), qty, regular));
             webPrices.add(webPrice);
             webTotal = webTotal.add(webPrice.multiply(qty));
