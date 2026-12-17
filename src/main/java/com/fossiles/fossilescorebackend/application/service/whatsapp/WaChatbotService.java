@@ -938,7 +938,7 @@ public class WaChatbotService {
                     ? "Sirve para reclamar la garantía y da " + customerCodes.benefitText()
                     + " en su siguiente compra en cualquier kiosco, solo con este mismo celular (no se comparte). "
                     + "El descuento lo cobra la encargada del kiosco ingresando el código al cobrar. "
-                    + "En ventas por WhatsApp no se aplica: si lo pide, dile que el descuento es en kioscos."
+                    + "En una compra por WhatsApp lo aplica un asesor: si lo quiere usar aquí, pásalo con un asesor."
                     : "Sirve para reclamar la garantía en cualquier kiosco. No menciones descuentos con el código.");
             sb.append(" Si escribe un código que no está en esta lista, dile que no lo encuentras a su nombre y que un asesor lo revisa.");
             return sb.toString();

@@ -255,6 +255,12 @@ public class WaCustomerCodeService {
         if (!"ACTIVA".equals(status)) {
             return Quote.rejected(realCode, "El código todavía no está activo (falta certificar la factura de esa venta).");
         }
+        return bestQuote(w, realCode, warrantyId, contactId, customer, eligibleBase, purchaseBase, codeOn, scheduledOn);
+    }
+
+    /** El mejor descuento que hoy da un código ya validado (cumpleaños, programado o la regla general). */
+    private Quote bestQuote(Map<String, Object> w, String realCode, Long warrantyId, Long contactId, String customer,
+                            BigDecimal eligibleBase, BigDecimal purchaseBase, boolean codeOn, boolean scheduledOn) {
         BigDecimal eligible = eligibleBase == null ? BigDecimal.ZERO : eligibleBase.max(BigDecimal.ZERO);
         // Cumpleaños: vale con cualquier código del cliente aunque ya esté usado o vencido, una vez al año.
         Quote birthday = birthdayQuote(realCode, warrantyId, contactId, customer, eligible);
@@ -273,6 +279,73 @@ public class WaCustomerCodeService {
             }
         }
         return best;
+    }
+
+    // ------------------------------------------------------------------ venta en línea (chat y página web)
+
+    /** Uso registrado sin descuento: solo para medir que el cliente compró con su código. No gasta ningún uso. */
+    public static final String REASON_TRACKED = "REGISTRO";
+
+    /**
+     * Código en una venta en línea. known = el código existe y es de ese celular; aunque hoy no dé descuento se registra
+     * con la venta, para saber que la compra vino de un cliente de remarketing.
+     */
+    public record OnlineQuote(boolean known, Quote quote) {
+    }
+
+    /** Igual que {@link #quote}, para venta en línea: un código válido sin descuento vigente no se rechaza. */
+    public OnlineQuote quoteOnline(String rawCode, String phone, BigDecimal eligibleBase, BigDecimal purchaseBase, boolean lock) {
+        String code = rawCode == null ? "" : rawCode.trim().toUpperCase(Locale.ROOT);
+        if (!settings.tablesReady()) {
+            return new OnlineQuote(false, Quote.rejected(code, "Los códigos de cliente no están activos en este sistema."));
+        }
+        Map<String, Object> w = findByCode(code, lock);
+        if (w == null) {
+            return new OnlineQuote(false, Quote.rejected(code, "No existe el código " + code + "."));
+        }
+        String realCode = (String) w.get("code");
+        String owner = last8((String) (w.get("owner_phone") != null ? w.get("owner_phone") : w.get("phone")));
+        String given = last8(phone);
+        if (given == null) {
+            return new OnlineQuote(false, Quote.rejected(realCode, "Falta el celular del cliente para revisar el código."));
+        }
+        if (!given.equals(owner)) {
+            return new OnlineQuote(false, Quote.rejected(realCode,
+                    "El código " + realCode + " es de otro celular. Solo lo puede usar quien hizo la compra."));
+        }
+        Long warrantyId = ((Number) w.get("id")).longValue();
+        Long contactId = w.get("contact_id") instanceof Number n ? n.longValue() : null;
+        String customer = (String) w.get("customer_name");
+        Quote best = !"ACTIVA".equals(String.valueOf(w.get("status")))
+                ? Quote.rejected(realCode, "La compra de ese código no tiene garantía activa.")
+                : bestQuote(w, realCode, warrantyId, contactId, customer, eligibleBase, purchaseBase,
+                        settings.getBool(WaSettingsService.CODE_DISCOUNT_ENABLED), hasScheduledToday());
+        return new OnlineQuote(true, best.applies() ? best
+                : new Quote(false, false, realCode, BigDecimal.ZERO, best.message(), warrantyId, contactId, customer));
+    }
+
+    /**
+     * Deja el código ligado a la venta en línea: con descuento gasta el uso que corresponda; sin descuento queda como
+     * REGISTRO. Una venta solo lleva un código (repetir la llamada no duplica).
+     */
+    public void registerOnline(OnlineQuote online, long saleId, String saleNumber, BigDecimal saleTotal, BigDecimal discount,
+                               Long userId) {
+        if (online == null || !online.known() || online.quote().warrantyId() == null) {
+            return;
+        }
+        Integer already = jdbc.queryForObject("SELECT COUNT(*) FROM wa_code_redemption WHERE channel = ? AND sale_id = ? "
+                + "AND reverted_at IS NULL", Integer.class, CH_ONLINE, saleId);
+        if (already != null && already > 0) {
+            return;
+        }
+        Quote q = online.quote();
+        BigDecimal given = discount == null ? BigDecimal.ZERO : discount.max(BigDecimal.ZERO);
+        if (q.applies() && given.signum() > 0) {
+            redeem(q, CH_ONLINE, saleId, saleNumber, saleTotal, given, userId);
+            return;
+        }
+        redeem(new Quote(true, false, q.code(), given, q.message(), q.warrantyId(), q.contactId(), q.customerName(),
+                REASON_TRACKED), CH_ONLINE, saleId, saleNumber, saleTotal, given, userId);
     }
 
     // ------------------------------------------------------------------ descuentos programados
@@ -766,7 +839,8 @@ public class WaCustomerCodeService {
     /** Códigos vigentes de un contacto (para el bot). */
     public List<Map<String, Object>> activeCodesOf(long contactId) {
         return jdbc.queryForList("SELECT w.code, w.starts_on, w.ends_on, w.sale_number, "
-                + "(SELECT COUNT(*) FROM wa_code_redemption r WHERE r.warranty_id = w.id AND r.reverted_at IS NULL) AS uses "
+                + "(SELECT COUNT(*) FROM wa_code_redemption r WHERE r.warranty_id = w.id AND r.reverted_at IS NULL "
+                + "AND COALESCE(r.reason, '') <> '" + REASON_TRACKED + "') AS uses "
                 + "FROM wa_warranty w WHERE w.contact_id = ? AND w.status = 'ACTIVA' AND w.code IS NOT NULL "
                 + "ORDER BY w.id DESC LIMIT 3", contactId);
     }
