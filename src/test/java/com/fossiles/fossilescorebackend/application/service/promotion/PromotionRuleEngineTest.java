@@ -253,4 +253,17 @@ class PromotionRuleEngineTest {
         PromotionRuleConfig config = position("DESC", 2, null, null, 0, 0);
         assertFalse(PromotionRuleEngine.validate(config).isEmpty());
     }
+
+    @Test
+    void abiertaSegunDiaYHoraSinImportarLaFormaDePago() {
+        PromotionRuleConfig config = PromotionRuleConfig.builder()
+                .conditions(PromotionRuleConfig.Conditions.builder()
+                        .daysOfWeek(java.util.List.of(4)).timeFrom("10:00").timeTo("12:00")
+                        .paymentMethods(java.util.List.of("TARJETA")).build())
+                .build();
+        java.time.LocalDate jueves = java.time.LocalDate.of(2026, 12, 17);
+        org.junit.jupiter.api.Assertions.assertTrue(PromotionRuleEngine.isOpenAt(config, jueves, java.time.LocalTime.of(11, 0)));
+        org.junit.jupiter.api.Assertions.assertFalse(PromotionRuleEngine.isOpenAt(config, jueves, java.time.LocalTime.of(13, 0)));
+        org.junit.jupiter.api.Assertions.assertFalse(PromotionRuleEngine.isOpenAt(config, jueves.plusDays(1), java.time.LocalTime.of(11, 0)));
+    }
 }

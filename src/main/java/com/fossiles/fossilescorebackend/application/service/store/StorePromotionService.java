@@ -3,6 +3,7 @@ package com.fossiles.fossilescorebackend.application.service.store;
 import com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.OrderItem;
 import com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.QuoteLine;
 import com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.QuoteResponse;
+import com.fossiles.fossilescorebackend.application.dto.store.StoreSiteDtos.PromotionNotice;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.service.KioskPosService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaOnlineCodeService;
@@ -39,6 +40,17 @@ public class StorePromotionService {
     private final ProductRepository productRepository;
     private final ProductWebRepository productWebRepository;
     private final WaOnlineCodeService onlineCodes;
+
+    /** Promociones en línea que aplican ahora, para anunciarlas en la barra de la página. */
+    public List<PromotionNotice> currentPromotions() {
+        return kioskPosService.getOnlinePromotionNotices().stream()
+                .map(p -> PromotionNotice.builder()
+                        .name(p.name())
+                        .endDate(p.endDate() == null ? null : p.endDate().toString())
+                        .paymentMethods(p.paymentMethods())
+                        .build())
+                .toList();
+    }
 
     @Transactional(readOnly = true)
     public QuoteResponse quote(List<OrderItem> items, String paymentMethod, String customerCode, String phone) {
