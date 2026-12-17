@@ -80,7 +80,8 @@ class ProductWebServiceTest {
         StorePhotoService photos = new StorePhotoService(jdbc);
         service = new ProductWebService(jdbc, products, webs, photos, rules, mock(WaAccessGuard.class));
         site = new StoreSiteService(slideRepo, sectionRepo, locationRepo, settingRepo, mock(WaAccessGuard.class));
-        catalog = new StoreCatalogService(webs, products, photos, site);
+        catalog = new StoreCatalogService(webs, products, photos, site,
+                org.mockito.Mockito.mock(StorePromotionService.class));
 
         giorgio = product("T-1", "Billetera Giorgio");
         sinFoto = product("T-2", "Billetera sin foto");
