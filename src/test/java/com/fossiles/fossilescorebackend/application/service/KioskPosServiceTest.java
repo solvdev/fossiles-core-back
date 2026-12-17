@@ -630,6 +630,37 @@ class KioskPosServiceTest {
         assertThat(fixedSale.getTotalAmount()).isEqualByComparingTo("200.00");
     }
 
+    @Autowired
+    private com.fossiles.fossilescorebackend.application.service.store.StorePromotionService storePromotionService;
+
+    @Autowired
+    private com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductWebRepository productWebRepository;
+
+    @Test
+    void cotizacionDeLaPagina_sinSesionYConPromocionEnLinea() throws Exception {
+        wallet.setStatus("ACTIVE");
+        wallet = productRepository.save(wallet);
+        productWebRepository.save(com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductWebEntity.builder()
+                .productId(wallet.getId()).published(true).build());
+        com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.OrderItem item =
+                new com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.OrderItem();
+        item.setProductId(wallet.getId());
+        item.setColorId(negro.getId());
+        item.setSize("Única");
+        item.setQuantity(1);
+
+        var sinPromo = storePromotionService.quote(List.of(item), "TARJETA");
+        assertThat(sinPromo.getPromotionName()).isNull();
+        assertThat(sinPromo.getLines()).hasSize(1);
+
+        promotionRepository.save(KioskPromotionEntity.builder()
+                .name("Web 20%").discountType("PERCENT").discountValue(new BigDecimal("20"))
+                .active(true).appliesOnline(true).build());
+        var conPromo = storePromotionService.quote(List.of(item), "CONTRA_ENTREGA");
+        assertThat(conPromo.getPromotionName()).isEqualTo("Web 20%");
+        assertThat(conPromo.getLines().get(0).getUnitPrice()).isEqualByComparingTo("200.00");
+    }
+
     @Test
     void promocionEnLinea_soloLasMarcadasYNoEntranAlPos() throws Exception {
         when(securityUtil.getCurrentUserId()).thenReturn(admin.getId());
