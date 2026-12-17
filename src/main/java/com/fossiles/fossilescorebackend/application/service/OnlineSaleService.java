@@ -451,6 +451,7 @@ public class OnlineSaleService {
         }
         itemRepository.deleteByOnlineSaleId(id);
         saleRepository.deleteById(id);
+        eventPublisher.publishEvent(new com.fossiles.fossilescorebackend.application.event.OnlineSaleDeletedEvent(id));
     }
 
     // ─── Filtros ────────────────────────────────────────────────────

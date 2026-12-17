@@ -649,14 +649,14 @@ class KioskPosServiceTest {
         item.setSize("Única");
         item.setQuantity(1);
 
-        var sinPromo = storePromotionService.quote(List.of(item), "TARJETA");
+        var sinPromo = storePromotionService.quote(List.of(item), "TARJETA", null, null);
         assertThat(sinPromo.getPromotionName()).isNull();
         assertThat(sinPromo.getLines()).hasSize(1);
 
         promotionRepository.save(KioskPromotionEntity.builder()
                 .name("Web 20%").discountType("PERCENT").discountValue(new BigDecimal("20"))
                 .active(true).appliesOnline(true).build());
-        var conPromo = storePromotionService.quote(List.of(item), "CONTRA_ENTREGA");
+        var conPromo = storePromotionService.quote(List.of(item), "CONTRA_ENTREGA", null, null);
         assertThat(conPromo.getPromotionName()).isEqualTo("Web 20%");
         assertThat(conPromo.getLines().get(0).getUnitPrice()).isEqualByComparingTo("200.00");
     }

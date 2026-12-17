@@ -3296,6 +3296,11 @@ public class KioskPosService {
                 .toList();
     }
 
+    /** ¿El producto acepta descuento? (el empaque no). Lo usan la página web y la venta desde el chat. */
+    public boolean acceptsDiscount(ProductEntity product) {
+        return isDiscountEligibleProduct(product);
+    }
+
     private boolean isDiscountEligibleProduct(ProductEntity product) {
         return product != null && !isPackagingProduct(product);
     }

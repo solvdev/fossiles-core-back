@@ -149,6 +149,14 @@ public final class StoreDtos {
         @DecimalMax(value = "100000")
         private BigDecimal promotionDiscount;
 
+        /** Código de cliente (FOS-7K3P) que escribió el comprador; los precios de las líneas ya traen su descuento. */
+        @Size(max = 20)
+        private String customerCode;
+
+        @DecimalMin(value = "0")
+        @DecimalMax(value = "100000")
+        private BigDecimal codeDiscount;
+
         @NotEmpty(message = "El pedido no tiene productos")
         @Size(max = 30, message = "El pedido admite hasta 30 líneas")
         @Valid
@@ -187,6 +195,24 @@ public final class StoreDtos {
         private String saleNumber;
     }
 
+    /** NIT que el cliente escribió en la página (sin guiones). */
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class TaxpayerRequest {
+        @NotBlank(message = "Falta el NIT")
+        @Pattern(regexp = "[0-9]{1,12}[0-9Kk]", message = "NIT inválido")
+        private String nit;
+    }
+
+    /** Nombre del NIT en SAT; null si no se encontró o la consulta no respondió. */
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class TaxpayerResponse {
+        private String name;
+    }
+
     /** Carrito que la página manda a cotizar con promociones. */
     @Data
     @NoArgsConstructor
@@ -199,6 +225,13 @@ public final class StoreDtos {
 
         @Pattern(regexp = "TARJETA|CONTRA_ENTREGA", message = "Forma de pago inválida")
         private String paymentMethod;
+
+        /** Código de cliente y el celular de la compra: solo vale con el mismo celular. */
+        @Size(max = 20)
+        private String customerCode;
+
+        @Size(max = 50)
+        private String phone;
     }
 
     @Data
@@ -220,6 +253,10 @@ public final class StoreDtos {
         /** Promoción que se usó, o null si quedó el precio web. */
         private String promotionName;
         private BigDecimal promotionDiscount;
+        /** null sin código; APPLIED, REGISTERED (sin descuento hoy), PROMO_BETTER o INVALID. */
+        private String codeStatus;
+        private String customerCode;
+        private BigDecimal codeDiscount;
         private List<QuoteLine> lines;
     }
 }
