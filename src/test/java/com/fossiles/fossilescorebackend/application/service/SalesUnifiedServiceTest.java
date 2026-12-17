@@ -35,6 +35,7 @@ class SalesUnifiedServiceTest {
     private ProductionOrderRepository productionOrderRepository;
     private ProductionOrderItemRepository productionOrderItemRepository;
     private SalesUnifiedService service;
+    private CustomerAccountService lfLedgerService;
 
     @BeforeEach
     void setUp() {
@@ -46,9 +47,10 @@ class SalesUnifiedServiceTest {
         productionOrderItemRepository = mock(ProductionOrderItemRepository.class);
         ProductRepository productRepository = mock(ProductRepository.class);
         LocationRepository locationRepository = mock(LocationRepository.class);
+        CustomerRepository customerRepository = mock(CustomerRepository.class);
         CustomerAccountService customerAccountService = new CustomerAccountService(
                 mock(CustomerAccountEntryRepository.class),
-                mock(CustomerRepository.class),
+                customerRepository,
                 productionOrderRepository,
                 productionOrderItemRepository,
                 mock(ProductionOrderPartialReleaseRepository.class),
@@ -61,8 +63,11 @@ class SalesUnifiedServiceTest {
                 new ObjectMapper());
         SalesSourceLoader loader = new SalesSourceLoader(kioskSaleRepository, onlineSaleRepository,
                 productionOrderRepository, productRepository, customerAccountService);
+        lfLedgerService = mock(CustomerAccountService.class);
+        VendorSalesDashboardService vendorService = new VendorSalesDashboardService(
+                loader, productionOrderRepository, customerRepository, lfLedgerService, mock(SalesDashboardCache.class));
         service = new SalesUnifiedService(loader, kioskSaleItemRepository, onlineSaleItemRepository,
-                productionOrderItemRepository, locationRepository, customerAccountService);
+                locationRepository, vendorService);
 
         when(locationRepository.findAllById(anyCollection())).thenReturn(List.of(
                 LocationEntity.builder().id(10L).code("K10").name("Kiosko Norte").build()));
@@ -80,12 +85,24 @@ class SalesUnifiedServiceTest {
                         .totalAmount(new BigDecimal("80.00")).status("ENVIADO").salesperson("Ana").quantity(1)
                         .productName("Legacy").build()));
         when(onlineSaleItemRepository.findByOnlineSaleIdInOrderByIdAsc(anyCollection())).thenReturn(List.of());
-        when(productionOrderRepository.findVendorSalesDashboardOrders(any(), any())).thenReturn(List.of(
-                ProductionOrderEntity.builder().id(9L).code("OPV-9").sellerName("LUIS FELIPE").orderType("OPV")
-                        .startDate(today.minusDays(2)).status("PENDING").build()));
-        when(productionOrderItemRepository.findByProductionOrderIdIn(anyCollection())).thenReturn(List.of(
-                ProductionOrderItemEntity.builder().id(1L).productionOrderId(9L).productId(1L).quantity(2)
-                        .unitPrice(new BigDecimal("50.00")).build()));
+        // Despacho LF: cargo de 90 (2 billeteras) con 10 de envío ajustado, de la OPV-9 de Tienda Centro.
+        CustomerAccountEntryEntity charge = CustomerAccountEntryEntity.builder().id(9L).customerId(7L)
+                .entryType("CHARGE").entryDate(today.minusDays(2)).amount(new BigDecimal("90.00"))
+                .productionOrderId(19L).vendorShipmentNumber("ENVP-00200").status("ACTIVE").build();
+        CustomerAccountEntryEntity shipping = CustomerAccountEntryEntity.builder().id(10L).customerId(7L)
+                .entryType("CHARGE_ADJUSTMENT").entryDate(today.minusDays(2)).amount(new BigDecimal("10.00"))
+                .appliedToEntryId(9L).status("ACTIVE").build();
+        when(lfLedgerService.loadLfLedger()).thenReturn(List.of(
+                new CustomerAccountService.LfLedgerEntry(charge, "OPV", 9L),
+                new CustomerAccountService.LfLedgerEntry(shipping, "OPV", 9L)));
+        when(lfLedgerService.dispatchedProductLines(any())).thenReturn(List.of(
+                new CustomerAccountService.DispatchedProductLine(1L, null, new BigDecimal("2"), new BigDecimal("90.00"))));
+        when(productRepository.findAllById(anyCollection())).thenReturn(List.of(
+                ProductEntity.builder().id(1L).code("BIL-01").name("Billetera").build()));
+        when(productionOrderRepository.findAllById(anyCollection())).thenReturn(List.of(
+                ProductionOrderEntity.builder().id(19L).code("OPV-9").build()));
+        when(customerRepository.findAllById(anyCollection())).thenReturn(List.of(
+                CustomerEntity.builder().id(7L).name("Tienda Centro").build()));
     }
 
     @Test
@@ -98,14 +115,17 @@ class SalesUnifiedServiceTest {
         assertThat(rows.get(0).getQuantity()).isEqualByComparingTo("3");
         assertThat(rows.get(1).getProductName()).isEqualTo("Legacy");
         assertThat(rows.get(2).getTotalAmount()).isEqualByComparingTo("100.00");
-        assertThat(rows.get(2).getProductName()).isEqualTo("Orden OPV-9");
+        assertThat(rows.get(2).getReference()).isEqualTo("ENVP-00200");
+        assertThat(rows.get(2).getProductName()).isEqualTo("OPV-9 · Billetera");
+        assertThat(rows.get(2).getQuantity()).isEqualByComparingTo("2");
+        assertThat(rows.get(2).getSellerName()).isEqualTo("Tienda Centro");
+        assertThat(rows.get(2).getChannelLabel()).isEqualTo("Vendedor LF · OPV");
 
         verify(kioskSaleItemRepository, times(1)).findRowsByKioskSaleIdIn(anyCollection());
         verify(kioskSaleItemRepository, never()).findByKioskSaleIdOrderByIdAsc(anyLong());
         verify(onlineSaleItemRepository, times(1)).findByOnlineSaleIdInOrderByIdAsc(anyCollection());
         verify(onlineSaleItemRepository, never()).findByOnlineSaleIdOrderByIdAsc(anyLong());
-        verify(productionOrderItemRepository, times(1)).findByProductionOrderIdIn(anyCollection());
-        verify(productionOrderItemRepository, never()).findByProductionOrderId(anyLong());
+        verify(lfLedgerService, times(1)).loadLfLedger();
         verify(productionOrderRepository, never()).findActiveOrders();
     }
 

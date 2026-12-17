@@ -115,13 +115,7 @@ public class VendorSalesDashboardService {
         List<LfLedgerEntry> ledger = customerAccountService.loadLfLedger();
 
         // 1) Documentos: cada cargo con sus ajustes de envío y sus abonos.
-        Map<Long, Document> documents = new LinkedHashMap<>();
-        for (LfLedgerEntry row : ledger) {
-            CustomerAccountEntryEntity entry = row.entry();
-            if (entry.getId() != null && entry.getId().equals(row.documentId())) {
-                documents.put(entry.getId(), new Document(entry, row.kind()));
-            }
-        }
+        Map<Long, Document> documents = buildDocuments(ledger);
         Map<Long, CustomerTotals> byCustomerId = new HashMap<>();
         BigDecimal collected = BigDecimal.ZERO;
         BigDecimal collectedOpv = BigDecimal.ZERO;
@@ -133,14 +127,10 @@ public class VendorSalesDashboardService {
             CustomerAccountEntryEntity entry = row.entry();
             String type = upper(entry.getEntryType());
             CustomerTotals customer = byCustomerId.computeIfAbsent(entry.getCustomerId(), id -> new CustomerTotals());
-            Document document = row.documentId() != null ? documents.get(row.documentId()) : null;
             boolean credit = TYPE_PAYMENT.equals(type) || TYPE_RETURN.equals(type) || TYPE_CREDIT_NOTE.equals(type);
             if (credit) {
                 BigDecimal applied = nz(customerAccountService.resolveEntryAppliedCredit(entry));
                 customer.netBalance = customer.netBalance.subtract(applied);
-                if (document != null) {
-                    document.credited = document.credited.add(applied);
-                }
                 LocalDate date = creditDate(entry);
                 if (TYPE_PAYMENT.equals(type)) {
                     customer.lastPayment = max(customer.lastPayment, date);
@@ -164,16 +154,7 @@ public class VendorSalesDashboardService {
                 }
                 continue;
             }
-            BigDecimal amount = nz(entry.getAmount());
-            customer.netBalance = customer.netBalance.add(amount);
-            if (document == null) {
-                continue;
-            }
-            if (TYPE_CHARGE_ADJUSTMENT.equals(type)) {
-                document.shipping = document.shipping.add(amount);
-            } else {
-                document.charged = document.charged.add(amount);
-            }
+            customer.netBalance = customer.netBalance.add(nz(entry.getAmount()));
         }
 
         // 2) Ventas del periodo (y de la tendencia): un cargo OPV/OPC es una venta en la fecha del cargo.
@@ -374,6 +355,107 @@ public class VendorSalesDashboardService {
                 .customers(customerRows(byCustomerId, customers))
                 .kioskOptions(null)
                 .build();
+    }
+
+    /**
+     * Despacho de Luis Felipe (cargo OPV/OPC) para el listado unificado de ventas.
+     *
+     * @param total   cargo más el costo de envío ajustado
+     * @param pending lo que falta cobrar del documento
+     */
+    record VendorDispatch(CustomerAccountEntryEntity charge, String kind, BigDecimal total, BigDecimal pending) {
+    }
+
+    /** Despachos LF con fecha de cargo en el rango, con el mismo cálculo de la pestaña Vendedor LF. */
+    List<VendorDispatch> dispatchesBetween(LocalDate from, LocalDate to) {
+        List<VendorDispatch> dispatches = new ArrayList<>();
+        for (Document document : buildDocuments(customerAccountService.loadLfLedger()).values()) {
+            LocalDate date = document.head.getEntryDate();
+            if (!document.isSale() || date == null || date.isBefore(from) || date.isAfter(to)) {
+                continue;
+            }
+            dispatches.add(new VendorDispatch(document.head, document.kind, money(document.total()),
+                    money(document.pending().max(BigDecimal.ZERO))));
+        }
+        return dispatches;
+    }
+
+    /** Despachos de una página del listado: orden de origen, productos, unidades y nombre del cliente. */
+    record DispatchDetail(String orderCode, List<String> productNames, BigDecimal units, String customerName) {
+    }
+
+    Map<Long, DispatchDetail> describeDispatches(Collection<CustomerAccountEntryEntity> charges) {
+        Map<Long, List<DispatchedProductLine>> linesByCharge = new HashMap<>();
+        for (CustomerAccountEntryEntity charge : charges) {
+            linesByCharge.put(charge.getId(), customerAccountService.dispatchedProductLines(charge));
+        }
+        Map<Long, ProductEntity> productsById = sourceLoader.loadProductsById(linesByCharge.values().stream()
+                .flatMap(List::stream)
+                .map(DispatchedProductLine::productId)
+                .toList());
+        Set<Long> orderIds = charges.stream().map(CustomerAccountEntryEntity::getProductionOrderId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, String> orderCodes = new HashMap<>();
+        if (!orderIds.isEmpty()) {
+            productionOrderRepository.findAllById(orderIds).forEach(o -> orderCodes.put(o.getId(), o.getCode()));
+        }
+        Map<Long, CustomerEntity> customers = loadCustomers(charges.stream()
+                .map(CustomerAccountEntryEntity::getCustomerId).toList());
+        Map<Long, DispatchDetail> details = new HashMap<>();
+        for (CustomerAccountEntryEntity charge : charges) {
+            List<String> names = new ArrayList<>();
+            BigDecimal units = BigDecimal.ZERO;
+            for (DispatchedProductLine line : linesByCharge.getOrDefault(charge.getId(), List.of())) {
+                if (FinishedProductClassifier.isPackaging(line.productId(), productsById)) {
+                    continue;
+                }
+                units = units.add(nz(line.quantity()));
+                String base = FinishedProductClassifier.baseProductName(
+                        productName(productsById.get(line.productId()), line.brandName()));
+                if (base != null && !names.contains(base)) {
+                    names.add(base);
+                }
+            }
+            CustomerEntity customer = customers.get(charge.getCustomerId());
+            String orderCode = charge.getProductionOrderId() != null ? orderCodes.get(charge.getProductionOrderId()) : null;
+            details.put(charge.getId(), new DispatchDetail(
+                    orderCode != null ? orderCode : "Envío directo",
+                    names,
+                    units,
+                    customer != null ? labelOrDefault(customer.getName()) : NO_DATA));
+        }
+        return details;
+    }
+
+    static String dispatchReference(CustomerAccountEntryEntity charge) {
+        return documentNumber(charge);
+    }
+
+    /** Cada cargo (o saldo inicial) con sus ajustes de envío y lo que se le ha abonado. */
+    private Map<Long, Document> buildDocuments(List<LfLedgerEntry> ledger) {
+        Map<Long, Document> documents = new LinkedHashMap<>();
+        for (LfLedgerEntry row : ledger) {
+            CustomerAccountEntryEntity entry = row.entry();
+            if (entry.getId() != null && entry.getId().equals(row.documentId())) {
+                documents.put(entry.getId(), new Document(entry, row.kind()));
+            }
+        }
+        for (LfLedgerEntry row : ledger) {
+            Document document = row.documentId() != null ? documents.get(row.documentId()) : null;
+            if (document == null) {
+                continue;
+            }
+            CustomerAccountEntryEntity entry = row.entry();
+            String type = upper(entry.getEntryType());
+            if (TYPE_PAYMENT.equals(type) || TYPE_RETURN.equals(type) || TYPE_CREDIT_NOTE.equals(type)) {
+                document.credited = document.credited.add(nz(customerAccountService.resolveEntryAppliedCredit(entry)));
+            } else if (TYPE_CHARGE_ADJUSTMENT.equals(type)) {
+                document.shipping = document.shipping.add(nz(entry.getAmount()));
+            } else {
+                document.charged = document.charged.add(nz(entry.getAmount()));
+            }
+        }
+        return documents;
     }
 
     /** Clientes con compra en el periodo o con saldo; primero los que más compraron, luego los que más deben. */

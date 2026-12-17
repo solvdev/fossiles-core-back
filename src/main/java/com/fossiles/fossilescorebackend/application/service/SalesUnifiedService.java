@@ -2,20 +2,18 @@ package com.fossiles.fossilescorebackend.application.service;
 
 import com.fossiles.fossilescorebackend.application.dto.response.SalesDashboardResponse.UnifiedSaleRow;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
-import com.fossiles.fossilescorebackend.application.service.CustomerAccountService.VendorOrderBreakdown;
 import com.fossiles.fossilescorebackend.application.service.SalesDashboardSupport.DateRange;
+import com.fossiles.fossilescorebackend.application.service.VendorSalesDashboardService.DispatchDetail;
+import com.fossiles.fossilescorebackend.application.service.VendorSalesDashboardService.VendorDispatch;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.CustomerAccountEntryEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.LocationEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.OnlineSaleEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.OnlineSaleItemEntity;
-import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductEntity;
-import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductionOrderEntity;
-import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductionOrderItemEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.projection.KioskSaleHeaderRow;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.projection.KioskSaleItemRow;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.KioskSaleItemRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.LocationRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.OnlineSaleItemRepository;
-import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductionOrderItemRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,7 +26,7 @@ import java.util.stream.Collectors;
 import static com.fossiles.fossilescorebackend.application.service.SalesDashboardSupport.*;
 
 /**
- * Listado unificado de ventas (kioscos, online, vendedor LF). Ordena y recorta primero sobre las cabeceras
+ * Listado unificado de ventas (kioscos, online, vendedor LF; este último por despacho, como la pestaña Vendedor LF). Ordena y recorta primero sobre las cabeceras
  * y luego resuelve etiquetas y totales solo de las filas que sobreviven, en consultas por lote.
  */
 @Service
@@ -41,9 +39,8 @@ public class SalesUnifiedService {
     private final SalesSourceLoader sourceLoader;
     private final KioskSaleItemRepository kioskSaleItemRepository;
     private final OnlineSaleItemRepository onlineSaleItemRepository;
-    private final ProductionOrderItemRepository productionOrderItemRepository;
     private final LocationRepository locationRepository;
-    private final CustomerAccountService customerAccountService;
+    private final VendorSalesDashboardService vendorSalesDashboardService;
 
     @Transactional(readOnly = true)
     public List<UnifiedSaleRow> getUnifiedSales(
@@ -59,7 +56,7 @@ public class SalesUnifiedService {
 
         Map<String, KioskSaleHeaderRow> kioskById = new HashMap<>();
         Map<String, OnlineSaleEntity> onlineById = new HashMap<>();
-        Map<String, ProductionOrderEntity> vendorById = new HashMap<>();
+        Map<String, CustomerAccountEntryEntity> vendorById = new HashMap<>();
         List<UnifiedSaleRow> rows = new ArrayList<>();
 
         if (normalizedChannel == null || CHANNEL_KIOSKO.equals(normalizedChannel)) {
@@ -97,18 +94,17 @@ public class SalesUnifiedService {
             }
         }
         if (normalizedChannel == null || CHANNEL_VENDOR.equals(normalizedChannel)) {
-            for (ProductionOrderEntity order : sourceLoader.loadVendorOrders(range.from(), range.to())) {
-                String id = "V-" + order.getId();
-                vendorById.put(id, order);
+            for (VendorDispatch dispatch : vendorSalesDashboardService.dispatchesBetween(range.from(), range.to())) {
+                CustomerAccountEntryEntity charge = dispatch.charge();
+                String id = "V-" + charge.getId();
+                vendorById.put(id, charge);
                 rows.add(UnifiedSaleRow.builder()
                         .id(id)
-                        .saleDate(SalesSourceLoader.resolveVendorOrderDate(order))
+                        .saleDate(charge.getEntryDate())
                         .channel(CHANNEL_VENDOR)
-                        .channelLabel("Vendedor LF")
-                        .reference(order.getCode())
-                        .productName("Orden " + order.getCode())
-                        .quantity(BigDecimal.ONE)
-                        .sellerName(order.getSellerName())
+                        .channelLabel("Vendedor LF · " + dispatch.kind())
+                        .reference(VendorSalesDashboardService.dispatchReference(charge))
+                        .totalAmount(dispatch.total())
                         .build());
             }
         }
@@ -170,21 +166,23 @@ public class SalesUnifiedService {
         }
     }
 
-    private void fillVendorRows(List<UnifiedSaleRow> page, Map<String, ProductionOrderEntity> vendorById) {
+    /** Solo las filas LF de la página: orden de origen y productos, unidades despachadas y cliente. */
+    private void fillVendorRows(List<UnifiedSaleRow> page, Map<String, CustomerAccountEntryEntity> vendorById) {
         List<UnifiedSaleRow> vendorRows = page.stream().filter(r -> vendorById.containsKey(r.getId())).toList();
         if (vendorRows.isEmpty()) {
             return;
         }
-        List<ProductionOrderEntity> orders = vendorRows.stream().map(r -> vendorById.get(r.getId())).toList();
-        List<ProductionOrderItemEntity> items = productionOrderItemRepository.findByProductionOrderIdIn(
-                orders.stream().map(ProductionOrderEntity::getId).toList());
-        Map<Long, ProductEntity> products = sourceLoader.loadProductsById(
-                items.stream().map(ProductionOrderItemEntity::getProductId).toList());
-        Map<Long, VendorOrderBreakdown> breakdowns =
-                customerAccountService.estimateVendorOrderBreakdowns(orders, items, products);
+        Map<Long, DispatchDetail> details = vendorSalesDashboardService.describeDispatches(
+                vendorRows.stream().map(r -> vendorById.get(r.getId())).toList());
         for (UnifiedSaleRow row : vendorRows) {
-            VendorOrderBreakdown breakdown = breakdowns.get(vendorById.get(row.getId()).getId());
-            row.setTotalAmount(breakdown != null ? breakdown.total() : BigDecimal.ZERO);
+            DispatchDetail detail = details.get(vendorById.get(row.getId()).getId());
+            if (detail == null) {
+                continue;
+            }
+            String products = legacyProductLabel(detail.productNames(), "");
+            row.setProductName(products.isBlank() ? detail.orderCode() : detail.orderCode() + " · " + products);
+            row.setQuantity(detail.units());
+            row.setSellerName(detail.customerName());
         }
     }
 
