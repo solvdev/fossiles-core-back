@@ -9,6 +9,7 @@ import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.Produc
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductWebEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductWebRepository;
+import com.fossiles.fossilescorebackend.application.dto.store.StoreSiteDtos.SiteContent;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,6 +40,7 @@ public class StoreCatalogService {
     private final ProductRepository productRepository;
     private final StorePhotoService photoService;
     private final StoreSiteService siteService;
+    private final StorePromotionService promotionService;
 
     @Transactional(readOnly = true)
     public CatalogResponse getCatalog() {
@@ -67,10 +69,12 @@ public class StoreCatalogService {
                 .thenComparing(p -> p.getName() == null ? "" : p.getName().toLowerCase(Locale.ROOT))
                 .thenComparing(CatalogProduct::getId));
 
+        SiteContent site = siteService.publicContent();
+        site.setPromotions(promotionService.currentPromotions());
         return CatalogResponse.builder()
                 .generatedAt(Instant.now().toString())
                 .products(result)
-                .site(siteService.publicContent())
+                .site(site)
                 .build();
     }
 

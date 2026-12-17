@@ -2798,6 +2798,37 @@ public class KioskPosService {
                 .collect(Collectors.toList());
     }
 
+    /** Promoción en línea para anunciar en la página. {@code paymentMethods} vacío = con cualquier forma de pago. */
+    public record OnlinePromotionNotice(String name, LocalDate endDate, List<String> paymentMethods) {
+    }
+
+    /**
+     * Promociones en línea que aplican en este momento (aprobadas, en fecha, día y hora). Se omiten las que piden una
+     * forma de pago que la página no tiene: ahí solo hay tarjeta y contra entrega (efectivo).
+     */
+    @Transactional(readOnly = true)
+    public List<OnlinePromotionNotice> getOnlinePromotionNotices() {
+        LocalDateTime now = GuatemalaDateTime.now();
+        List<OnlinePromotionNotice> out = new ArrayList<>();
+        for (KioskPromotionEntity promotion : loadOnlinePromotions(now.toLocalDate())) {
+            List<String> methods = List.of();
+            if (RULES_TYPE.equals(normalizeDiscountType(promotion.getDiscountType()))) {
+                PromotionRuleConfig config = PromotionRuleEngine.fromJson(promotion.getRuleConfig());
+                if (config == null || !PromotionRuleEngine.isOpenAt(config, now.toLocalDate(), now.toLocalTime())) {
+                    continue;
+                }
+                List<String> required = config.getConditions() == null || config.getConditions().getPaymentMethods() == null
+                        ? List.of() : config.getConditions().getPaymentMethods();
+                methods = required.stream().filter(m -> "TARJETA".equals(m) || "EFECTIVO".equals(m)).toList();
+                if (!required.isEmpty() && methods.isEmpty()) {
+                    continue;
+                }
+            }
+            out.add(new OnlinePromotionNotice(promotion.getName(), promotion.getEndDate(), methods));
+        }
+        return out;
+    }
+
     private List<KioskPromotionEntity> loadOnlinePromotions(LocalDate date) {
         return kioskPromotionRepository.findByActiveTrueOrderByNameAsc().stream()
                 .filter(KioskPromotionEntity::isForOnline)

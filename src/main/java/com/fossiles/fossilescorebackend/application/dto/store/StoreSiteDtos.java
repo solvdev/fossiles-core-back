@@ -99,5 +99,18 @@ public final class StoreSiteDtos {
         private List<SectionImage> sectionImages;
         private List<Location> locations;
         private Map<String, String> settings;
+        /** Promociones en línea que aplican ahora, para la barra de arriba. */
+        private List<PromotionNotice> promotions;
+    }
+
+    /** {@code endDate} en formato AAAA-MM-DD; {@code paymentMethods} vacío = cualquiera (TARJETA, EFECTIVO). */
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class PromotionNotice {
+        private String name;
+        private String endDate;
+        private List<String> paymentMethods;
     }
 }
