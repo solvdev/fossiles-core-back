@@ -1,13 +1,19 @@
 package com.fossiles.fossilescorebackend.application.service;
 
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductionOrderEntity;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductionOrderItemEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductionOrderWarehouseUnitEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.TaskEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.TaskItemEntity;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductRepository;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductionOrderItemRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductionOrderRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductionOrderWarehouseUnitRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.TaskItemRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.TaskRepository;
+import com.fossiles.fossilescorebackend.infrastructure.util.CinchoProductUtils;
+import com.fossiles.fossilescorebackend.infrastructure.util.ProductionOrderItemQuantityHelper;
 import com.fossiles.fossilescorebackend.infrastructure.util.ProductionShift;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -21,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -32,6 +39,8 @@ public class ProductionTaskLifecycleService {
     private final TaskItemRepository taskItemRepository;
     private final ProductionOrderRepository productionOrderRepository;
     private final ProductionOrderWarehouseUnitRepository unitRepository;
+    private final ProductionOrderItemRepository productionOrderItemRepository;
+    private final ProductRepository productRepository;
 
     public boolean isAwaitingWarehouseStatus(String status) {
         return STATUS_AWAITING_WAREHOUSE.equals(status);
@@ -108,7 +117,9 @@ public class ProductionTaskLifecycleService {
         if (nonCancelled.isEmpty()) {
             nextStatus = "PENDING";
         } else if (nonCancelled.stream().allMatch(t -> "COMPLETED".equals(t.getStatus()))) {
-            nextStatus = "COMPLETED";
+            // Con todas sus tareas terminadas la OP solo se cierra si no le quedan líneas sin
+            // tarea: cerrada ya no sale en «Armar el día» y lo que falta no se podría producir.
+            nextStatus = hasLinesWithoutTask(productionOrderId) ? "IN_PROGRESS" : "COMPLETED";
         } else if (nonCancelled.stream().anyMatch(t ->
                 "IN_PROGRESS".equals(t.getStatus()) || STATUS_AWAITING_WAREHOUSE.equals(t.getStatus()))) {
             nextStatus = "IN_PROGRESS";
@@ -120,6 +131,43 @@ public class ProductionTaskLifecycleService {
             order.setStatus(nextStatus);
             productionOrderRepository.save(order);
         }
+    }
+
+    /**
+     * ¿Le quedan a la OP piezas sin tarea ni recibidas en bodega? Mide igual que «Armar el día»
+     * (cantidad de la línea menos lo asignado a tareas no canceladas) y, como esa pantalla, no
+     * cuenta los cinchos, que van por su propia vista.
+     */
+    private boolean hasLinesWithoutTask(Long productionOrderId) {
+        List<ProductionOrderItemEntity> items = productionOrderItemRepository.findByProductionOrderId(productionOrderId);
+        if (items.isEmpty()) {
+            return false;
+        }
+        Map<Long, Integer> assigned = taskItemRepository.assignedQuantityMap(
+                items.stream().map(ProductionOrderItemEntity::getId).toList());
+        Set<Long> productIds = items.stream().map(ProductionOrderItemEntity::getProductId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, ProductEntity> products = productIds.isEmpty() ? Map.of()
+                : productRepository.findAllById(productIds).stream()
+                        .collect(Collectors.toMap(ProductEntity::getId, p -> p, (a, b) -> a));
+        for (ProductionOrderItemEntity item : items) {
+            boolean sinCantidad = (item.getQuantity() == null || item.getQuantity() <= 0)
+                    && (item.getSizesData() == null || item.getSizesData().isBlank());
+            if (sinCantidad) {
+                continue;
+            }
+            ProductEntity product = item.getProductId() != null ? products.get(item.getProductId()) : null;
+            if (CinchoProductUtils.isCinchoLineForProduction(product)) {
+                continue;
+            }
+            int total = ProductionOrderItemQuantityHelper.effectiveQuantityForBom(item);
+            int received = item.getWarehouseReceivedQty() != null ? item.getWarehouseReceivedQty() : 0;
+            int covered = Math.max(assigned.getOrDefault(item.getId(), 0), received);
+            if (total > covered) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Transactional
