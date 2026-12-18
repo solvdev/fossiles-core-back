@@ -1613,8 +1613,10 @@ public class CustomerAccountService {
                 || contains(customer.getLegacyCode(), searchNorm)
                 || contains(customer.getNit(), searchNorm)
                 || contains(customer.getPhone(), searchNorm)
-                || contains(order.getCode(), searchNorm)
-                || contains(order.getVendorShipmentNumber(), searchNorm)
+                // Un envío directo de LF no tiene orden de producción: su cargo llega aquí sin orden.
+                || (order != null && (
+                        contains(order.getCode(), searchNorm)
+                                || contains(order.getVendorShipmentNumber(), searchNorm)))
                 || (release != null && contains(release.getLabel(), searchNorm))
                 || (shipment != null && contains(shipment.getShipmentNumber(), searchNorm))
                 || (charge != null && (
