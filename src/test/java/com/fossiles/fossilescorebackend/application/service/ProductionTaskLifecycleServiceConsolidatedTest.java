@@ -1,7 +1,11 @@
 package com.fossiles.fossilescorebackend.application.service;
 
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductionOrderEntity;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductionOrderItemEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.TaskEntity;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductRepository;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductionOrderItemRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductionOrderRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductionOrderWarehouseUnitRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.TaskItemRepository;
@@ -11,9 +15,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -27,8 +33,11 @@ class ProductionTaskLifecycleServiceConsolidatedTest {
     private final TaskItemRepository taskItemRepository = mock(TaskItemRepository.class);
     private final ProductionOrderRepository productionOrderRepository = mock(ProductionOrderRepository.class);
     private final ProductionOrderWarehouseUnitRepository unitRepository = mock(ProductionOrderWarehouseUnitRepository.class);
+    private final ProductionOrderItemRepository itemRepository = mock(ProductionOrderItemRepository.class);
+    private final ProductRepository productRepository = mock(ProductRepository.class);
     private final ProductionTaskLifecycleService service = new ProductionTaskLifecycleService(
-            taskRepository, taskItemRepository, productionOrderRepository, unitRepository);
+            taskRepository, taskItemRepository, productionOrderRepository, unitRepository,
+            itemRepository, productRepository);
 
     private ProductionOrderEntity opv5;
     private ProductionOrderEntity opv6;
@@ -77,5 +86,38 @@ class ProductionTaskLifecycleServiceConsolidatedTest {
         when(unitRepository.countByProductionOrderId(6L)).thenReturn(3L);
 
         assertThat(service.shouldDeferCompletionToWarehouse(task)).isTrue();
+    }
+
+    /** Caso OPV-86: billeteras con tarea terminada y manos libres que nunca tuvieron tarea. */
+    @Test
+    @DisplayName("No se cierra la OP si le quedan líneas sin tarea")
+    void noCierraConLineasSinTarea() {
+        ProductionOrderItemEntity billetera = ProductionOrderItemEntity.builder()
+                .id(501L).productionOrderId(5L).productId(1L).quantity(2).build();
+        ProductionOrderItemEntity manosLibres = ProductionOrderItemEntity.builder()
+                .id(502L).productionOrderId(5L).productId(2L).quantity(1).build();
+        when(itemRepository.findByProductionOrderId(5L)).thenReturn(List.of(billetera, manosLibres));
+        when(taskItemRepository.assignedQuantityMap(any())).thenReturn(Map.of(501L, 2));
+
+        service.syncProductionOrderStatusFromTasks(5L);
+
+        assertThat(opv5.getStatus()).isEqualTo("IN_PROGRESS");
+    }
+
+    @Test
+    @DisplayName("Se cierra cuando todas las líneas están en tareas terminadas; los cinchos no cuentan")
+    void cierraConTodoCubierto() {
+        ProductionOrderItemEntity billetera = ProductionOrderItemEntity.builder()
+                .id(501L).productionOrderId(5L).productId(1L).quantity(2).build();
+        ProductionOrderItemEntity cincho = ProductionOrderItemEntity.builder()
+                .id(503L).productionOrderId(5L).productId(3L).quantity(1).build();
+        when(itemRepository.findByProductionOrderId(5L)).thenReturn(List.of(billetera, cincho));
+        when(productRepository.findAllById(any())).thenReturn(List.of(
+                ProductEntity.builder().id(3L).code("CI-1").name("CINCHO SOFIA").cinchoType("FOSSILES").build()));
+        when(taskItemRepository.assignedQuantityMap(any())).thenReturn(Map.of(501L, 2));
+
+        service.syncProductionOrderStatusFromTasks(5L);
+
+        assertThat(opv5.getStatus()).isEqualTo("COMPLETED");
     }
 }
