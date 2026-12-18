@@ -35,6 +35,7 @@ public class PublicStoreController {
     private final com.fossiles.fossilescorebackend.application.service.store.StorePromotionService promotionService;
 
     private final FelReceptorLookupService taxpayerLookup;
+    private final com.fossiles.fossilescorebackend.application.service.store.StoreCustomerService customerService;
     private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaOnlineCodeService onlineCodes;
 
     /** Nombre del NIT en SAT para que el cliente lo confirme antes de pagar. Va por POST para no dejar el NIT en los registros. */
@@ -54,6 +55,29 @@ public class PublicStoreController {
             @Valid @RequestBody com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.QuoteRequest request) {
         return ResponseEntity.ok(promotionService.quote(request.getItems(), request.getPaymentMethod(),
                 request.getCustomerCode(), request.getPhone()));
+    }
+
+    /** Estado del pedido para el cliente. Pide el teléfono del pedido; va por POST para no dejarlo en los registros. */
+    @PostMapping("/tracking")
+    public ResponseEntity<com.fossiles.fossilescorebackend.application.dto.store.StoreCustomerDtos.TrackingResponse> tracking(
+            @Valid @RequestBody com.fossiles.fossilescorebackend.application.dto.store.StoreCustomerDtos.TrackingRequest request) {
+        return ResponseEntity.ok(customerService.track(request.getOrderNumber(), request.getPhone()));
+    }
+
+    /** Reseña de un producto comprado. Queda pendiente de aprobación. */
+    @PostMapping("/reviews")
+    public ResponseEntity<com.fossiles.fossilescorebackend.application.dto.store.StoreCustomerDtos.ReviewResult> review(
+            @Valid @RequestBody com.fossiles.fossilescorebackend.application.dto.store.StoreCustomerDtos.ReviewRequest request) {
+        return ResponseEntity.ok(new com.fossiles.fossilescorebackend.application.dto.store.StoreCustomerDtos.ReviewResult(
+                customerService.saveReview(request)));
+    }
+
+    /** Pedido que llegó al pago y no se pagó, para que venta en línea le escriba al cliente. */
+    @PostMapping("/abandoned")
+    public ResponseEntity<Void> abandoned(
+            @Valid @RequestBody com.fossiles.fossilescorebackend.application.dto.store.StoreCustomerDtos.AbandonedRequest request) {
+        customerService.saveAbandoned(request);
+        return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/catalog")
