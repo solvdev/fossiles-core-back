@@ -137,6 +137,10 @@ public final class StoreDtos {
         @Size(max = 100)
         private String transactionId;
 
+        /** Últimos 4 dígitos de la tarjeta, solo para identificar el pago. */
+        @Pattern(regexp = "\\d{4}", message = "Últimos 4 dígitos inválidos")
+        private String cardLast4;
+
         /** TARJETA (pagado con BAC, por omisión) o CONTRA_ENTREGA (se cobra al entregar). */
         @Pattern(regexp = "TARJETA|CONTRA_ENTREGA", message = "Forma de pago inválida")
         private String paymentMethod;

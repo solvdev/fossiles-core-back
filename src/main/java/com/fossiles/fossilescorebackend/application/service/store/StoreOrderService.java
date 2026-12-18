@@ -188,6 +188,9 @@ public class StoreOrderService {
         if (transactionId != null) {
             parts.add("Transacción " + transactionId);
         }
+        if (!isCashOnDelivery(req) && trimToNull(req.getCardLast4()) != null) {
+            parts.add("Tarjeta terminada en " + req.getCardLast4());
+        }
         parts.add("Pedido web " + storeOrderId);
         return truncate(String.join(" | ", parts), MAX_OBSERVATIONS);
     }
