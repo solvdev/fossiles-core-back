@@ -65,6 +65,8 @@ public final class StoreDtos {
         private List<CatalogImage> images;
         /** Solo colores con al menos una imagen. */
         private List<CatalogColor> colors;
+        /** Reseñas aprobadas, de la más nueva a la más vieja. */
+        private List<StoreCustomerDtos.CatalogReview> reviews;
     }
 
     @Data

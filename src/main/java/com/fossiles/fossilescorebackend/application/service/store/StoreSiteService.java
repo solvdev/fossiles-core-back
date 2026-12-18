@@ -47,18 +47,22 @@ public class StoreSiteService {
         SETTINGS.put("WHATSAPP_NUMBER", v -> v.isEmpty() || v.matches("\\d{8,15}"));
         SETTINGS.put("COD_ENABLED", v -> v.equals("true") || v.equals("false"));
         SETTINGS.put("COD_SHIPPING_COST", v -> v.matches("\\d{1,3}(\\.\\d{1,2})?") && new BigDecimal(v).compareTo(new BigDecimal("500")) <= 0);
+        SETTINGS.put("GA_ID", v -> v.isEmpty() || v.matches("G-[A-Z0-9]{6,14}"));
+        SETTINGS.put("META_PIXEL_ID", v -> v.isEmpty() || v.matches("\\d{10,20}"));
     }
 
-    private static final Map<String, String> SETTING_ERRORS = Map.of(
-            "COD_ENABLED", "El pago contra entrega debe estar encendido o apagado.",
-            "COD_SHIPPING_COST", "El envío contra entrega debe ser un monto entre 0 y 500.",
-            "CART_ENABLED", "El carrito debe estar encendido o apagado.",
-            "CART_DISABLED_TEXT", "El aviso de carrito apagado admite hasta 200 caracteres.",
-            "SHIPPING_COST", "El envío debe ser un monto entre 0 y 500.",
-            "ANNOUNCEMENT", "El anuncio admite hasta 160 caracteres.",
-            "DELIVERY_TEXT", "El texto de entrega admite hasta 120 caracteres.",
-            "RETURNS_TEXT", "El texto de garantía admite hasta 160 caracteres.",
-            "WHATSAPP_NUMBER", "El WhatsApp va solo con números, con código de país (502...).");
+    private static final Map<String, String> SETTING_ERRORS = Map.ofEntries(
+            Map.entry("GA_ID", "El código de Google Analytics empieza con G- (por ejemplo G-AB12CD34EF)."),
+            Map.entry("META_PIXEL_ID", "El píxel de Meta es solo el número (entre 10 y 20 dígitos)."),
+            Map.entry("COD_ENABLED", "El pago contra entrega debe estar encendido o apagado."),
+            Map.entry("COD_SHIPPING_COST", "El envío contra entrega debe ser un monto entre 0 y 500."),
+            Map.entry("CART_ENABLED", "El carrito debe estar encendido o apagado."),
+            Map.entry("CART_DISABLED_TEXT", "El aviso de carrito apagado admite hasta 200 caracteres."),
+            Map.entry("SHIPPING_COST", "El envío debe ser un monto entre 0 y 500."),
+            Map.entry("ANNOUNCEMENT", "El anuncio admite hasta 160 caracteres."),
+            Map.entry("DELIVERY_TEXT", "El texto de entrega admite hasta 120 caracteres."),
+            Map.entry("RETURNS_TEXT", "El texto de garantía admite hasta 160 caracteres."),
+            Map.entry("WHATSAPP_NUMBER", "El WhatsApp va solo con números, con código de país (502...)."));
 
     private final StoreSlideRepository slides;
     private final StoreSectionImageRepository sectionImages;

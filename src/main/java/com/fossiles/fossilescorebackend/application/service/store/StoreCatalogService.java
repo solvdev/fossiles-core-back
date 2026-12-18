@@ -41,6 +41,7 @@ public class StoreCatalogService {
     private final StorePhotoService photoService;
     private final StoreSiteService siteService;
     private final StorePromotionService promotionService;
+    private final StoreCustomerService customerService;
 
     @Transactional(readOnly = true)
     public CatalogResponse getCatalog() {
@@ -59,10 +60,14 @@ public class StoreCatalogService {
         Map<Long, StorePhotoService.ProductPhotos> photos =
                 photoService.load(products.stream().map(ProductEntity::getId).toList());
 
+        Map<Long, List<com.fossiles.fossilescorebackend.application.dto.store.StoreCustomerDtos.CatalogReview>> reviews =
+                customerService.approvedByProduct();
         List<CatalogProduct> result = new ArrayList<>();
         for (ProductEntity product : products) {
             ProductWebEntity web = webByProduct.get(product.getId());
-            result.add(toCatalogProduct(product, web, photos.get(product.getId())));
+            CatalogProduct item = toCatalogProduct(product, web, photos.get(product.getId()));
+            item.setReviews(reviews.getOrDefault(product.getId(), List.of()));
+            result.add(item);
         }
         result.sort(Comparator
                 .comparing(CatalogProduct::getSortOrder)
