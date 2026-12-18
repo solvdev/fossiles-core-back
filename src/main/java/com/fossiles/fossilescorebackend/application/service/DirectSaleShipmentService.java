@@ -5,6 +5,7 @@ import com.fossiles.fossilescorebackend.application.dto.request.ProductShipmentR
 import com.fossiles.fossilescorebackend.application.dto.response.DirectSaleShipmentResponse;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.exception.ResourceNotFoundException;
+import com.fossiles.fossilescorebackend.application.util.ProductCinchoType;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ColorEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.CustomerAccountEntryEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.CustomerEntity;
@@ -207,10 +208,12 @@ public class DirectSaleShipmentService {
             }
             ProductEntity product = productRepository.findById(line.getProductId())
                     .orElseThrow(() -> new ResourceNotFoundException("Product", line.getProductId()));
+            // El empaque (SUM-) no se cobra en el envío directo: va en 0 salvo que le escriban un precio.
+            boolean packaging = ProductCinchoType.isPackagingProductCode(product.getCode());
             BigDecimal price = line.getUnitPrice() != null && line.getUnitPrice().signum() > 0
                     ? line.getUnitPrice()
-                    : defaultUnitPrice(product);
-            if (price == null || price.signum() <= 0) {
+                    : packaging ? BigDecimal.ZERO : defaultUnitPrice(product);
+            if (!packaging && (price == null || price.signum() <= 0)) {
                 throw new BusinessException(product.getCode() + " no tiene precio: escriba el precio de la línea.");
             }
             lines.add(ProductShipmentRequest.ProductShipmentDetailRequest.builder()
