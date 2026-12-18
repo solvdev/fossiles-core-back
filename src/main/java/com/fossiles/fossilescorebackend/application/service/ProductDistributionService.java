@@ -1575,6 +1575,13 @@ public class ProductDistributionService {
                 frozen = resolveShipmentUnitPriceFromOrderItem(
                         matched, detail.getSizeLabel(), preferSellerPrice);
             }
+            // Envío directo LF: el empaque (SUM-) se queda sin precio, no se cobra.
+            if (frozen == null && shipment.getDirectSaleCustomerId() != null && detail.getProductId() != null
+                    && productRepository.findById(detail.getProductId())
+                            .map(p -> ProductCinchoType.isPackagingProductCode(p.getCode()))
+                            .orElse(false)) {
+                continue;
+            }
             if (frozen == null && detail.getProductId() != null) {
                 BigDecimal catalog = resolveProductCatalogUnitPrice(detail.getProductId(), preferSellerPrice);
                 if (catalog.compareTo(BigDecimal.ZERO) > 0) {
