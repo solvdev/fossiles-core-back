@@ -178,10 +178,10 @@ public class CustomerShipmentDispatchService {
         // no pertenecen a la OP, así que sin esto el envío salía y la pieza se quedaba en Bodega PT/Devoluciones.
         deductUnpreparedDispatchLines(sale);
 
-        if (productInventoryService.hasNetOutboundForReference(
-                ProductInventoryService.REF_ONLINE_SALE_PREPARE, sale.getId())) {
-            return;
-        }
+        // «Preparar envío» pudo sacar ya la venta del inventario; en una venta mixta solo sacó la línea de
+        // inventario y la pieza producida sigue en bodega: se descuenta aquí.
+        Map<Long, BigDecimal> coveredByPrepare = productInventoryService.producedUnitsCoveredByPrepare(
+                sale.getId(), dispatchRouteQtyByProduct(sale));
 
         List<ProductionOrderItemEntity> items = productionOrderItemRepository
                 .findByProductionOrderId(productionOrderId).stream()
@@ -222,6 +222,11 @@ public class CustomerShipmentDispatchService {
             if (item == null || item.getProductId() == null) {
                 continue;
             }
+            BigDecimal covered = coveredByPrepare.getOrDefault(item.getProductId(), BigDecimal.ZERO);
+            if (covered.compareTo(BigDecimal.ONE) >= 0) {
+                coveredByPrepare.put(item.getProductId(), covered.subtract(BigDecimal.ONE));
+                continue;
+            }
             String sizeLabel = unit.getSizeKey() == null || unit.getSizeKey().isBlank()
                     ? null
                     : unit.getSizeKey();
@@ -245,12 +250,10 @@ public class CustomerShipmentDispatchService {
     /**
      * Descuenta las líneas con ruta DISPATCH que todavía no tienen salida de inventario. Usa el mismo
      * movimiento y el mismo id de línea que «Preparar envío» ({@code ONLINE_SALE_PREPARE}), así que si ya
-     * se prepararon no vuelve a descontar. El despacho no se bloquea si falta stock.
+     * se prepararon no vuelve a descontar. Sale de la bodega elegida al revisar la venta o, si no se eligió,
+     * de Devoluciones primero. El despacho no se bloquea si falta stock.
      */
     private void deductUnpreparedDispatchLines(OnlineSaleEntity sale) throws BusinessException {
-        ProductInventoryService.DispatchSource source = OnlineSaleService.isExchangeSale(sale)
-                ? ProductInventoryService.DispatchSource.RETURNS_FIRST
-                : ProductInventoryService.DispatchSource.PT_FIRST;
         String ref = sale.getShipmentNumber() != null && !sale.getShipmentNumber().isBlank()
                 ? sale.getShipmentNumber()
                 : sale.getSaleNumber();
@@ -266,7 +269,7 @@ public class CustomerShipmentDispatchService {
             String description = "Despacho venta en línea " + (ref != null ? ref : "#" + sale.getId())
                     + customerSuffix(sale)
                     + " · línea marcada «despachar desde inventario» que no se había preparado; "
-                    + "se descuenta al despachar el envío";
+                    + "se descuenta al despachar el envío" + OnlineSaleService.stockLineSourceNote(item);
             productInventoryService.decrementFromDispatchWarehouses(
                     item.getProductId(),
                     item.getColorId(),
@@ -279,8 +282,24 @@ public class CustomerShipmentDispatchService {
                     ProductInventoryService.REF_ONLINE_SALE_PREPARE,
                     item.getId(),
                     false,
-                    source);
+                    OnlineSaleService.stockLineSource(item));
         }
+    }
+
+    /** Cantidad que la venta pidió despachar desde inventario (ruta DISPATCH), por producto. */
+    private Map<Long, BigDecimal> dispatchRouteQtyByProduct(OnlineSaleEntity sale) {
+        Map<Long, BigDecimal> byProduct = new java.util.HashMap<>();
+        for (OnlineSaleItemEntity item : onlineSaleItemRepository.findByOnlineSaleIdOrderByIdAsc(sale.getId())) {
+            if (item.getProductId() == null || item.getFulfillmentRoute() == null
+                    || !"DISPATCH".equalsIgnoreCase(item.getFulfillmentRoute().trim())) {
+                continue;
+            }
+            int qty = item.getQuantity() != null ? item.getQuantity() : 1;
+            if (qty > 0) {
+                byProduct.merge(item.getProductId(), BigDecimal.valueOf(qty), BigDecimal::add);
+            }
+        }
+        return byProduct;
     }
 
     private static String customerSuffix(OnlineSaleEntity sale) {

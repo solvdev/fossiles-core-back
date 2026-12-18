@@ -6,6 +6,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.time.LocalDateTime;
 
 @Data
@@ -24,4 +25,20 @@ public class BomItemResponse {
     private Long createdBy;
     private LocalDateTime updatedAt;
     private Long updatedBy;
+
+    /** Herraje que cambia según el color del producto. */
+    private List<ColorVariant> colorVariants;
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class ColorVariant {
+        private Long colorId;
+        private String colorName;
+        private Long materialId;
+        private String materialSku;
+        private String materialName;
+        private BigDecimal quantity;
+    }
 }

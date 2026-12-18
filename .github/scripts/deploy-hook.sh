@@ -19,7 +19,7 @@ fi
 
 # El token va por stdin (curl -H @-) para que no quede en la línea de comandos del servidor.
 printf 'X-Deploy-Token: %s\n' "$DEPLOY_HOOK_TOKEN" | \
-  ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o ConnectTimeout=15 "${SSH_USER}@${HOST}" \
+  ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 "${SSH_USER}@${HOST}" \
     "rm -f /tmp/deploy-hook.json; \
      curl -s -m 10 -o /tmp/deploy-hook.json -w '%{http_code}' -H @- -H 'Content-Type: application/json' \
        -X POST -d '{\"phase\":\"${PHASE}\",\"minutes\":${MINUTES}}' '${URL}'; \

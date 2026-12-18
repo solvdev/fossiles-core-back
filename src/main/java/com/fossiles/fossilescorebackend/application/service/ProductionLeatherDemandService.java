@@ -83,7 +83,8 @@ public class ProductionLeatherDemandService {
                     k -> leatherRequirementService.resolvePerUnit(products.get(k.productId()), k.colorId()));
         }
         Set<Long> materialIds = recipes.values().stream()
-                .map(LeatherRequirementService.LeatherNeed::materialId)
+                .flatMap(n -> n.parts().stream())
+                .map(LeatherRequirementService.Part::materialId)
                 .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
         Map<Long, MaterialEntity> materials = byId(materialRepository.findAllById(materialIds), MaterialEntity::getId);
@@ -125,7 +126,12 @@ public class ProductionLeatherDemandService {
                 BigDecimal perUnit = missing ? null : nz(need.qtyFt2());
                 BigDecimal lineFt2 = missing ? BigDecimal.ZERO : perUnit.multiply(BigDecimal.valueOf(qty));
                 BigDecimal linePending = missing ? BigDecimal.ZERO : perUnit.multiply(BigDecimal.valueOf(pending));
-                MaterialEntity material = missing || need.materialId() == null ? null : materials.get(need.materialId());
+                // Un combinado X/Y sin receta propia lleva dos cueros (mitad y mitad).
+                List<MaterialEntity> lineMaterials = missing ? List.of() : need.parts().stream()
+                        .map(part -> materials.get(part.materialId()))
+                        .filter(Objects::nonNull)
+                        .toList();
+                MaterialEntity material = lineMaterials.isEmpty() ? null : lineMaterials.get(0);
 
                 units += qty;
                 pendingUnits += pending;
@@ -144,12 +150,13 @@ public class ProductionLeatherDemandService {
                 if (missing) {
                     ca.missingRecipeUnits += qty;
                 }
-                if (material != null) {
-                    ca.materialIds.add(material.getId());
-                    MaterialAcc ma = materialAcc.computeIfAbsent(material.getId(), k -> new MaterialAcc(material));
+                for (MaterialEntity m : lineMaterials) {
+                    BigDecimal partPerUnit = need.qtyOf(m.getId());
+                    ca.materialIds.add(m.getId());
+                    MaterialAcc ma = materialAcc.computeIfAbsent(m.getId(), k -> new MaterialAcc(m));
                     ma.orders.add(order.getId());
-                    ma.totalFt2 = ma.totalFt2.add(lineFt2);
-                    ma.pendingFt2 = ma.pendingFt2.add(linePending);
+                    ma.totalFt2 = ma.totalFt2.add(partPerUnit.multiply(BigDecimal.valueOf(qty)));
+                    ma.pendingFt2 = ma.pendingFt2.add(partPerUnit.multiply(BigDecimal.valueOf(pending)));
                 }
 
                 totals.missingRecipeLines += missing ? 1 : 0;
@@ -163,7 +170,8 @@ public class ProductionLeatherDemandService {
                         .colorId(item.getColorId())
                         .colorName(colorName)
                         .materialId(material != null ? material.getId() : null)
-                        .materialName(material != null ? material.getName() : null)
+                        .materialName(lineMaterials.isEmpty() ? null : lineMaterials.stream()
+                                .map(MaterialEntity::getName).collect(Collectors.joining(" + ")))
                         .units(qty)
                         .deliveredUnits(delivered)
                         .pendingUnits(pending)

@@ -1,5 +1,6 @@
 package com.fossiles.fossilescorebackend.application.service;
 
+import com.fossiles.fossilescorebackend.infrastructure.util.ProductionOrderPlanPriority;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.ProductionPlanningLock;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductionOrderEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.TaskEntity;
@@ -85,7 +86,8 @@ public class TaskDeskBackfillService {
         for (ProductionOrderEntity po : pos) {
             Long id = po.getId();
             if (id == null) continue;
-            prioByPo.put(id, Optional.ofNullable(po.getSchedulingPriority()).orElse(Integer.MAX_VALUE));
+            // Mismo cálculo que la cola: OPL y OPCK por su tipo, el resto la guardada o la de su tipo.
+            prioByPo.put(id, ProductionOrderPlanPriority.effective(po, Map.of()));
             createdAtByPo.put(id, po.getCreatedAt() != null ? po.getCreatedAt() : LocalDateTime.MAX);
             canOvercapByPo.put(id, canOvercapDeskDay(po.getOrderType()));
         }

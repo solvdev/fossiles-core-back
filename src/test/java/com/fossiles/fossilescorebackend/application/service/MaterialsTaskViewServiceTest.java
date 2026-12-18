@@ -4,6 +4,7 @@ import com.fossiles.fossilescorebackend.application.dto.response.MaterialsTaskVi
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductionOrderEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.TaskEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.TaskItemEntity;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.BomItemColorVariantRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.BomItemRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.BomRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.MaterialRepository;
@@ -38,6 +39,7 @@ class MaterialsTaskViewServiceTest {
     @Mock private BomItemRepository bomItemRepository;
     @Mock private MaterialRepository materialRepository;
     @Mock private TaskItemMaterialPickRepository taskItemMaterialPickRepository;
+    @Mock private BomItemColorVariantRepository bomItemColorVariantRepository;
 
     private MaterialsTaskViewService service;
 
@@ -45,7 +47,7 @@ class MaterialsTaskViewServiceTest {
     void setUp() {
         service = new MaterialsTaskViewService(taskRepository, taskItemRepository, productionOrderRepository,
                 productionOrderItemRepository, productRepository, bomRepository, bomItemRepository,
-                materialRepository, taskItemMaterialPickRepository);
+                materialRepository, taskItemMaterialPickRepository, bomItemColorVariantRepository);
     }
 
     private TaskEntity completedTask(long id, int daysAgo, boolean materialsDelivered) {

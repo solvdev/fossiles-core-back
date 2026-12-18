@@ -168,6 +168,8 @@ public class KioskPosService {
     private final KioskSiteRepository kioskSiteRepository;
     private final KioskSalesSourceResolver kioskSalesSourceResolver;
     private final KioskPosExtraRequestService kioskPosExtraRequestService;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaKioskRemarketingService waKioskRemarketingService;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService waCustomerCodeService;
 
     @Transactional(readOnly = true)
     public KioskPosContextResponse getCurrentContext(
@@ -314,6 +316,7 @@ public class KioskPosService {
                 .username(user.getUsername())
                 .fullName(buildUserFullName(user))
                 .admin(admin)
+                .canUsePastPromotions(KioskAccessHelper.isAdministrator(user))
                 .kioskId(kiosk.getId())
                 .kioskCode(kiosk.getCode())
                 .kioskName(kiosk.getName())
@@ -371,7 +374,8 @@ public class KioskPosService {
                 && (request.getManualDiscountPercent() == null
                 || request.getManualDiscountPercent().compareTo(BigDecimal.ZERO) <= 0)
                 && request.getPromotionId() != null) {
-            promotion = resolvePromotionIfAny(request.getPromotionId(), saleDate, kiosk.getId());
+            promotion = resolvePromotionIfAny(request.getPromotionId(), saleDate, kiosk.getId(),
+                    KioskAccessHelper.isAdministrator(user));
         }
 
         Map<String, BigDecimal> aggregatedQty = aggregateItemQuantities(request.getItems());
@@ -545,6 +549,18 @@ public class KioskPosService {
                 kiosk.getId(),
                 saleDate
         );
+        // Código de cliente (el de su garantía): solo con el mismo celular. Si no sirve, no se cobra con él.
+        CodeApplication codeApplication = null;
+        if (!entrecueros && !exchangeSale && !Boolean.TRUE.equals(request.getChargeWithoutDiscount())
+                && request.getCustomerCode() != null && !request.getCustomerCode().isBlank()) {
+            codeApplication = applyCustomerCode(discountResolution, preparedLines, subtotal, request.getCustomerCode(),
+                    request.getPhone(), true);
+            if (codeApplication.quote().blocking()) {
+                throw new BusinessException(codeApplication.quote().message());
+            }
+            discountResolution = codeApplication.resolution();
+        }
+        boolean codeReplacedPromotion = codeApplication != null && codeApplication.replacedPromotion();
         BigDecimal discountAmount = discountResolution.discountAmount();
         BigDecimal totalAmount = subtotal.subtract(discountAmount).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
 
@@ -562,6 +578,7 @@ public class KioskPosService {
                     request.getCard2VoucherAmount(),
                     true
             );
+            validateMixedCards(normalizedPaymentMethod, request.getCardAmount(), requestExtraCards(request));
         }
 
         String shippingSheetNumber = entrecueros
@@ -651,7 +668,7 @@ public class KioskPosService {
                                 ? request.getCard2VoucherAmount().setScale(2, RoundingMode.HALF_UP)
                                 : request.getCard2Amount().setScale(2, RoundingMode.HALF_UP))
                         : null)
-                .promotionId(exchangeSale
+                .promotionId(exchangeSale || codeReplacedPromotion
                         ? null
                         : (promotion != null ? promotion.getId() : discountResolution.promotionId()))
                 .promotionName(exchangeSale
@@ -666,6 +683,7 @@ public class KioskPosService {
                 .createdBy(user.getId())
                 .items(new ArrayList<>())
                 .build();
+        applyMixedExtraCards(sale, entrecueros ? List.of() : requestExtraCards(request), request.getCardVoucherAmount());
 
         for (int lineIndex = 0; lineIndex < preparedLines.size(); lineIndex++) {
             PreparedLine line = preparedLines.get(lineIndex);
@@ -694,6 +712,12 @@ public class KioskPosService {
         }
 
         KioskSaleEntity saved = kioskSaleRepository.save(sale);
+        if (codeApplication != null && codeApplication.quote().applies()) {
+            // Mismo transacción que la venta: si algo falla después, el uso del código tampoco queda.
+            waCustomerCodeService.redeem(codeApplication.quote(),
+                    com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService.CH_KIOSCO,
+                    saved.getId(), saved.getSaleNumber(), totalAmount, codeApplication.codeDiscount(), user.getId());
+        }
         for (KioskPosExtraRequestEntity extraRequest : extraRequestsToMark) {
             kioskPosExtraRequestService.markUsed(extraRequest, saved.getId());
         }
@@ -718,6 +742,12 @@ public class KioskPosService {
                     saleWithoutInvoice ? KioscoInventoryService.ventaSinFacturaReason(saved.getSaleNumber()) : null
             );
         }
+
+        // WhatsApp: factura + garantía y remarketing (corre después del commit; nunca afecta la venta).
+        // El kiosco de prueba también entra (factura del ambiente de pruebas FEL); el modo PRUEBA limita los números.
+        waKioskRemarketingService.onSaleCreated(saved.getId(), saved.getPhone(), safeTrim(request.getWhatsappName()),
+                Boolean.TRUE.equals(request.getWhatsappOffers()), request.getWhatsappGender(),
+                request.getWhatsappBirthDay(), request.getWhatsappBirthMonth(), request.getWhatsappBirthYear());
 
         return toSaleResponse(saved, kiosk, user);
     }
@@ -974,6 +1004,8 @@ public class KioskPosService {
             }
         }
         KioskSaleEntity saved = kioskSaleRepository.save(sale);
+        // Si el celular llega aquí (antes de certificar), la factura + garantía también sale automática.
+        waKioskRemarketingService.onSaleCreated(saved.getId(), saved.getPhone(), null, false);
         return toSaleResponse(saved, kiosk, user);
     }
 
@@ -1136,6 +1168,7 @@ public class KioskPosService {
                 request.getCard2VoucherAmount(),
                 true
         );
+        validateMixedCards(normalizedPaymentMethod, request.getCardAmount(), requestExtraCards(request));
         PaymentSnapshot payment = resolvePaymentSnapshot(
                 normalizedPaymentMethod,
                 totalAmount,
@@ -1211,6 +1244,7 @@ public class KioskPosService {
             sale.setCard2Brand("");
             sale.setCard2VoucherAmount(null);
         }
+        applyMixedExtraCards(sale, requestExtraCards(request), request.getCardVoucherAmount());
         KioskSaleEntity saved = kioskSaleRepository.save(sale);
         return toSaleResponse(saved, kiosk, user);
     }
@@ -1288,6 +1322,7 @@ public class KioskPosService {
         sale.setStatus(SALE_STATUS_VOID);
         sale.setFelStatus(sale.getInvoiceId() != null ? "VOID" : sale.getFelStatus());
         KioskSaleEntity saved = kioskSaleRepository.save(sale);
+        waKioskRemarketingService.onSaleVoided(saved.getId());
         return toSaleResponse(saved, kiosk, user);
     }
 
@@ -1805,9 +1840,12 @@ public class KioskPosService {
         List<KioskVoucherReportRowResponse> rows = new ArrayList<>();
         for (KioskSaleEntity sale : sales) {
             LocationEntity kiosk = kiosksById.get(sale.getKioskLocationId());
-            if (hasSplitCardPayment(sale)) {
+            List<ExtraCard> extraCards = extraCards(sale);
+            if (!extraCards.isEmpty()) {
                 rows.add(buildVoucherReportRow(sale, kiosk, invoicesById, defaultCardBrand, 1));
-                rows.add(buildVoucherReportRow(sale, kiosk, invoicesById, defaultCardBrand, 2));
+                for (ExtraCard extra : extraCards) {
+                    rows.add(buildVoucherReportRow(sale, kiosk, invoicesById, defaultCardBrand, extra.slot()));
+                }
             } else {
                 rows.add(buildVoucherReportRow(sale, kiosk, invoicesById, defaultCardBrand, 0));
             }
@@ -2121,6 +2159,7 @@ public class KioskPosService {
         
         return promotions.stream()
                 .filter(p -> !onlyActive || isPromotionActiveOnDate(p, today))
+                .filter(p -> manageView || p.isForKiosks())
                 .filter(p -> manageView
                         || p.effectiveKioskIds().isEmpty()
                         || (finalEffectiveKioskId != null && p.appliesToKiosk(finalEffectiveKioskId)))
@@ -2129,6 +2168,28 @@ public class KioskPosService {
                         || scopedKioskIds == null
                         || p.effectiveKioskIds().isEmpty()
                         || p.effectiveKioskIds().stream().anyMatch(scopedKioskIds::contains))
+                .map(this::toPromotionResponse)
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * Promociones aprobadas que ya no están vigentes en el kiosko (vencidas o desactivadas), la más reciente primero.
+     * Solo administradores: sirven para facturar ventas que quedaron pendientes de esa promoción.
+     */
+    @Transactional(readOnly = true)
+    public List<KioskPromotionResponse> getPastPromotions(Long kioskLocationId) throws BusinessException {
+        UserEntity user = getCurrentUserOrThrow();
+        if (!KioskAccessHelper.isAdministrator(user)) {
+            throw new BusinessException("Solo administración puede usar promociones anteriores.");
+        }
+        LocalDate today = GuatemalaDateTime.today();
+        return kioskPromotionRepository.findAll().stream()
+                .filter(promotion -> isPastPromotion(promotion, today))
+                .filter(KioskPromotionEntity::isForKiosks)
+                .filter(promotion -> kioskLocationId == null || promotion.appliesToKiosk(kioskLocationId))
+                .sorted(Comparator.comparing(KioskPromotionEntity::getEndDate,
+                                Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(KioskPromotionEntity::getId, Comparator.reverseOrder()))
                 .map(this::toPromotionResponse)
                 .collect(Collectors.toList());
     }
@@ -2419,7 +2480,8 @@ public class KioskPosService {
         if ((request.getManualDiscountPercent() == null
                 || request.getManualDiscountPercent().compareTo(BigDecimal.ZERO) <= 0)
                 && request.getPromotionId() != null) {
-            promotion = resolvePromotionIfAny(request.getPromotionId(), saleDate, kiosk.getId());
+            promotion = resolvePromotionIfAny(request.getPromotionId(), saleDate, kiosk.getId(),
+                    KioskAccessHelper.isAdministrator(user));
         }
 
         KioskPosSaleRequest saleRequest = KioskPosSaleRequest.builder()
@@ -2435,14 +2497,29 @@ public class KioskPosService {
                 kiosk.getId(),
                 saleDate
         );
+        CodeApplication codeApplication = null;
+        if (request.getCustomerCode() != null && !request.getCustomerCode().isBlank()) {
+            codeApplication = applyCustomerCode(resolution, preparedLines, subtotal, request.getCustomerCode(),
+                    request.getPhone(), false);
+            resolution = codeApplication.resolution();
+        }
+        com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService.Quote codeQuote =
+                codeApplication == null ? null : codeApplication.quote();
 
         return KioskPosPromotionEstimateResponse.builder()
+                .customerCodeApplied(codeQuote == null ? null : codeQuote.applies())
+                .customerCodeDiscount(codeApplication == null ? null : codeApplication.codeDiscount())
+                .customerCodeMessage(codeQuote == null ? null : codeQuote.message())
+                .customerCodeName(codeQuote == null ? null : codeQuote.customerName())
+                .customerCodeBlocking(codeQuote == null ? null : codeQuote.blocking())
                 .subtotal(subtotal.setScale(2, RoundingMode.HALF_UP))
                 .discountAmount(resolution.discountAmount())
                 .totalAmount(subtotal.subtract(resolution.discountAmount()).max(BigDecimal.ZERO)
                         .setScale(2, RoundingMode.HALF_UP))
                 .autoApplied(resolution.autoApplied())
-                .promotionId(promotion != null ? promotion.getId() : resolution.promotionId())
+                .promotionId(codeApplication != null && codeApplication.replacedPromotion()
+                        ? null
+                        : (promotion != null ? promotion.getId() : resolution.promotionId()))
                 .promotionName(resolution.promotionName())
                 .manualDiscountPercent(request.getManualDiscountPercent())
                 .lines(toLineDiscountResponses(preparedLines, resolution))
@@ -2598,6 +2675,10 @@ public class KioskPosService {
         }
         PromotionRuleEngine.Context context = promotionContext(saleDate, request.getPaymentMethod());
         if (selectedPromotion != null) {
+            if (isPastPromotion(selectedPromotion, saleDate)) {
+                // Promoción anterior (ya autorizada a administración): el día y la hora de hoy no cuentan.
+                context = new PromotionRuleEngine.Context(null, null, request.getPaymentMethod());
+            }
             if (RULES_TYPE.equals(normalizeDiscountType(selectedPromotion.getDiscountType()))) {
                 PromotionRuleEngine.Result result = evaluateRulePromotion(selectedPromotion, lines, context);
                 return new DiscountResolution(
@@ -2683,6 +2764,190 @@ public class KioskPosService {
                 bestRuleResult != null ? bestRuleResult.lineNotes() : null,
                 bestRuleSnapshot
         );
+    }
+
+    // ------------------------------------------------------------------ promociones en venta en línea
+
+    /** Línea de una venta en línea o de un pedido web, con el precio sobre el que se calcula la promoción. */
+    public record OnlineLine(Long productId, Long colorId, String size, BigDecimal quantity, BigDecimal unitPrice) {}
+
+    /** Descuento de la promoción en línea: por línea (mismo orden que las líneas) y en total. */
+    public record OnlineDiscount(
+            Long promotionId,
+            String promotionName,
+            BigDecimal discountAmount,
+            List<BigDecimal> lineDiscounts,
+            List<String> lineNotes
+    ) {
+        static OnlineDiscount none(int lines) {
+            return new OnlineDiscount(null, null, BigDecimal.ZERO.setScale(2),
+                    new ArrayList<>(java.util.Collections.nCopies(lines, BigDecimal.ZERO.setScale(2))),
+                    new ArrayList<>(java.util.Collections.nCopies(lines, (String) null)));
+        }
+
+        public boolean applies() {
+            return promotionId != null && discountAmount.signum() > 0;
+        }
+    }
+
+    /** Promociones aprobadas, activas y vigentes hoy que aplican en venta en línea. */
+    @Transactional(readOnly = true)
+    public List<KioskPromotionResponse> getOnlinePromotions() {
+        return loadOnlinePromotions(GuatemalaDateTime.today()).stream()
+                .map(this::toPromotionResponse)
+                .collect(Collectors.toList());
+    }
+
+    /** Promoción en línea para anunciar en la página. {@code paymentMethods} vacío = con cualquier forma de pago. */
+    public record OnlinePromotionNotice(String name, LocalDate endDate, List<String> paymentMethods) {
+    }
+
+    /**
+     * Promociones en línea que aplican en este momento (aprobadas, en fecha, día y hora). Se omiten las que piden una
+     * forma de pago que la página no tiene: ahí solo hay tarjeta y contra entrega (efectivo).
+     */
+    @Transactional(readOnly = true)
+    public List<OnlinePromotionNotice> getOnlinePromotionNotices() {
+        LocalDateTime now = GuatemalaDateTime.now();
+        List<OnlinePromotionNotice> out = new ArrayList<>();
+        for (KioskPromotionEntity promotion : loadOnlinePromotions(now.toLocalDate())) {
+            List<String> methods = List.of();
+            if (RULES_TYPE.equals(normalizeDiscountType(promotion.getDiscountType()))) {
+                PromotionRuleConfig config = PromotionRuleEngine.fromJson(promotion.getRuleConfig());
+                if (config == null || !PromotionRuleEngine.isOpenAt(config, now.toLocalDate(), now.toLocalTime())) {
+                    continue;
+                }
+                List<String> required = config.getConditions() == null || config.getConditions().getPaymentMethods() == null
+                        ? List.of() : config.getConditions().getPaymentMethods();
+                methods = required.stream().filter(m -> "TARJETA".equals(m) || "EFECTIVO".equals(m)).toList();
+                if (!required.isEmpty() && methods.isEmpty()) {
+                    continue;
+                }
+            }
+            out.add(new OnlinePromotionNotice(promotion.getName(), promotion.getEndDate(), methods));
+        }
+        return out;
+    }
+
+    private List<KioskPromotionEntity> loadOnlinePromotions(LocalDate date) {
+        return kioskPromotionRepository.findByActiveTrueOrderByNameAsc().stream()
+                .filter(KioskPromotionEntity::isForOnline)
+                .filter(promotion -> isPromotionApproved(promotion))
+                .filter(promotion -> isPromotionActiveOnDate(promotion, date))
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * Calcula la promoción de venta en línea con el mismo motor del POS. Con {@code promotionId} usa esa (debe aplicar
+     * en línea y estar vigente); sin él, la que dé más descuento. Los tipos sin descuento por línea (%, monto, combo,
+     * escalonada) reparten el total entre las líneas que entran, en proporción a su valor.
+     */
+    @Transactional(readOnly = true)
+    public OnlineDiscount estimateOnlinePromotion(List<OnlineLine> lines, Long promotionId, String paymentMethod)
+            throws BusinessException {
+        if (lines == null || lines.isEmpty()) {
+            return OnlineDiscount.none(0);
+        }
+        LocalDate today = GuatemalaDateTime.today();
+        List<PreparedLine> prepared = new ArrayList<>();
+        for (OnlineLine line : lines) {
+            if (line == null || line.productId() == null) {
+                throw new BusinessException("Todos los renglones deben tener producto.");
+            }
+            ProductEntity product = productRepository.findById(line.productId())
+                    .orElseThrow(() -> new BusinessException("El producto " + line.productId() + " no existe."));
+            ColorEntity color = line.colorId() == null ? null : colorRepository.findById(line.colorId()).orElse(null);
+            BigDecimal qty = line.quantity() == null || line.quantity().signum() <= 0 ? BigDecimal.ONE : line.quantity();
+            BigDecimal unit = line.unitPrice() == null ? BigDecimal.ZERO : line.unitPrice().max(BigDecimal.ZERO);
+            prepared.add(new PreparedLine(product, color, line.size(), qty, unit,
+                    unit.multiply(qty).setScale(2, RoundingMode.HALF_UP), false, null));
+        }
+        BigDecimal subtotal = prepared.stream().map(PreparedLine::lineTotal).reduce(BigDecimal.ZERO, BigDecimal::add);
+        KioskPosSaleRequest context = KioskPosSaleRequest.builder()
+                .paymentMethod(promotionPaymentMethod(paymentMethod))
+                .build();
+
+        List<KioskPromotionEntity> candidates;
+        if (promotionId != null) {
+            KioskPromotionEntity chosen = kioskPromotionRepository.findByIdAndActiveTrue(promotionId)
+                    .orElseThrow(() -> new BusinessException("La promoción no existe o está inactiva."));
+            if (!chosen.isForOnline()) {
+                throw new BusinessException("La promoción «" + chosen.getName() + "» es solo de kioscos.");
+            }
+            if (!isPromotionApproved(chosen)) {
+                throw new BusinessException("La promoción está en borrador: apruébala antes de usarla.");
+            }
+            if (!isPromotionActiveOnDate(chosen, today)) {
+                throw new BusinessException("La promoción no está vigente hoy.");
+            }
+            candidates = List.of(chosen);
+        } else {
+            candidates = loadOnlinePromotions(today);
+        }
+
+        OnlineDiscount best = OnlineDiscount.none(prepared.size());
+        for (KioskPromotionEntity promotion : candidates) {
+            DiscountResolution resolution = resolveSaleDiscount(subtotal, prepared, false, context, promotion, null, today);
+            if (resolution.discountAmount() == null || resolution.discountAmount().signum() <= 0) {
+                continue;
+            }
+            if (best.applies() && resolution.discountAmount().compareTo(best.discountAmount()) <= 0) {
+                continue;
+            }
+            best = toOnlineDiscount(promotion, resolution, prepared);
+        }
+        return best;
+    }
+
+    private OnlineDiscount toOnlineDiscount(KioskPromotionEntity promotion, DiscountResolution resolution, List<PreparedLine> lines) {
+        BigDecimal total = resolution.discountAmount().setScale(2, RoundingMode.HALF_UP);
+        List<BigDecimal> perLine = new ArrayList<>();
+        List<String> notes = new ArrayList<>();
+        if (resolution.lineDiscounts() != null) {
+            for (int i = 0; i < lines.size(); i++) {
+                BigDecimal d = resolution.lineDiscount(i);
+                perLine.add((d == null ? BigDecimal.ZERO : d).min(lines.get(i).lineTotal()).setScale(2, RoundingMode.HALF_UP));
+                notes.add(resolution.lineNote(i));
+            }
+        } else {
+            // Reparte el total entre las líneas que entran a la promoción (audiencia y sin empaque).
+            BigDecimal base = BigDecimal.ZERO;
+            List<Boolean> entra = new ArrayList<>();
+            for (PreparedLine line : lines) {
+                boolean ok = isDiscountEligibleProduct(line.product())
+                        && ("TIERED_PERCENT".equals(normalizeDiscountType(promotion.getDiscountType()))
+                        || ProductAudienceCategory.productMatchesPromotion(line.product().getAudienceCategory(), promotion.getAudienceCategory()));
+                entra.add(ok);
+                if (ok) base = base.add(line.lineTotal());
+            }
+            BigDecimal repartido = BigDecimal.ZERO;
+            int last = -1;
+            for (int i = 0; i < lines.size(); i++) if (entra.get(i)) last = i;
+            for (int i = 0; i < lines.size(); i++) {
+                BigDecimal d = BigDecimal.ZERO;
+                if (entra.get(i) && base.signum() > 0) {
+                    d = i == last
+                            ? total.subtract(repartido)
+                            : total.multiply(lines.get(i).lineTotal()).divide(base, 2, RoundingMode.HALF_UP);
+                    d = d.max(BigDecimal.ZERO).min(lines.get(i).lineTotal());
+                    repartido = repartido.add(d);
+                }
+                perLine.add(d.setScale(2, RoundingMode.HALF_UP));
+                notes.add(null);
+            }
+        }
+        BigDecimal sum = perLine.stream().reduce(BigDecimal.ZERO, BigDecimal::add).setScale(2, RoundingMode.HALF_UP);
+        return new OnlineDiscount(promotion.getId(), resolvePromotionDisplayName(promotion, null), sum, perLine, notes);
+    }
+
+    /** Forma de pago de la venta en línea → la que entienden las condiciones de la promoción. */
+    static String promotionPaymentMethod(String onlineMethod) {
+        if (onlineMethod == null || onlineMethod.isBlank()) return null;
+        String m = onlineMethod.trim().toUpperCase();
+        if (m.startsWith("TARJETA") || m.startsWith("VISALINK")) return "TARJETA";
+        if (m.equals("CONTRA_ENTREGA") || m.equals("EFECTIVO")) return "EFECTIVO";
+        if (m.startsWith("TRANSFERENCIA") || m.startsWith("DEPOSITO") || m.equals("CONTRA_ENTREGA_DEPOSITO")) return "TRANSFERENCIA";
+        return null;
     }
 
     // ------------------------------------------------------------------ promociones dinámicas (RULES)
@@ -3033,6 +3298,7 @@ public class KioskPosService {
     private List<KioskPromotionEntity> loadActivePromotions(Long kioskId, LocalDate saleDate) {
         return kioskPromotionRepository.findByActiveTrueOrderByNameAsc().stream()
                 .filter(promotion -> isPromotionActiveOnDate(promotion, saleDate))
+                .filter(KioskPromotionEntity::isForKiosks)
                 .filter(promotion -> promotion.appliesToKiosk(kioskId))
                 .collect(Collectors.toList());
     }
@@ -3059,6 +3325,11 @@ public class KioskPosService {
                 .filter(line -> !line.finalUnitPrice())
                 .filter(line -> line.product() != null && isDiscountEligibleProduct(line.product()))
                 .toList();
+    }
+
+    /** ¿El producto acepta descuento? (el empaque no). Lo usan la página web y la venta desde el chat. */
+    public boolean acceptsDiscount(ProductEntity product) {
+        return isDiscountEligibleProduct(product);
     }
 
     private boolean isDiscountEligibleProduct(ProductEntity product) {
@@ -3330,6 +3601,188 @@ public class KioskPosService {
         return sale != null && isSplitCardPayment(sale.getCard2Amount());
     }
 
+    /** Máximo de tarjetas distintas en un pago MIXTO. */
+    static final int MAX_MIXED_CARDS = 4;
+
+    /**
+     * Tarjeta adicional (2, 3 o 4). En MIXTO con varias tarjetas card_amount guarda el TOTAL de tarjeta
+     * (así cierres, depósitos y reportes siguen sumando igual) y estas llevan el desglose; el monto de la
+     * tarjeta 1 es card_amount menos las demás.
+     */
+    record ExtraCard(int slot, BigDecimal amount, String authNumber, String last4, String brand,
+                     BigDecimal voucherAmount) {
+        boolean present() {
+            return amount != null && amount.compareTo(BigDecimal.ZERO) > 0;
+        }
+
+        BigDecimal invoiceAmount() {
+            return amount.setScale(2, RoundingMode.HALF_UP);
+        }
+
+        /** Voucher físico; si no se capturó, el monto de la factura (sin diferencia). */
+        BigDecimal voucherOrInvoice() {
+            return voucherAmount != null && voucherAmount.compareTo(BigDecimal.ZERO) > 0
+                    ? voucherAmount.setScale(2, RoundingMode.HALF_UP)
+                    : invoiceAmount();
+        }
+    }
+
+    /** Tarjetas 2 a 4 que sí tienen monto, en orden. */
+    static List<ExtraCard> extraCards(KioskSaleEntity sale) {
+        if (sale == null) {
+            return List.of();
+        }
+        List<ExtraCard> cards = new ArrayList<>();
+        ExtraCard[] all = {
+                new ExtraCard(2, sale.getCard2Amount(), sale.getCard2AuthNumber(), sale.getCard2Last4(),
+                        sale.getCard2Brand(), sale.getCard2VoucherAmount()),
+                new ExtraCard(3, sale.getCard3Amount(), sale.getCard3AuthNumber(), sale.getCard3Last4(),
+                        sale.getCard3Brand(), sale.getCard3VoucherAmount()),
+                new ExtraCard(4, sale.getCard4Amount(), sale.getCard4AuthNumber(), sale.getCard4Last4(),
+                        sale.getCard4Brand(), sale.getCard4VoucherAmount())
+        };
+        for (ExtraCard card : all) {
+            if (card.present()) {
+                cards.add(card);
+            }
+        }
+        return cards;
+    }
+
+    private static ExtraCard extraCard(KioskSaleEntity sale, int slot) {
+        for (ExtraCard card : extraCards(sale)) {
+            if (card.slot() == slot) {
+                return card;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Monto de factura de la tarjeta 1. En MIXTO card_amount es el total de tarjeta, así que se le restan
+     * las tarjetas adicionales; en los demás métodos card_amount ya es el de la tarjeta 1.
+     */
+    static BigDecimal firstCardInvoiceAmount(KioskSaleEntity sale) {
+        if (sale == null || sale.getCardAmount() == null) {
+            return null;
+        }
+        if (!"MIXTO".equals(normalizePaymentMethodStatic(sale.getPaymentMethod()))) {
+            return sale.getCardAmount();
+        }
+        BigDecimal extras = BigDecimal.ZERO;
+        for (ExtraCard card : extraCards(sale)) {
+            extras = extras.add(card.amount());
+        }
+        return sale.getCardAmount().subtract(extras).max(BigDecimal.ZERO);
+    }
+
+    private static List<ExtraCard> requestExtraCards(KioskPosSaleRequest request) {
+        return List.of(
+                new ExtraCard(2, request.getCard2Amount(), request.getCard2AuthNumber(), request.getCard2Last4(),
+                        request.getCard2Brand(), request.getCard2VoucherAmount()),
+                new ExtraCard(3, request.getCard3Amount(), request.getCard3AuthNumber(), request.getCard3Last4(),
+                        request.getCard3Brand(), request.getCard3VoucherAmount()),
+                new ExtraCard(4, request.getCard4Amount(), request.getCard4AuthNumber(), request.getCard4Last4(),
+                        request.getCard4Brand(), request.getCard4VoucherAmount())
+        );
+    }
+
+    private static List<ExtraCard> requestExtraCards(KioskPosSalePaymentUpdateRequest request) {
+        return List.of(
+                new ExtraCard(2, request.getCard2Amount(), request.getCard2AuthNumber(), request.getCard2Last4(),
+                        request.getCard2Brand(), request.getCard2VoucherAmount()),
+                new ExtraCard(3, request.getCard3Amount(), request.getCard3AuthNumber(), request.getCard3Last4(),
+                        request.getCard3Brand(), request.getCard3VoucherAmount()),
+                new ExtraCard(4, request.getCard4Amount(), request.getCard4AuthNumber(), request.getCard4Last4(),
+                        request.getCard4Brand(), request.getCard4VoucherAmount())
+        );
+    }
+
+    /**
+     * Pago MIXTO con hasta {@link #MAX_MIXED_CARDS} tarjetas: {@code cardAmount} es el total de tarjeta y
+     * {@code extras} las tarjetas 2 a 4. Deben venir en orden, completas, y dejar monto para la tarjeta 1.
+     */
+    void validateMixedCards(String paymentMethod, BigDecimal cardAmount, List<ExtraCard> extras)
+            throws BusinessException {
+        boolean anyExtra = extras.stream().anyMatch(ExtraCard::present);
+        if (!anyExtra) {
+            return;
+        }
+        if (!"MIXTO".equals(paymentMethod)) {
+            if (extras.stream().anyMatch(card -> card.slot() > 2 && card.present())) {
+                throw new BusinessException("Solo el pago mixto permite más de dos tarjetas.");
+            }
+            return;
+        }
+        boolean gap = false;
+        BigDecimal extrasSum = BigDecimal.ZERO;
+        for (ExtraCard card : extras) {
+            if (!card.present()) {
+                gap = true;
+                continue;
+            }
+            String label = "la tarjeta " + card.slot();
+            if (gap) {
+                throw new BusinessException("Llena las tarjetas en orden: falta la anterior a " + label + ".");
+            }
+            if (safeTrim(card.authNumber()).isBlank()) {
+                throw new BusinessException("Debes indicar el número de voucher de " + label + ".");
+            }
+            if (!CARD_LAST4_PATTERN.matcher(safeTrim(card.last4())).matches()) {
+                throw new BusinessException("Los últimos 4 dígitos de " + label + " deben ser 4 números.");
+            }
+            if (safeTrim(card.brand()).isBlank()) {
+                throw new BusinessException("Debes indicar la marca de " + label + " (VISA, MC o AMEX).");
+            }
+            normalizeCardBrand(card.brand());
+            if (card.voucherAmount() != null && card.voucherAmount().compareTo(BigDecimal.ZERO) <= 0) {
+                throw new BusinessException("El monto del voucher de " + label + " debe ser mayor a cero.");
+            }
+            extrasSum = extrasSum.add(card.amount());
+        }
+        BigDecimal cardTotal = cardAmount != null ? cardAmount : BigDecimal.ZERO;
+        if (cardTotal.subtract(extrasSum).compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(
+                    "En pago mixto con varias tarjetas, cada tarjeta debe llevar un monto mayor a cero.");
+        }
+    }
+
+    /**
+     * Guarda las tarjetas 3 y 4 (solo MIXTO; la 2 ya la guarda el flujo de pago dividido) y, si no vino el
+     * voucher de la tarjeta 1, lo deja en su propio monto y no en el total de tarjeta.
+     */
+    private void applyMixedExtraCards(KioskSaleEntity sale, List<ExtraCard> extras, BigDecimal card1VoucherAmount)
+            throws BusinessException {
+        boolean mixed = "MIXTO".equals(sale.getPaymentMethod());
+        ExtraCard third = null;
+        ExtraCard fourth = null;
+        if (mixed) {
+            for (ExtraCard card : extras) {
+                if (card.slot() == 3 && card.present()) {
+                    third = card;
+                } else if (card.slot() == 4 && card.present()) {
+                    fourth = card;
+                }
+            }
+        }
+        sale.setCard3Amount(third != null ? third.invoiceAmount() : null);
+        sale.setCard3AuthNumber(third != null ? safeTrim(third.authNumber()) : "");
+        sale.setCard3Last4(third != null ? safeTrim(third.last4()) : "");
+        sale.setCard3Brand(third != null ? normalizeCardBrand(third.brand()) : "");
+        sale.setCard3VoucherAmount(third != null ? third.voucherOrInvoice() : null);
+        sale.setCard4Amount(fourth != null ? fourth.invoiceAmount() : null);
+        sale.setCard4AuthNumber(fourth != null ? safeTrim(fourth.authNumber()) : "");
+        sale.setCard4Last4(fourth != null ? safeTrim(fourth.last4()) : "");
+        sale.setCard4Brand(fourth != null ? normalizeCardBrand(fourth.brand()) : "");
+        sale.setCard4VoucherAmount(fourth != null ? fourth.voucherOrInvoice() : null);
+        boolean card1VoucherMissing = card1VoucherAmount == null
+                || card1VoucherAmount.compareTo(BigDecimal.ZERO) <= 0;
+        if (mixed && card1VoucherMissing && !extraCards(sale).isEmpty()) {
+            BigDecimal first = firstCardInvoiceAmount(sale);
+            sale.setCardVoucherAmount(first != null ? first.setScale(2, RoundingMode.HALF_UP) : null);
+        }
+    }
+
     private BigDecimal resolveStoredCardAmount(
             String paymentMethod,
             BigDecimal paymentCardAmount,
@@ -3372,17 +3825,16 @@ public class KioskPosService {
     }
 
     private BigDecimal resolveVoucherAmountForReport(KioskSaleEntity sale, int cardSlot) {
-        if (cardSlot == 2) {
-            if (sale.getCard2VoucherAmount() != null) {
-                return sale.getCard2VoucherAmount();
-            }
-            return sale.getCard2Amount() != null ? sale.getCard2Amount() : BigDecimal.ZERO;
+        if (cardSlot >= 2) {
+            ExtraCard extra = extraCard(sale, cardSlot);
+            return extra != null ? extra.voucherOrInvoice() : BigDecimal.ZERO;
         }
         if (cardSlot == 1) {
             if (sale.getCardVoucherAmount() != null) {
                 return sale.getCardVoucherAmount();
             }
-            return sale.getCardAmount() != null ? sale.getCardAmount() : BigDecimal.ZERO;
+            BigDecimal first = firstCardInvoiceAmount(sale);
+            return first != null ? first : BigDecimal.ZERO;
         }
         if (sale.getCardVoucherAmount() != null) {
             BigDecimal second = sale.getCard2VoucherAmount() != null
@@ -3405,18 +3857,20 @@ public class KioskPosService {
         String cardBrand;
         BigDecimal amount;
         BigDecimal invoiceCardAmount;
-        if (cardSlot == 2) {
-            voucherNumber = safeTrim(sale.getCard2AuthNumber());
-            cardLast4 = safeTrim(sale.getCard2Last4());
-            cardBrand = resolveCardBrandForReport(sale.getCard2Brand(), defaultCardBrand);
-            amount = resolveVoucherAmountForReport(sale, 2);
-            invoiceCardAmount = sale.getCard2Amount() != null ? sale.getCard2Amount() : BigDecimal.ZERO;
+        if (cardSlot >= 2) {
+            ExtraCard extra = extraCard(sale, cardSlot);
+            voucherNumber = safeTrim(extra != null ? extra.authNumber() : null);
+            cardLast4 = safeTrim(extra != null ? extra.last4() : null);
+            cardBrand = resolveCardBrandForReport(extra != null ? extra.brand() : null, defaultCardBrand);
+            amount = resolveVoucherAmountForReport(sale, cardSlot);
+            invoiceCardAmount = extra != null ? extra.amount() : BigDecimal.ZERO;
         } else if (cardSlot == 1) {
             voucherNumber = safeTrim(sale.getCardAuthNumber());
             cardLast4 = safeTrim(sale.getCardLast4());
             cardBrand = resolveCardBrandForReport(sale.getCardBrand(), defaultCardBrand);
             amount = resolveVoucherAmountForReport(sale, 1);
-            invoiceCardAmount = sale.getCardAmount() != null ? sale.getCardAmount() : BigDecimal.ZERO;
+            BigDecimal firstCard = firstCardInvoiceAmount(sale);
+            invoiceCardAmount = firstCard != null ? firstCard : BigDecimal.ZERO;
         } else {
             voucherNumber = safeTrim(sale.getCardAuthNumber());
             cardLast4 = safeTrim(sale.getCardLast4());
@@ -3777,6 +4231,13 @@ public class KioskPosService {
         return promotion.getEndDate() == null || !date.isAfter(promotion.getEndDate());
     }
 
+    /** Ya se aprobó y empezó, pero hoy no está vigente: venció o la desactivaron. */
+    private boolean isPastPromotion(KioskPromotionEntity promotion, LocalDate today) {
+        return isPromotionApproved(promotion)
+                && (promotion.getStartDate() == null || !today.isBefore(promotion.getStartDate()))
+                && !isPromotionActiveOnDate(promotion, today);
+    }
+
     private KioskPromotionEntity toPromotionEntity(KioskPromotionRequest request, Long userId) {
         String discountType = normalizeDiscountType(request.getDiscountType());
         BigDecimal discountValue = request.getDiscountValue();
@@ -3837,6 +4298,8 @@ public class KioskPosService {
         entity.setStartDate(request.getStartDate());
         entity.setEndDate(request.getEndDate());
         entity.setActive(request.getActive() == null || request.getActive());
+        entity.setAppliesKiosks(request.getAppliesKiosks() == null || request.getAppliesKiosks());
+        entity.setAppliesOnline(Boolean.TRUE.equals(request.getAppliesOnline()));
         entity.setUpdatedBy(userId);
     }
 
@@ -4200,8 +4663,20 @@ public class KioskPosService {
                 .card2Last4(sale.getCard2Last4())
                 .card2Brand(sale.getCard2Brand())
                 .card2VoucherAmount(sale.getCard2VoucherAmount())
-                .cardVoucherDifference(voucherDifference(sale.getCardVoucherAmount(), sale.getCardAmount()))
+                .card3Amount(sale.getCard3Amount())
+                .card3AuthNumber(sale.getCard3AuthNumber())
+                .card3Last4(sale.getCard3Last4())
+                .card3Brand(sale.getCard3Brand())
+                .card3VoucherAmount(sale.getCard3VoucherAmount())
+                .card4Amount(sale.getCard4Amount())
+                .card4AuthNumber(sale.getCard4AuthNumber())
+                .card4Last4(sale.getCard4Last4())
+                .card4Brand(sale.getCard4Brand())
+                .card4VoucherAmount(sale.getCard4VoucherAmount())
+                .cardVoucherDifference(voucherDifference(sale.getCardVoucherAmount(), firstCardInvoiceAmount(sale)))
                 .card2VoucherDifference(voucherDifference(sale.getCard2VoucherAmount(), sale.getCard2Amount()))
+                .card3VoucherDifference(voucherDifference(sale.getCard3VoucherAmount(), sale.getCard3Amount()))
+                .card4VoucherDifference(voucherDifference(sale.getCard4VoucherAmount(), sale.getCard4Amount()))
                 .notes(sale.getNotes())
                 .comments(sale.getComments())
                 .promotionId(sale.getPromotionId())
@@ -4350,6 +4825,8 @@ public class KioskPosService {
                 .comboPayQty(entity.getComboPayQty())
                 .kioskLocationId(entity.effectiveKioskIds().size() == 1 ? entity.effectiveKioskIds().iterator().next() : null)
                 .kioskLocationIds(new ArrayList<>(entity.effectiveKioskIds()))
+                .appliesKiosks(entity.isForKiosks())
+                .appliesOnline(entity.isForOnline())
                 .audienceCategory(ProductAudienceCategory.normalizePromotionAudience(entity.getAudienceCategory()))
                 .startDate(entity.getStartDate())
                 .endDate(entity.getEndDate())
@@ -4386,15 +4863,25 @@ public class KioskPosService {
                 .collect(Collectors.toList());
     }
 
-    private KioskPromotionEntity resolvePromotionIfAny(Long promotionId, LocalDate saleDate, Long kioskId)
-            throws BusinessException {
+    /** {@code allowPast}: solo administradores pueden cobrar con una promoción vencida o desactivada. */
+    private KioskPromotionEntity resolvePromotionIfAny(
+            Long promotionId,
+            LocalDate saleDate,
+            Long kioskId,
+            boolean allowPast
+    ) throws BusinessException {
         if (promotionId == null) {
             return null;
         }
-        KioskPromotionEntity promotion = kioskPromotionRepository.findByIdAndActiveTrue(promotionId)
+        KioskPromotionEntity promotion = (allowPast
+                ? kioskPromotionRepository.findById(promotionId)
+                : kioskPromotionRepository.findByIdAndActiveTrue(promotionId))
                 .orElseThrow(() -> new BusinessException("La promoción seleccionada no existe o está inactiva."));
         if (!isPromotionApproved(promotion)) {
             throw new BusinessException("La promoción está en borrador: apruébala antes de usarla en el POS.");
+        }
+        if (!promotion.isForKiosks()) {
+            throw new BusinessException("La promoción es solo de venta en línea.");
         }
         if (!promotion.appliesToKiosk(kioskId)) {
             throw new BusinessException("La promoción no aplica a este kiosko.");
@@ -4404,8 +4891,8 @@ public class KioskPosService {
         if (startDate != null && saleDate.isBefore(startDate)) {
             throw new BusinessException("La promoción todavía no está vigente.");
         }
-        if (endDate != null && saleDate.isAfter(endDate)) {
-            throw new BusinessException("La promoción ya expiró.");
+        if (!allowPast && endDate != null && saleDate.isAfter(endDate)) {
+            throw new BusinessException("La promoción ya expiró. Solo administración puede usar promociones anteriores.");
         }
         return promotion;
     }
@@ -4416,6 +4903,9 @@ public class KioskPosService {
         }
         if (safeTrim(request.getName()).isBlank()) {
             throw new BusinessException("El nombre de la promoción es obligatorio.");
+        }
+        if (Boolean.FALSE.equals(request.getAppliesKiosks()) && !Boolean.TRUE.equals(request.getAppliesOnline())) {
+            throw new BusinessException("Marca dónde aplica la promoción: kioscos, venta en línea o los dos.");
         }
         String discountType = normalizeDiscountType(request.getDiscountType());
         if (RULES_TYPE.equals(discountType)) {
@@ -4972,32 +5462,23 @@ public class KioskPosService {
             BigDecimal cardInvoice = resolveCardInvoiceAmountForClose(sale, method);
             BigDecimal cardVoucher = resolveCardVoucherAmountForClose(sale, method);
             BigDecimal cardDiff = voucherDifference(cardVoucher, cardInvoice);
-            BigDecimal card2Invoice = isSplitCardPayment(sale.getCard2Amount())
-                    ? safeAmount(sale.getCard2Amount()).setScale(2, RoundingMode.HALF_UP)
-                    : null;
-            BigDecimal card2Voucher = isSplitCardPayment(sale.getCard2Amount())
-                    ? (sale.getCard2VoucherAmount() != null
-                            ? sale.getCard2VoucherAmount().setScale(2, RoundingMode.HALF_UP)
-                            : card2Invoice)
-                    : null;
-            BigDecimal card2Diff = voucherDifference(card2Voucher, card2Invoice);
+            ExtraCard card2 = extraCard(sale, 2);
+            ExtraCard card3 = extraCard(sale, 3);
+            ExtraCard card4 = extraCard(sale, 4);
             if (cardInvoice != null) {
                 cardInvoiceCardTotal = cardInvoiceCardTotal.add(cardInvoice);
-            }
-            if (card2Invoice != null) {
-                cardInvoiceCardTotal = cardInvoiceCardTotal.add(card2Invoice);
             }
             if (cardVoucher != null) {
                 cardVoucherTotal = cardVoucherTotal.add(cardVoucher);
             }
-            if (card2Voucher != null) {
-                cardVoucherTotal = cardVoucherTotal.add(card2Voucher);
-            }
             if (cardDiff != null) {
                 cardVoucherDifferencesTotal = cardVoucherDifferencesTotal.add(cardDiff);
             }
-            if (card2Diff != null) {
-                cardVoucherDifferencesTotal = cardVoucherDifferencesTotal.add(card2Diff);
+            for (ExtraCard extra : extraCards(sale)) {
+                cardInvoiceCardTotal = cardInvoiceCardTotal.add(extra.invoiceAmount());
+                cardVoucherTotal = cardVoucherTotal.add(extra.voucherOrInvoice());
+                cardVoucherDifferencesTotal = cardVoucherDifferencesTotal.add(
+                        extra.voucherOrInvoice().subtract(extra.invoiceAmount()));
             }
 
             saleLines.add(KioskCashCloseReportResponse.SaleLine.builder()
@@ -5012,10 +5493,16 @@ public class KioskPosService {
                     .cardInvoiceAmount(cardInvoice)
                     .cardVoucherAmount(cardVoucher)
                     .cardVoucherDifference(cardDiff)
-                    .card2InvoiceAmount(card2Invoice)
-                    .card2VoucherAmount(card2Voucher)
-                    .card2VoucherDifference(card2Diff)
-                    .voucherDifferenceNote(buildVoucherDifferenceNote(sale, cardDiff, card2Diff))
+                    .card2InvoiceAmount(card2 != null ? card2.invoiceAmount() : null)
+                    .card2VoucherAmount(card2 != null ? card2.voucherOrInvoice() : null)
+                    .card2VoucherDifference(extraCardDifference(card2))
+                    .card3InvoiceAmount(card3 != null ? card3.invoiceAmount() : null)
+                    .card3VoucherAmount(card3 != null ? card3.voucherOrInvoice() : null)
+                    .card3VoucherDifference(extraCardDifference(card3))
+                    .card4InvoiceAmount(card4 != null ? card4.invoiceAmount() : null)
+                    .card4VoucherAmount(card4 != null ? card4.voucherOrInvoice() : null)
+                    .card4VoucherDifference(extraCardDifference(card4))
+                    .voucherDifferenceNote(buildVoucherDifferenceNote(sale, cardDiff))
                     .build());
         }
 
@@ -5167,15 +5654,8 @@ public class KioskPosService {
             if (cardDiff != null) {
                 total = total.add(cardDiff);
             }
-            if (isSplitCardPayment(sale.getCard2Amount())) {
-                BigDecimal card2Invoice = safeAmount(sale.getCard2Amount()).setScale(2, RoundingMode.HALF_UP);
-                BigDecimal card2Voucher = sale.getCard2VoucherAmount() != null
-                        ? sale.getCard2VoucherAmount().setScale(2, RoundingMode.HALF_UP)
-                        : card2Invoice;
-                BigDecimal card2Diff = voucherDifference(card2Voucher, card2Invoice);
-                if (card2Diff != null) {
-                    total = total.add(card2Diff);
-                }
+            for (ExtraCard extra : extraCards(sale)) {
+                total = total.add(extra.voucherOrInvoice().subtract(extra.invoiceAmount()));
             }
         }
         return total.setScale(2, RoundingMode.HALF_UP);
@@ -5269,9 +5749,12 @@ public class KioskPosService {
         } else {
             base = "TARJETA";
         }
-        BigDecimal diff1 = voucherDifference(sale.getCardVoucherAmount(), sale.getCardAmount());
-        BigDecimal diff2 = voucherDifference(sale.getCard2VoucherAmount(), sale.getCard2Amount());
-        String note = buildVoucherDifferenceNote(sale, diff1, diff2);
+        int extraCount = extraCards(sale).size();
+        if (extraCount > 0 && "MIXTO".equals(normalizePaymentMethodStatic(sale.getPaymentMethod()))) {
+            base = base + " (+" + extraCount + (extraCount == 1 ? " tarjeta)" : " tarjetas)");
+        }
+        BigDecimal diff1 = voucherDifference(sale.getCardVoucherAmount(), firstCardInvoiceAmount(sale));
+        String note = buildVoucherDifferenceNote(sale, diff1);
         if (note != null && !note.isBlank()) {
             return base + " · " + note;
         }
@@ -5280,8 +5763,9 @@ public class KioskPosService {
 
     private BigDecimal resolveCardInvoiceAmountForClose(KioskSaleEntity sale, String method) {
         if ("TARJETA".equals(method) || "TRANSFERENCIA".equals(method) || "MIXTO".equals(method)) {
-            if (sale.getCardAmount() != null) {
-                return sale.getCardAmount().setScale(2, RoundingMode.HALF_UP);
+            BigDecimal firstCard = firstCardInvoiceAmount(sale);
+            if (firstCard != null) {
+                return firstCard.setScale(2, RoundingMode.HALF_UP);
             }
             if ("TARJETA".equals(method) || "TRANSFERENCIA".equals(method)) {
                 return safeAmount(sale.getTotalAmount()).setScale(2, RoundingMode.HALF_UP);
@@ -5301,27 +5785,33 @@ public class KioskPosService {
         return invoice;
     }
 
-    private String buildVoucherDifferenceNote(
-            KioskSaleEntity sale,
-            BigDecimal cardDiff,
-            BigDecimal card2Diff
-    ) {
+    private static BigDecimal extraCardDifference(ExtraCard card) {
+        return card != null
+                ? card.voucherOrInvoice().subtract(card.invoiceAmount()).setScale(2, RoundingMode.HALF_UP)
+                : null;
+    }
+
+    private String buildVoucherDifferenceNote(KioskSaleEntity sale, BigDecimal cardDiff) {
         List<String> parts = new ArrayList<>();
+        List<ExtraCard> extras = extraCards(sale);
         if (cardDiff != null && cardDiff.compareTo(BigDecimal.ZERO) != 0) {
             parts.add(formatVoucherDiffPhrase(
                     cardDiff,
-                    hasSplitCardPayment(sale) ? "Tarjeta 1" : null,
+                    !extras.isEmpty() ? "Tarjeta 1" : null,
                     sale.getCardBrand(),
                     sale.getCardAuthNumber()
             ));
         }
-        if (card2Diff != null && card2Diff.compareTo(BigDecimal.ZERO) != 0) {
-            parts.add(formatVoucherDiffPhrase(
-                    card2Diff,
-                    "Tarjeta 2",
-                    sale.getCard2Brand(),
-                    sale.getCard2AuthNumber()
-            ));
+        for (ExtraCard extra : extras) {
+            BigDecimal extraDiff = extraCardDifference(extra);
+            if (extraDiff.compareTo(BigDecimal.ZERO) != 0) {
+                parts.add(formatVoucherDiffPhrase(
+                        extraDiff,
+                        "Tarjeta " + extra.slot(),
+                        extra.brand(),
+                        extra.authNumber()
+                ));
+            }
         }
         if (parts.isEmpty()) {
             return null;
@@ -5733,6 +6223,115 @@ public class KioskPosService {
         String lineNote(int index) {
             return lineNotes != null && index < lineNotes.size() ? lineNotes.get(index) : null;
         }
+    }
+
+    /** Resultado de aplicar el código de cliente sobre el descuento que ya traía la venta. */
+    record CodeApplication(
+            DiscountResolution resolution,
+            com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService.Quote quote,
+            /** Parte del descuento que puso el código (0 si no aplicó). */
+            BigDecimal codeDiscount,
+            /** No se combina con promociones y el código daba más: queda solo el código. */
+            boolean replacedPromotion
+    ) {}
+
+    /**
+     * Código de cliente sobre la venta. Si CODE_COMBINES_PROMOS, se suma a la promoción (calculado sobre lo que queda
+     * después de ella); si no, queda el que dé más descuento. El descuento del código se reparte entre las líneas que
+     * aceptan descuento (no precio final, no empaque, no complementos): así sale por línea en la factura.
+     */
+    private CodeApplication applyCustomerCode(
+            DiscountResolution base,
+            List<PreparedLine> lines,
+            BigDecimal subtotal,
+            String code,
+            String phone,
+            boolean lock
+    ) {
+        com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService codes = waCustomerCodeService;
+        BigDecimal promo = base.discountAmount() == null ? BigDecimal.ZERO : base.discountAmount();
+        BigDecimal eligible = eligibleDiscountSubtotal(lines);
+        boolean combines = codes.combinesWithPromos();
+        BigDecimal codeBase = combines ? eligible.subtract(promo).max(BigDecimal.ZERO) : eligible;
+        BigDecimal purchase = subtotal.subtract(promo).max(BigDecimal.ZERO);
+        com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService.Quote quote =
+                codes.quote(code, phone, com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService.CH_KIOSCO,
+                        codeBase, purchase, lock);
+        if (!quote.applies()) {
+            return new CodeApplication(base, quote, BigDecimal.ZERO, false);
+        }
+        BigDecimal codeDiscount = quote.discount();
+        String codeLabel = "Código cliente " + quote.code();
+        if (!combines && promo.signum() > 0) {
+            if (codeDiscount.compareTo(promo) <= 0) {
+                // La promoción da igual o más: se queda la promoción y el código sirve para otra compra.
+                var notBetter = new com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService.Quote(
+                        false, false, quote.code(), BigDecimal.ZERO,
+                        "La promoción de esta compra da más descuento (Q " + promo.setScale(2, RoundingMode.HALF_UP)
+                                + "): el código " + quote.code() + " no se usa y queda para otra compra.",
+                        quote.warrantyId(), quote.contactId(), quote.customerName());
+                return new CodeApplication(base, notBetter, BigDecimal.ZERO, false);
+            }
+            List<BigDecimal> shares = distributeCodeDiscount(lines, codeDiscount);
+            List<String> notes = new ArrayList<>();
+            for (BigDecimal share : shares) {
+                notes.add(share != null && share.signum() > 0 ? codeLabel : null);
+            }
+            DiscountResolution onlyCode = new DiscountResolution(codeDiscount.min(subtotal), null, codeLabel, false,
+                    shares, notes, null);
+            return new CodeApplication(onlyCode, quote, codeDiscount, true);
+        }
+        BigDecimal total = promo.add(codeDiscount).min(subtotal).setScale(2, RoundingMode.HALF_UP);
+        List<BigDecimal> lineDiscounts = null;
+        List<String> lineNotes = null;
+        if (base.lineDiscounts() != null || promo.signum() == 0) {
+            List<BigDecimal> shares = distributeCodeDiscount(lines, codeDiscount);
+            lineDiscounts = new ArrayList<>();
+            lineNotes = new ArrayList<>();
+            for (int i = 0; i < lines.size(); i++) {
+                BigDecimal prev = base.lineDiscount(i) == null ? BigDecimal.ZERO : base.lineDiscount(i);
+                BigDecimal share = shares.get(i) == null ? BigDecimal.ZERO : shares.get(i);
+                lineDiscounts.add(prev.add(share).signum() > 0 ? prev.add(share) : base.lineDiscount(i));
+                String prevNote = base.lineNote(i);
+                lineNotes.add(share.signum() > 0
+                        ? (prevNote == null || prevNote.isBlank() ? codeLabel : prevNote + " + " + codeLabel)
+                        : prevNote);
+            }
+        }
+        String name = base.promotionName() == null || base.promotionName().isBlank()
+                ? codeLabel
+                : base.promotionName() + " + " + codeLabel;
+        DiscountResolution combined = new DiscountResolution(total, base.promotionId(), name, base.autoApplied(),
+                lineDiscounts, lineNotes, base.ruleSnapshot());
+        return new CodeApplication(combined, quote, codeDiscount, false);
+    }
+
+    /** Reparte el descuento del código entre las líneas que aceptan descuento, en proporción a su monto. */
+    private List<BigDecimal> distributeCodeDiscount(List<PreparedLine> lines, BigDecimal discount) {
+        List<PreparedLine> eligible = filterDiscountEligibleLines(lines);
+        BigDecimal base = eligible.stream().map(PreparedLine::discountableTotal).reduce(BigDecimal.ZERO, BigDecimal::add);
+        List<BigDecimal> shares = new ArrayList<>();
+        int lastEligible = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            if (eligible.contains(lines.get(i))) {
+                lastEligible = i;
+            }
+        }
+        BigDecimal assigned = BigDecimal.ZERO;
+        for (int i = 0; i < lines.size(); i++) {
+            PreparedLine line = lines.get(i);
+            if (!eligible.contains(line) || base.signum() <= 0) {
+                shares.add(null);
+                continue;
+            }
+            BigDecimal share = i == lastEligible
+                    ? discount.subtract(assigned)
+                    : discount.multiply(line.discountableTotal()).divide(base, 2, RoundingMode.HALF_UP);
+            share = share.max(BigDecimal.ZERO).min(line.discountableTotal());
+            assigned = assigned.add(share);
+            shares.add(share.setScale(2, RoundingMode.HALF_UP));
+        }
+        return shares;
     }
 
     record TieredDiscountResult(

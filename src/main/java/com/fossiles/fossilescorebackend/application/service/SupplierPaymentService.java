@@ -270,9 +270,14 @@ public class SupplierPaymentService {
                     supplier != null && supplier.getPayeeName() != null && !supplier.getPayeeName().isBlank()
                             ? supplier.getPayeeName() : name, null,
                     supplier != null ? supplier.getCode() : null,
-                    invoice != null ? invoice.label() : null, invoice != null ? invoice.latestDate() : null));
+                    invoice != null ? invoice.label() : null, invoice != null ? invoice.latestDate() : null,
+                    creditOf(supplier)));
         }
         return rows;
+    }
+
+    private static Boolean creditOf(SupplierEntity supplier) {
+        return supplier == null ? null : !Boolean.FALSE.equals(supplier.getCredit());
     }
 
     /** Facturas de una orden: «A-539, A-544» y la fecha de la más reciente. */
@@ -338,7 +343,8 @@ public class SupplierPaymentService {
                     payeeKeyOf(d.getSupplierId(), d.getPayeeName()), d.getSupplierId(), name, d.getIssueDate(),
                     d.getIssueDate(), d.getDueDate(), d.getAmount(), alreadyPaid, balance,
                     statusOf(daysToDue, alreadyPaid), daysToDue, d.getPayeeName(), d.getConcept(),
-                    supplier != null ? supplier.getCode() : null, d.getDocumentNumber(), d.getIssueDate()));
+                    supplier != null ? supplier.getCode() : null, d.getDocumentNumber(), d.getIssueDate(),
+                    creditOf(supplier)));
         }
         return rows;
     }

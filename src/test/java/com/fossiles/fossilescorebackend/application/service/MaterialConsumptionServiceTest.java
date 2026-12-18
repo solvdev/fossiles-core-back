@@ -12,6 +12,7 @@ import com.fossiles.fossilescorebackend.infrastructure.util.SecurityUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
+import org.mockito.Spy;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -34,6 +35,9 @@ class MaterialConsumptionServiceTest {
     @Mock private TaskRepository taskRepository;
     @Mock private TaskItemRepository taskItemRepository;
     @Mock private SecurityUtil securityUtil;
+    @Spy private BomColorVariantService bomColorVariantService =
+            new BomColorVariantService(org.mockito.Mockito.mock(
+                    com.fossiles.fossilescorebackend.infrastructure.persistence.repository.BomItemColorVariantRepository.class));
 
     @InjectMocks
     private MaterialConsumptionService materialConsumptionService;

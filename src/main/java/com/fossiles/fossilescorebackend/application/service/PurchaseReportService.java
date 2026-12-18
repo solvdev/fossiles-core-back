@@ -1,5 +1,8 @@
 package com.fossiles.fossilescorebackend.application.service;
 
+import com.fossiles.fossilescorebackend.application.service.costing.ProductCostEngine;
+import com.fossiles.fossilescorebackend.application.service.costing.ProductCostMath;
+
 import com.fossiles.fossilescorebackend.application.dto.response.*;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.*;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.*;
@@ -33,6 +36,7 @@ public class PurchaseReportService {
     private final StockIntelligenceService stockIntelligenceService;
     private final AccountingService accountingService;
     private final InventoryService inventoryService;
+    private final ProductCostEngine productCostEngine;
 
     // CP-08-001: Reporte de Órdenes por Estado
     public PurchaseReportResponse.OrdersByStatusReport getOrdersByStatusReport(LocalDate startDate, LocalDate endDate) {
@@ -420,114 +424,42 @@ public class PurchaseReportService {
                 .build();
     }
 
-    private static final BigDecimal LEATHER_COST_PER_SQFT = new BigDecimal("7.75");
-
-    // CP-08-007: Reporte promedio de costos por producto
+    // CP-08-007: Reporte promedio de costos por producto. Usa el motor de Costeo de productos (cuero = promedio de
+    // proveedores, mano de obra = horas × costo por hora, costo manual de reventa) en pocas consultas.
     public PurchaseReportResponse.ProductAverageCostReport getProductAverageCostReport() {
-        List<ProductEntity> products = productRepository.findAll();
-        List<MaterialEntity> materials = materialRepository.findAll();
-        List<ProductCategoryEntity> categories = productCategoryRepository.findAll();
-
-        Map<Long, MaterialEntity> materialById = materials.stream()
-                .collect(Collectors.toMap(MaterialEntity::getId, m -> m, (a, b) -> a));
-        Map<Long, ProductCategoryEntity> categoryById = categories.stream()
-                .collect(Collectors.toMap(ProductCategoryEntity::getId, c -> c, (a, b) -> a));
-
-        BigDecimal costoHoraCinchos = getCurrentCinchosHourlyCost();
-        BigDecimal costoHoraMesas = getCurrentMesasHourlyCost();
-
+        List<ProductCostEngine.Computed> computed = productCostEngine.computeAll();
         List<PurchaseReportResponse.ProductAverageCostItem> productCosts = new ArrayList<>();
         BigDecimal totalAverageCost = BigDecimal.ZERO;
         int productsWithRecipe = 0;
 
-        for (ProductEntity product : products) {
-            List<BomEntity> allBoms = bomRepository.findByProductId(product.getId());
-            if (allBoms == null || allBoms.isEmpty()) {
+        for (ProductCostEngine.Computed c : computed) {
+            ProductCostMath.Result r = c.cost();
+            if (r.flags().contains(ProductCostMath.FLAG_PACKAGING)
+                    || (r.bomId() == null && r.manualCost() == null)) {
                 continue;
             }
-
-            List<BomEntity> activeBoms = allBoms.stream()
-                    .filter(b -> b.getStatus() != null && "A".equalsIgnoreCase(b.getStatus()))
-                    .collect(Collectors.toList());
-            List<BomEntity> candidateBoms = activeBoms.isEmpty() ? allBoms : activeBoms;
-            BomEntity bomForCost = pickBomForCostReport(candidateBoms, materialById);
-            if (bomForCost == null) {
-                continue;
-            }
-
-            List<BomItemEntity> items = bomItemRepository.findByBomId(bomForCost.getId());
-            if (items == null || items.isEmpty()) {
-                continue;
-            }
-
-            int recipeItemsCount = 0;
-            int recipeItemsWithoutCost = 0;
-
-            BigDecimal leatherConsumption = product.getLeatherConsumption() != null
-                    ? product.getLeatherConsumption() : BigDecimal.ZERO;
-            BigDecimal leatherCost = leatherConsumption.multiply(LEATHER_COST_PER_SQFT);
-            BigDecimal manufacturingCost = getProductManufacturingCost(
-                    product,
-                    categoryById.get(product.getCategoryId()),
-                    costoHoraCinchos,
-                    costoHoraMesas);
-
-            BigDecimal recipeCost = leatherCost.add(manufacturingCost);
-            for (BomItemEntity item : items) {
-                recipeItemsCount++;
-                MaterialEntity material = materialById.get(item.getMaterialId());
-
-                if (material != null && Boolean.TRUE.equals(material.getIsPrimaryLeather())) {
-                    continue;
-                }
-
-                BigDecimal unitCost = material != null ? material.getUnitCost() : null;
-                if (unitCost == null || unitCost.compareTo(BigDecimal.ZERO) <= 0) {
-                    unitCost = material != null ? material.getCost() : null;
-                }
-                if (unitCost == null || unitCost.compareTo(BigDecimal.ZERO) <= 0) {
-                    recipeItemsWithoutCost++;
-                    continue;
-                }
-
-                BigDecimal qty = item.getQuantity() != null ? item.getQuantity() : BigDecimal.ZERO;
-                BigDecimal measurement = item.getMeasurement() != null ? item.getMeasurement() : BigDecimal.ONE;
-                BigDecimal lineCost = qty.multiply(unitCost);
-                if (measurement.compareTo(BigDecimal.ZERO) > 0 && measurement.compareTo(BigDecimal.ONE) != 0) {
-                    lineCost = lineCost.multiply(measurement);
-                }
-                recipeCost = recipeCost.add(lineCost);
-            }
-
             productsWithRecipe++;
-            BigDecimal costTotal = recipeCost.setScale(2, RoundingMode.HALF_UP);
-            BigDecimal min = costTotal;
-            BigDecimal max = costTotal;
+            BigDecimal costTotal = r.totalCost().setScale(2, RoundingMode.HALF_UP);
             totalAverageCost = totalAverageCost.add(costTotal);
-
-            BigDecimal rawSale = product.getSalePrice() != null ? product.getSalePrice() : BigDecimal.ZERO;
+            BigDecimal rawSale = c.product().salePrice() != null ? c.product().salePrice() : BigDecimal.ZERO;
             BigDecimal salePrice = rawSale.setScale(2, RoundingMode.HALF_UP);
-
-            BigDecimal costVsSalePercentage = null;
-            if (salePrice.compareTo(BigDecimal.ZERO) > 0) {
-                costVsSalePercentage = costTotal.multiply(BigDecimal.valueOf(100))
-                        .divide(salePrice, 4, RoundingMode.HALF_UP);
-            }
-
+            BigDecimal costVsSalePercentage = salePrice.compareTo(BigDecimal.ZERO) > 0
+                    ? costTotal.multiply(BigDecimal.valueOf(100)).divide(salePrice, 4, RoundingMode.HALF_UP)
+                    : null;
             productCosts.add(PurchaseReportResponse.ProductAverageCostItem.builder()
-                    .productId(product.getId())
-                    .productCode(product.getCode())
-                    .productName(product.getName())
+                    .productId(c.product().id())
+                    .productCode(c.product().code())
+                    .productName(c.product().name())
                     .recipeCount(1)
                     .averageRecipeCost(costTotal)
                     .salePrice(salePrice)
                     .costVsSalePercentage(costVsSalePercentage)
-                    .minRecipeCost(min)
-                    .maxRecipeCost(max)
-                    .recipeItemsCount(recipeItemsCount)
-                    .recipeItemsWithoutCost(recipeItemsWithoutCost)
-                    .leatherConsumption(leatherConsumption)
-                    .leatherCost(leatherCost.setScale(2, RoundingMode.HALF_UP))
+                    .minRecipeCost(costTotal)
+                    .maxRecipeCost(costTotal)
+                    .recipeItemsCount(r.bomItems())
+                    .recipeItemsWithoutCost(r.itemsWithoutCost())
+                    .leatherConsumption(r.leatherSqft())
+                    .leatherCost(r.leatherCost().setScale(2, RoundingMode.HALF_UP))
                     .build());
         }
 
@@ -565,7 +497,7 @@ public class PurchaseReportService {
                 .productCosts(productCosts)
                 .productsWithoutRecipe(Collections.emptyList())
                 .materialsWithoutCost(Collections.emptyList())
-                .totalProducts(products.size())
+                .totalProducts(computed.size())
                 .productsWithRecipe(productsWithRecipe)
                 .productsWithoutRecipeCount(0)
                 .materialsWithoutCostCount(0)
@@ -574,152 +506,4 @@ public class PurchaseReportService {
                 .averageCostVsSalePercentage(averageCostVsSalePercentage)
                 .build();
     }
-
-    private BigDecimal getCurrentCinchosHourlyCost() {
-        BigDecimal payrollCinchos = getConfigValueAsBigDecimal("MANUFACTURING_PAYROLL_CINCHOS");
-        BigDecimal payrollWarehouse = getConfigValueAsBigDecimal("MANUFACTURING_PAYROLL_WAREHOUSE");
-        Integer minutesCinchos = getConfigValueAsInteger("MANUFACTURING_MINUTES_CINCHOS");
-        if (minutesCinchos == null || minutesCinchos <= 0) {
-            return BigDecimal.ZERO;
-        }
-        BigDecimal totalPayroll = payrollCinchos.add(payrollWarehouse);
-        return totalPayroll
-                .divide(BigDecimal.valueOf(minutesCinchos), 4, RoundingMode.HALF_UP)
-                .multiply(BigDecimal.valueOf(60));
-    }
-
-    private BigDecimal getCurrentMesasHourlyCost() {
-        BigDecimal payrollMesas = getConfigValueAsBigDecimal("MANUFACTURING_PAYROLL_MESAS");
-        BigDecimal payrollWarehouse = getConfigValueAsBigDecimal("MANUFACTURING_PAYROLL_WAREHOUSE");
-        Integer minutesMesas = getConfigValueAsInteger("MANUFACTURING_MINUTES_MESAS");
-        Integer numberOfTablesMesas = getConfigValueAsInteger("MANUFACTURING_NUMBER_OF_TABLES_MESAS");
-        if (minutesMesas == null || minutesMesas <= 0 || numberOfTablesMesas == null || numberOfTablesMesas <= 0) {
-            return BigDecimal.ZERO;
-        }
-        BigDecimal totalPayroll = payrollMesas.add(payrollWarehouse);
-        BigDecimal denominator = BigDecimal.valueOf(numberOfTablesMesas).multiply(BigDecimal.valueOf(minutesMesas));
-        return totalPayroll
-                .divide(denominator, 4, RoundingMode.HALF_UP)
-                .multiply(BigDecimal.valueOf(60));
-    }
-
-    private BigDecimal getProductManufacturingCost(
-            ProductEntity product,
-            ProductCategoryEntity category,
-            BigDecimal costoHoraCinchos,
-            BigDecimal costoHoraMesas) {
-        if (product == null || product.getPrdTime() == null || product.getPrdTime() <= 0) {
-            return BigDecimal.ZERO;
-        }
-
-        BigDecimal hourlyCost = BigDecimal.ZERO;
-        boolean isFossCategory = category != null
-                && category.getCode() != null
-                && "FOSS".equalsIgnoreCase(category.getCode());
-
-        if (isFossCategory) {
-            BigDecimal categoryPayroll = category.getPayrollTotal();
-            BigDecimal categoryMinutes = category.getAvailableHours();
-            Integer categoryTables = category.getNumberOfTables();
-
-            if (categoryPayroll != null && categoryPayroll.compareTo(BigDecimal.ZERO) > 0
-                    && categoryMinutes != null && categoryMinutes.compareTo(BigDecimal.ZERO) > 0
-                    && categoryTables != null && categoryTables > 0) {
-                BigDecimal denominator = categoryMinutes.multiply(BigDecimal.valueOf(categoryTables));
-                hourlyCost = categoryPayroll
-                        .divide(denominator, 4, RoundingMode.HALF_UP)
-                        .multiply(BigDecimal.valueOf(60));
-            } else if (category.getHourlyCost() != null && category.getHourlyCost().compareTo(BigDecimal.ZERO) > 0) {
-                hourlyCost = category.getHourlyCost();
-            } else {
-                hourlyCost = costoHoraCinchos;
-            }
-        } else {
-            hourlyCost = costoHoraMesas;
-        }
-
-        return BigDecimal.valueOf(product.getPrdTime()).multiply(hourlyCost);
-    }
-
-    /** Suma costo de líneas de la BOM (excluye cuero primario; misma lógica que el cálculo del reporte). */
-    private BigDecimal sumMaterialCostForBomItems(
-            List<BomItemEntity> items,
-            Map<Long, MaterialEntity> materialById) {
-        if (items == null || items.isEmpty()) {
-            return BigDecimal.ZERO;
-        }
-        BigDecimal sub = BigDecimal.ZERO;
-        for (BomItemEntity item : items) {
-            MaterialEntity material = materialById.get(item.getMaterialId());
-            if (material != null && Boolean.TRUE.equals(material.getIsPrimaryLeather())) {
-                continue;
-            }
-            BigDecimal unitCost = material != null ? material.getUnitCost() : null;
-            if (unitCost == null || unitCost.compareTo(BigDecimal.ZERO) <= 0) {
-                unitCost = material != null ? material.getCost() : null;
-            }
-            if (unitCost == null || unitCost.compareTo(BigDecimal.ZERO) <= 0) {
-                continue;
-            }
-            BigDecimal qty = item.getQuantity() != null ? item.getQuantity() : BigDecimal.ZERO;
-            BigDecimal measurement = item.getMeasurement() != null ? item.getMeasurement() : BigDecimal.ONE;
-            BigDecimal lineCost = qty.multiply(unitCost);
-            if (measurement.compareTo(BigDecimal.ZERO) > 0 && measurement.compareTo(BigDecimal.ONE) != 0) {
-                lineCost = lineCost.multiply(measurement);
-            }
-            sub = sub.add(lineCost);
-        }
-        return sub;
-    }
-
-    /**
-     * Entre BOMs candidatas (activas o todas), usa la que tenga mayor costo en materiales para evitar
-     * discrepancias con la vista de producto cuando hay varias recetas activas (p. ej. una corta y una completa).
-     * Empate en subtotal: mayor id.
-     */
-    private BomEntity pickBomForCostReport(
-            List<BomEntity> candidateBoms,
-            Map<Long, MaterialEntity> materialById) {
-        BomEntity best = null;
-        BigDecimal bestSubtotal = null;
-        for (BomEntity bom : candidateBoms) {
-            List<BomItemEntity> items = bomItemRepository.findByBomId(bom.getId());
-            if (items == null || items.isEmpty()) {
-                continue;
-            }
-            BigDecimal sub = sumMaterialCostForBomItems(items, materialById);
-            if (best == null
-                    || sub.compareTo(bestSubtotal) > 0
-                    || (sub.compareTo(bestSubtotal) == 0 && bom.getId() > best.getId())) {
-                best = bom;
-                bestSubtotal = sub;
-            }
-        }
-        return best;
-    }
-
-    private BigDecimal getConfigValueAsBigDecimal(String key) {
-        return systemConfigRepository.findByConfigKey(key)
-                .map(entity -> {
-                    try {
-                        return new BigDecimal(entity.getConfigValue());
-                    } catch (Exception e) {
-                        return BigDecimal.ZERO;
-                    }
-                })
-                .orElse(BigDecimal.ZERO);
-    }
-
-    private Integer getConfigValueAsInteger(String key) {
-        return systemConfigRepository.findByConfigKey(key)
-                .map(entity -> {
-                    try {
-                        return Integer.parseInt(entity.getConfigValue());
-                    } catch (Exception e) {
-                        return 0;
-                    }
-                })
-                .orElse(0);
-    }
 }
-

@@ -22,11 +22,23 @@ public final class ProductionOrderPlanPriority {
         if (ProductionPlanningConstants.isOnlineSaleOrder(orderType, code)) {
             return OPL;
         }
-        String t = orderType == null ? "" : orderType.trim().toUpperCase(Locale.ROOT);
-        if ("CLIENTE_KIOSKO".equals(t)) {
+        if (isKioskClient(orderType, code)) {
             return OPCK;
         }
         return DEFAULT;
+    }
+
+    /** OPCK (cliente de kiosko): va con prioridad justo después de las ventas en línea. */
+    public static boolean isKioskClient(String orderType, String code) {
+        String t = orderType == null ? "" : orderType.trim().toUpperCase(Locale.ROOT);
+        String c = code == null ? "" : code.trim().toUpperCase(Locale.ROOT);
+        return "CLIENTE_KIOSKO".equals(t) || c.startsWith("OPCK-");
+    }
+
+    /** OPL y OPCK: su lugar en la cola lo da el tipo; una prioridad manual no las mueve. */
+    public static boolean hasReservedPriority(ProductionOrderEntity po) {
+        return po != null && (ProductionPlanningConstants.isOnlineSaleOrder(po.getOrderType(), po.getCode())
+                || isKioskClient(po.getOrderType(), po.getCode()));
     }
 
     public static void applyDefault(ProductionOrderEntity entity, String orderType) {
@@ -41,6 +53,11 @@ public final class ProductionOrderPlanPriority {
 
     /** Prioridad con la que se ordena la OP: la propuesta, la guardada o la de su tipo. */
     public static int effective(ProductionOrderEntity po, Map<Long, Integer> overrides) {
+        // OPL y OPCK van por su tipo aunque tengan guardada una prioridad manual (Armar el día la
+        // guardaba también en las OPCK y las dejaba detrás de las OP que se marcaron antes).
+        if (hasReservedPriority(po)) {
+            return resolve(po.getOrderType(), po.getCode());
+        }
         Integer proposed = overrides != null && po.getId() != null ? overrides.get(po.getId()) : null;
         if (proposed != null) {
             return proposed;

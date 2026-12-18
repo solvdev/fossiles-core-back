@@ -38,6 +38,8 @@ public class OnlineSaleResponse {
     private String status;
     private String observations;
     private String salesperson;
+    private String promotionName;
+    private java.math.BigDecimal promotionDiscount;
     private Boolean inProductionOrder;
     private Long productionOrderId;
     private LocalDateTime createdAt;

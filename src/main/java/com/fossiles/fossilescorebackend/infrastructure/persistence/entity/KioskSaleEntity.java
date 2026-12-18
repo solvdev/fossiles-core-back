@@ -119,6 +119,40 @@ public class KioskSaleEntity {
     @Column(name = "card2_voucher_amount", precision = 12, scale = 2)
     private BigDecimal card2VoucherAmount;
 
+    /** Tarjeta 3 de un pago MIXTO con varias tarjetas (en MIXTO card_amount es el total de tarjeta). */
+    @Column(name = "card3_amount", precision = 12, scale = 2)
+    private BigDecimal card3Amount;
+
+    @Column(name = "card3_auth_number", length = 40)
+    private String card3AuthNumber;
+
+    @Column(name = "card3_last4", length = 4)
+    private String card3Last4;
+
+    @Column(name = "card3_brand", length = 10)
+    private String card3Brand;
+
+    /** Monto del voucher físico de la tarjeta 3. */
+    @Column(name = "card3_voucher_amount", precision = 12, scale = 2)
+    private BigDecimal card3VoucherAmount;
+
+    /** Tarjeta 4 de un pago MIXTO con varias tarjetas (en MIXTO card_amount es el total de tarjeta). */
+    @Column(name = "card4_amount", precision = 12, scale = 2)
+    private BigDecimal card4Amount;
+
+    @Column(name = "card4_auth_number", length = 40)
+    private String card4AuthNumber;
+
+    @Column(name = "card4_last4", length = 4)
+    private String card4Last4;
+
+    @Column(name = "card4_brand", length = 10)
+    private String card4Brand;
+
+    /** Monto del voucher físico de la tarjeta 4. */
+    @Column(name = "card4_voucher_amount", precision = 12, scale = 2)
+    private BigDecimal card4VoucherAmount;
+
     @Column(name = "promotion_id")
     private Long promotionId;
 

@@ -113,7 +113,7 @@ public class OnlineSaleEntity {
     @Column(name = "sale_date")
     private LocalDate saleDate;
 
-    /** Red social de origen: WHATSAPP, FACEBOOK, INSTAGRAM */
+    /** Red social de origen: WHATSAPP (WhatsApp 1), WHATSAPP_2, FACEBOOK, INSTAGRAM, WEB */
     @Column(name = "social_network", length = 30)
     private String socialNetwork;
 
@@ -151,6 +151,14 @@ public class OnlineSaleEntity {
     /** Observaciones generales */
     @Column(name = "observations", length = 2000)
     private String observations;
+
+    /** Promoción aplicada (de kioscos o solo en línea); los precios de las líneas ya llevan el descuento. */
+    @Column(name = "promotion_name", length = 150)
+    private String promotionName;
+
+    /** Descuento total que dio la promoción. */
+    @Column(name = "promotion_discount", precision = 12, scale = 2)
+    private java.math.BigDecimal promotionDiscount;
 
     /** Vendedor asignado: "Anthony Ixcajo" o "Eduardo Ramirez" */
     @Column(name = "salesperson", length = 100)
@@ -196,10 +204,21 @@ public class OnlineSaleEntity {
         if (!skipAmountCalculation) calculateShippingAndNet();
     }
 
+    /**
+     * En una actualización NO se vuelve a aplicar la regla Q30/Q15: el envío pudo haberse
+     * editado a mano y cualquier otro guardado (cambio de estado, despacho, factura, guía,
+     * OP…) lo pisaba. Solo se completa lo que falte; el recálculo explícito al cambiar la
+     * forma de pago lo hace OnlineSaleService.update().
+     */
     @PreUpdate
     protected void onUpdate() {
         updatedAt = GuatemalaDateTime.now();
-        if (!skipAmountCalculation) calculateShippingAndNet();
+        if (skipAmountCalculation) return;
+        if (shippingCost == null) {
+            calculateShippingAndNet();
+        } else if (totalAmount == null && netAmount != null) {
+            totalAmount = netAmount.add(shippingCost);
+        }
     }
 
     /**

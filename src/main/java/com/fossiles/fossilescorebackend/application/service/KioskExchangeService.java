@@ -1673,6 +1673,9 @@ public class KioskExchangeService {
             BigDecimal catalogGivenAmount = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
             boolean forceSameUnitPrice = isSameUnitPriceMode(pricingMode);
             boolean forceCatalogGiven = "CATALOG_GIVEN".equals(pricingMode);
+            // Redondeo acumulado: con precio unitario de más de 2 decimales (p. ej. 461.05 / 2 = 230.525) cada
+            // línea redondeada por separado suma 461.06 y "sin diferencia" quedaba con Q 0.01 de cobro.
+            BigDecimal givenExactRunning = BigDecimal.ZERO;
 
             for (ResolvedGivenLine given : givenLines) {
                 BigDecimal givenUnitPrice;
@@ -1693,7 +1696,9 @@ public class KioskExchangeService {
                                         + " no tiene precio de venta configurado.");
                     }
                 }
-                BigDecimal lineTotal = givenUnitPrice.multiply(given.quantity()).setScale(2, RoundingMode.HALF_UP);
+                givenExactRunning = givenExactRunning.add(givenUnitPrice.multiply(given.quantity()));
+                BigDecimal lineTotal = givenExactRunning.setScale(2, RoundingMode.HALF_UP)
+                        .subtract(productGivenAmount);
                 productGivenAmount = productGivenAmount.add(lineTotal);
                 BigDecimal catalogUnitPrice = resolveFullSaleUnitPrice(given.product(), given.size());
                 if (catalogUnitPrice.compareTo(BigDecimal.ZERO) <= 0) {

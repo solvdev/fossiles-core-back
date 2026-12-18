@@ -89,7 +89,9 @@ public class MaquilaDispatchService {
         int totalQty = 0;
         double totalHours = 0.0;
         double leatherFt2 = 0.0;
-        boolean deliverLeather = request.getDeliverLeather() == null || request.getDeliverLeather();
+        // Con la requisición encendida el cuero del maquilador también lo entrega Materiales.
+        boolean deliverLeather = !taskLeatherDeliveryService.materialsOwnsLeather()
+                && (request.getDeliverLeather() == null || request.getDeliverLeather());
 
         for (MaquilaDispatchRequest.Order o : orders) {
             List<CreateManualTaskRequest.ManualTaskItemRequest> items = o.getItems() == null ? List.of()
@@ -152,9 +154,9 @@ public class MaquilaDispatchService {
         double ft2 = 0.0;
         for (TaskItemEntity item : items) {
             taskLeatherDeliveryService.deliver(task, item);
-            ft2 += leatherMovementRepository.findFirstByTaskItemIdAndMovementType(item.getId(), "SALIDA")
-                    .map(m -> m.getQuantity() == null ? 0.0 : m.getQuantity().doubleValue())
-                    .orElse(0.0);
+            ft2 += leatherMovementRepository.findByTaskItemIdAndMovementType(item.getId(), "SALIDA").stream()
+                    .mapToDouble(m -> m.getQuantity() == null ? 0.0 : m.getQuantity().doubleValue())
+                    .sum();
         }
         boolean all = items.stream().allMatch(i -> Boolean.TRUE.equals(i.getLeatherDelivered()));
         if (all) {

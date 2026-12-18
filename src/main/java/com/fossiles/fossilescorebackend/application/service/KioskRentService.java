@@ -236,7 +236,12 @@ public class KioskRentService {
     }
 
     /** Una renta que toca pagar en un mes. */
-    public record RentDue(Long locationId, String code, String name, String landlord, BigDecimal amount, LocalDate payDate) {}
+    public record RentDue(Long locationId, String code, String name, String landlord, BigDecimal amount, LocalDate payDate,
+                          boolean variableDate) {
+        public RentDue(Long locationId, String code, String name, String landlord, BigDecimal amount, LocalDate payDate) {
+            this(locationId, code, name, landlord, amount, payDate, false);
+        }
+    }
 
     /** Las rentas de un mes y los kioscos que se saltaron, con la razón. */
     public record RentsDue(List<RentDue> due, List<String> skipped) {}
@@ -262,10 +267,10 @@ public class KioskRentService {
                 skipped.add(name + ": faltan el arrendador o el día de pago.");
                 continue;
             }
+            boolean variable = KioskRentCalculator.isVariable(r.getPaymentDay());
             LocalDate payDate = clampedPayDate(month, r.getPaymentDay());
-            if ((r.getContractStart() != null && payDate.isBefore(r.getContractStart()))
-                    || (r.getContractEnd() != null && payDate.isAfter(r.getContractEnd()))) {
-                skipped.add(name + ": el contrato no cubre el " + payDate + ".");
+            if (!contractCovers(month, payDate, variable, r.getContractStart(), r.getContractEnd())) {
+                skipped.add(name + ": el contrato no cubre " + (variable ? "el mes." : "el " + payDate + "."));
                 continue;
             }
             Rent rent = finance.get(kiosk.getId());
@@ -273,18 +278,37 @@ public class KioskRentService {
                 skipped.add(name + ": Finanzas no tiene la renta.");
                 continue;
             }
-            due.add(new RentDue(kiosk.getId(), kiosk.getCode(), name, r.getLandlordName(), rent.amount(), payDate));
+            due.add(new RentDue(kiosk.getId(), kiosk.getCode(), name, r.getLandlordName(), rent.amount(), payDate, variable));
         }
         return new RentsDue(due, skipped);
     }
 
-    /** Día de pago del mes, sin pasarse del último día (31 en febrero cae el 28 o 29). */
+    /**
+     * Día de pago del mes, sin pasarse del último día (31 en febrero cae el 28 o 29). Una renta de fecha variable
+     * queda provisionalmente al último día del mes, hasta que se registre la factura.
+     */
     static LocalDate clampedPayDate(java.time.YearMonth month, int paymentDay) {
+        if (KioskRentCalculator.isVariable(paymentDay)) {
+            return month.atEndOfMonth();
+        }
         return month.atDay(Math.min(paymentDay, month.lengthOfMonth()));
     }
 
+    /** Con día fijo, el contrato debe cubrir la fecha de pago; con fecha variable, basta que cubra algún día del mes. */
+    private static boolean contractCovers(java.time.YearMonth month, LocalDate payDate, boolean variable,
+                                          LocalDate start, LocalDate end) {
+        LocalDate from = variable ? month.atDay(1) : payDate;
+        LocalDate to = variable ? month.atEndOfMonth() : payDate;
+        return (start == null || !to.isBefore(start)) && (end == null || !from.isAfter(end));
+    }
+
     /** Una renta que no es kiosco y toca pagar en un mes. {@code landlord} puede ser null. */
-    public record OtherRentDue(Long otherRentId, String name, String landlord, BigDecimal amount, LocalDate payDate) {}
+    public record OtherRentDue(Long otherRentId, String name, String landlord, BigDecimal amount, LocalDate payDate,
+                               boolean variableDate) {
+        public OtherRentDue(Long otherRentId, String name, String landlord, BigDecimal amount, LocalDate payDate) {
+            this(otherRentId, name, landlord, amount, payDate, false);
+        }
+    }
 
     /** Otras rentas del mes y las que se saltaron, con la misma razón que un kiosco. */
     public record OtherRentsDue(List<OtherRentDue> due, List<String> skipped) {}
@@ -303,10 +327,10 @@ public class KioskRentService {
                 skipped.add(name + ": faltan el arrendador o el día de pago.");
                 continue;
             }
+            boolean variable = KioskRentCalculator.isVariable(other.getPaymentDay());
             LocalDate payDate = clampedPayDate(month, other.getPaymentDay());
-            if ((other.getContractStart() != null && payDate.isBefore(other.getContractStart()))
-                    || (other.getContractEnd() != null && payDate.isAfter(other.getContractEnd()))) {
-                skipped.add(name + ": el contrato no cubre el " + payDate + ".");
+            if (!contractCovers(month, payDate, variable, other.getContractStart(), other.getContractEnd())) {
+                skipped.add(name + ": el contrato no cubre " + (variable ? "el mes." : "el " + payDate + "."));
                 continue;
             }
             if (other.getMonthlyAmount() == null) {
@@ -319,7 +343,7 @@ public class KioskRentService {
                 continue;
             }
             String landlord = blankToNull(other.getLandlordName());
-            due.add(new OtherRentDue(other.getId(), name, landlord, amount, payDate));
+            due.add(new OtherRentDue(other.getId(), name, landlord, amount, payDate, variable));
         }
         return new OtherRentsDue(due, skipped);
     }
@@ -369,8 +393,8 @@ public class KioskRentService {
         if (v.note() != null && v.note().length() > MAX_NOTE) {
             throw new BusinessException("Las notas no pueden pasar de " + MAX_NOTE + " caracteres.");
         }
-        if (v.paymentDay() != null && (v.paymentDay() < 1 || v.paymentDay() > 31)) {
-            throw new BusinessException("El día de pago debe estar entre 1 y 31.");
+        if (v.paymentDay() != null && (v.paymentDay() < KioskRentCalculator.VARIABLE_DAY || v.paymentDay() > 31)) {
+            throw new BusinessException("El día de pago debe estar entre 1 y 31, o ser de fecha variable.");
         }
         if (v.contractStart() != null && v.contractEnd() != null && v.contractEnd().isBefore(v.contractStart())) {
             throw new BusinessException("«Contrato hasta» no puede ser anterior a «Contrato desde».");
@@ -453,7 +477,7 @@ public class KioskRentService {
                     if (r.getLandlordName() != null) {
                         row.getCell(9).setCellValue(r.getLandlordName());
                     }
-                    if (r.getPaymentDay() != null) {
+                    if (r.getPaymentDay() != null && !KioskRentCalculator.isVariable(r.getPaymentDay())) {
                         row.getCell(10).setCellValue(r.getPaymentDay());
                     }
                     if (r.getContractStart() != null) {
@@ -492,7 +516,7 @@ public class KioskRentService {
                 if (other.getLandlordName() != null) {
                     row.getCell(9).setCellValue(other.getLandlordName());
                 }
-                if (other.getPaymentDay() != null) {
+                if (other.getPaymentDay() != null && !KioskRentCalculator.isVariable(other.getPaymentDay())) {
                     row.getCell(10).setCellValue(other.getPaymentDay());
                 }
                 if (other.getContractStart() != null) {

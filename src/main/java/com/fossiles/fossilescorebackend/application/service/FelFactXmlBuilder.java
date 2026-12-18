@@ -14,6 +14,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.time.YearMonth;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -398,12 +399,13 @@ public class FelFactXmlBuilder {
     }
 
     /**
-     * Frases del emisor + frase tipo 9 escenario 22 (Reglas y Validaciones SAT v2.2, 2.6.13) en NCRE/NDEB
-     * emitidas después de los dos meses siguientes a la factura origen (Ley del IVA art. 17:
-     * "no se reconoce como crédito fiscal"). En cualquier otro caso SAT rechaza la frase 9-22.
+     * Frases del emisor + frase tipo 9 escenario 22 (Reglas y Validaciones SAT, 2.6.13) en NCRE emitidas
+     * después de los dos meses calendario siguientes a la factura origen (Ley del IVA art. 17:
+     * "no se reconoce como crédito fiscal"). Vigente desde el 17-nov-2026 (aviso INFILE). En cualquier
+     * otro caso SAT rechaza la frase 9-22.
      *
-     * @param lateNoteFraseEnabled {@code fel.emission.late-note-frase-enabled}: la SAT pospuso la validación,
-     *                             así que mientras esté apagado ninguna nota lleva la frase 9-22.
+     * @param lateNoteFraseEnabled {@code fel.emission.late-note-frase-enabled}: apagador por si la SAT
+     *                             vuelve a posponer la validación; apagado, ninguna nota lleva la frase 9-22.
      */
     static List<FelEmissionProperties.Frase> resolveFrases(
             List<FelEmissionProperties.Frase> emitterFrases,
@@ -421,7 +423,7 @@ public class FelFactXmlBuilder {
             }
         }
         if (lateNoteFraseEnabled
-                && FelSatReceptorRules.isNotaCreditoDebito(documentType)
+                && "NCRE".equalsIgnoreCase(FelSatReceptorRules.normalizeDocumentType(documentType))
                 && noteReference != null
                 && isLateNote(noteReference.getOriginEmissionDate(), emission)) {
             FelEmissionProperties.Frase late = new FelEmissionProperties.Frase();
@@ -432,13 +434,17 @@ public class FelFactXmlBuilder {
         return frases;
     }
 
-    /** La nota se emite después de los dos meses siguientes a la fecha de emisión de la factura origen. */
+    /**
+     * La nota sale después de los dos meses calendario siguientes al mes de la factura origen
+     * (aviso INFILE/SAT): factura de octubre → notas de noviembre y diciembre sin frase; desde enero, con frase.
+     * Se cuenta por mes, no por día.
+     */
     static boolean isLateNote(LocalDate originEmissionDate, ZonedDateTime noteEmission) {
         if (originEmissionDate == null || noteEmission == null) {
             return false;
         }
-        LocalDate noteDate = noteEmission.withZoneSameInstant(GUATEMALA).toLocalDate();
-        return noteDate.isAfter(originEmissionDate.plusMonths(2));
+        YearMonth noteMonth = YearMonth.from(noteEmission.withZoneSameInstant(GUATEMALA));
+        return noteMonth.isAfter(YearMonth.from(originEmissionDate).plusMonths(2));
     }
 
     private String buildFrasesXml(List<FelEmissionProperties.Frase> frases) {

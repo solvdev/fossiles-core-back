@@ -93,6 +93,7 @@ public class ProductionOrderController {
     private final OnlineSaleItemRepository onlineSaleItemRepository;
     private final TaskRepository taskRepository;
     private final TaskItemRepository taskItemRepository;
+    private final com.fossiles.fossilescorebackend.application.service.ProductionOrderTaskLinkService productionOrderTaskLinkService;
     private final MaterialConsumptionRepository materialConsumptionRepository;
     private final MaterialRepository materialRepository;
     private final InventoryLocationTypeRepository inventoryLocationTypeRepository;
@@ -895,9 +896,9 @@ public class ProductionOrderController {
                 ? List.of()
                 : productionOrderItemRepository.findByProductionOrderIdIn(activeOrderIds);
 
-        Map<Long, List<TaskEntity>> tasksByOrder = scopedTasks.stream()
-                .filter(task -> task.getProductionOrderId() != null)
-                .collect(Collectors.groupingBy(TaskEntity::getProductionOrderId));
+        // Incluye las tareas anfitrionas: una OPL metida como extra en la tarea de otra orden no es «Sin tareas».
+        Map<Long, List<TaskEntity>> tasksByOrder =
+                productionOrderTaskLinkService.tasksByOrder(activeOrderIds, scopedTasks);
         Map<Long, List<ProductionOrderItemEntity>> itemsByOrder = scopedItems.stream()
                 .filter(item -> item.getProductionOrderId() != null)
                 .collect(Collectors.groupingBy(ProductionOrderItemEntity::getProductionOrderId));
