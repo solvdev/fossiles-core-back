@@ -272,8 +272,9 @@ public class KioskSalesDashboardService {
     }
 
     /**
-     * Una fila por sitio seleccionado con venta distinta de cero en el periodo (importe de la fuente de Finanzas),
-     * con la categoría de ventas A/B/C del sitio (null = sin clasificar).
+     * Una fila por sitio seleccionado (importe de la fuente de Finanzas), con la categoría de ventas A/B/C del sitio
+     * (null = sin clasificar). Un sitio abierto sale aunque su venta del periodo sea cero (p. ej. filtrando solo hoy);
+     * uno cerrado solo si tuvo venta en el periodo.
      */
     private static List<BreakdownRow> byKiosk(
             List<KioskSiteEntity> selected,
@@ -281,9 +282,9 @@ public class KioskSalesDashboardService {
             Map<Long, Integer> ticketsBySite,
             BigDecimal totalAmount) {
         return selected.stream()
-                .filter(site -> nz(periodBySite.get(site.getId())).signum() != 0)
+                .filter(site -> showsWithoutSales(site) || nz(periodBySite.get(site.getId())).signum() != 0)
                 .map(site -> {
-                    BigDecimal amount = periodBySite.get(site.getId());
+                    BigDecimal amount = nz(periodBySite.get(site.getId()));
                     return BreakdownRow.builder()
                             .key(String.valueOf(site.getId()))
                             .label(labelOrDefault(site.getName()))
@@ -298,15 +299,22 @@ public class KioskSalesDashboardService {
                 .toList();
     }
 
+    /** Un sitio abierto se lista aunque no tenga venta en el periodo; uno cerrado, solo si vendió. */
+    private static boolean showsWithoutSales(KioskSiteEntity site) {
+        return !KioskSiteEntity.STATUS_CLOSED.equalsIgnoreCase(site.getStatus());
+    }
+
     /**
-     * Sitios con venta distinta de cero en el periodo, más el sitio pedido aunque no tenga venta. No aplica el
+     * Sitios abiertos (aunque no tengan venta en el periodo), los cerrados con venta distinta de cero en el periodo
+     * y el sitio pedido aunque no tenga venta. No aplica el
      * filtro de kiosko (es la lista del selector) y sale ordenada por nombre. Cada opción lleva la categoría de
      * ventas A/B/C del sitio (null = sin clasificar).
      */
     private List<KioskOption> kioskOptions(
             List<KioskSiteEntity> included, Map<Long, BigDecimal> periodBySite, KioskSiteEntity requested) {
         List<KioskSiteEntity> optionSites = included.stream()
-                .filter(site -> nz(periodBySite.get(site.getId())).signum() != 0
+                .filter(site -> showsWithoutSales(site)
+                        || nz(periodBySite.get(site.getId())).signum() != 0
                         || (requested != null && requested.getId().equals(site.getId())))
                 .toList();
         Set<Long> locationIds = optionSites.stream()
