@@ -1716,7 +1716,7 @@ public class WaBotTools {
                 items, net, shipping, nit.name(), nit.status(), promo == null ? null : promo.name(),
                 promo == null ? null : promo.discount());
         fields.put("Total", money(net.add(shipping)) + " (productos " + money(net) + " + envío " + money(shipping) + ")");
-        boolean live = settings.botOrdersLive();
+        boolean live = settings.botOrdersLive(session.contactId);
         boolean confirmedNow = "CONTRA_ENTREGA".equals(payment) && live;
         StringBuilder summary = new StringBuilder(confirmedNow
                 ? "Venta contra entrega creada por el asistente:" : "Pedido por confirmar (lo tomó el asistente):");

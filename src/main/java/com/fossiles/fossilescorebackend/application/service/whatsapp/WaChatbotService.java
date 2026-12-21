@@ -153,12 +153,16 @@ public class WaChatbotService {
             return;
         }
         // Pausa indefinida (pidió asesor) o una asesora contestó hace poco: el mensaje queda para ella.
-        boolean paused = WaStore.botPaused(store.contact(contactId));
+        Map<String, Object> current = store.contact(contactId);
+        boolean paused = WaStore.botPaused(current);
+        // Chat que un asesor le dio al bot («Que conteste el bot»): lo atiende aunque no sea número de prueba.
+        boolean chosen = WaStore.hasTag(current, WaStore.TAG_BOT_CHAT);
         // En modo TEST/OFF el bot solo atiende a quien sí puede recibir respuesta: con el número real conectado, los
         // clientes de verdad no gastan IA ni reciben nada; sus mensajes quedan para el asesor.
         // «Solo números de prueba»: con el envío en LIVE el bot se prueba sin contestarle a los clientes.
-        boolean canReply = dispatch.blockReason(phone) == null && dispatch.botAllowed(phone);
-        String botState = settings.getBool(WaSettingsService.AI_ENABLED) && botHere && !paused && canReply ? "PENDIENTE" : null;
+        boolean canReply = dispatch.blockReason(phone) == null && (chosen || dispatch.botAllowed(phone));
+        String botState = settings.getBool(WaSettingsService.AI_ENABLED) && (botHere || chosen) && !paused && canReply
+                ? "PENDIENTE" : null;
         long saved = store.insertInbound(contactId, phone, channel, text, metaId, botState, mediaUrl);
         if (saved > 0 && botState == null) {
             // El bot no va a contestar: se avisa a los teléfonos de los asesores.
