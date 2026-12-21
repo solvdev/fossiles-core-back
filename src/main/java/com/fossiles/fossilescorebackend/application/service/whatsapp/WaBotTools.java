@@ -1582,7 +1582,7 @@ public class WaBotTools {
                 text(args, "correo"), gift != null && WaChatbotService.plain(gift).startsWith("s"), text(args, "notas"),
                 items, net, shipping, nit.name(), nit.status());
         fields.put("Total", money(net.add(shipping)) + " (productos " + money(net) + " + envío " + money(shipping) + ")");
-        boolean live = "LIVE".equalsIgnoreCase(settings.get(WaSettingsService.SEND_MODE).trim());
+        boolean live = settings.botOrdersLive();
         boolean confirmedNow = "CONTRA_ENTREGA".equals(payment) && live;
         StringBuilder summary = new StringBuilder(confirmedNow
                 ? "Venta contra entrega creada por el asistente:" : "Pedido por confirmar (lo tomó el asistente):");

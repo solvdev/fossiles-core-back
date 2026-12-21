@@ -52,7 +52,7 @@ public class WaOrderService {
     // ------------------------------------------------------------------ desde el bot
 
     public Saved saveFromBot(long contactId, String phone, WaBotTools.BotOrder order) {
-        boolean live = "LIVE".equalsIgnoreCase(settings.get(WaSettingsService.SEND_MODE).trim());
+        boolean live = settings.botOrdersLive();
         String data;
         try {
             data = JSON.writeValueAsString(order);
