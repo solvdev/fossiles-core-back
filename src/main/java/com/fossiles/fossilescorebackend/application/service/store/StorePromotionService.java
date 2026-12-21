@@ -72,7 +72,7 @@ public class StorePromotionService {
                         "El producto " + item.getProductId() + " no está disponible en la tienda.");
             }
             BigDecimal qty = BigDecimal.valueOf(item.getQuantity() == null ? 1 : item.getQuantity());
-            BigDecimal regular = product.getSalePrice();
+            BigDecimal regular = com.fossiles.fossilescorebackend.application.util.OnlinePrice.up(product.getSalePrice());
             // Precio que muestra la página: con descuento web u oferta; sin ninguno, el precio normal.
             BigDecimal offer = StoreCatalogService.storePrice(product, web);
             BigDecimal webPrice = offer != null ? offer : StoreCatalogService.currentPrice(product);
@@ -101,7 +101,7 @@ public class StorePromotionService {
                 unit = lineTotal.max(BigDecimal.ZERO).divide(line.quantity(), 2, RoundingMode.HALF_UP);
                 note = promo.lineNotes().get(i);
             }
-            unit = unit.setScale(2, RoundingMode.HALF_UP);
+            unit = com.fossiles.fossilescorebackend.application.util.OnlinePrice.up(unit);
             out.add(QuoteLine.builder().index(i).unitPrice(unit).note(note).build());
             codeLines.add(new WaOnlineCodeService.Line(line.quantity(), line.unitPrice(), unit,
                     kioskPosService.acceptsDiscount(products.get(line.productId()))));

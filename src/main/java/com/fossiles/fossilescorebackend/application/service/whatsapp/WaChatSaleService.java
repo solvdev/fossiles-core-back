@@ -264,7 +264,8 @@ public class WaChatSaleService {
             if (saving && StoreCatalogService.usesSizes(product) && blankToNull(it.getSize()) == null) {
                 throw new BusinessException("Falta la talla de " + product.getName() + ".");
             }
-            price = price.setScale(2, RoundingMode.HALF_UP);
+            // Venta en línea cobra en quetzales enteros, hacia arriba.
+            price = com.fossiles.fossilescorebackend.application.util.OnlinePrice.up(price);
             BigDecimal qty = BigDecimal.valueOf(quantity(it));
             found.add(product);
             regular.add(price);

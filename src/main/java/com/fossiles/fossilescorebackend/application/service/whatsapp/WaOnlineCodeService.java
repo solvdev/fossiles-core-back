@@ -105,7 +105,8 @@ public class WaOnlineCodeService {
             BigDecimal share = (i == last ? discount.subtract(assigned)
                     : discount.multiply(amount).divide(base, 2, RoundingMode.HALF_UP)).max(BigDecimal.ZERO).min(amount);
             assigned = assigned.add(share);
-            prices.add(amount.subtract(share).divide(line.quantity(), 2, RoundingMode.HALF_UP));
+            // Venta en línea cobra en quetzales enteros, hacia arriba: el descuento real es lo que de verdad paga de menos.
+            prices.add(com.fossiles.fossilescorebackend.application.util.OnlinePrice.up(amount.subtract(share).divide(line.quantity(), 2, RoundingMode.HALF_UP)));
         }
         return prices;
     }
