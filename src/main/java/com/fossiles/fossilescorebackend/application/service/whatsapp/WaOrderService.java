@@ -52,7 +52,7 @@ public class WaOrderService {
     // ------------------------------------------------------------------ desde el bot
 
     public Saved saveFromBot(long contactId, String phone, WaBotTools.BotOrder order) {
-        boolean live = "LIVE".equalsIgnoreCase(settings.get(WaSettingsService.SEND_MODE).trim());
+        boolean live = settings.botOrdersLive();
         String data;
         try {
             data = JSON.writeValueAsString(order);
@@ -74,17 +74,8 @@ public class WaOrderService {
             return ps;
         }, key);
         long id = ((Number) key.getKeys().get("id")).longValue();
-        if (!live || !"CONTRA_ENTREGA".equals(order.paymentMethod())) {
-            return new Saved(id, null, null, null);
-        }
-        try {
-            OnlineSaleResponse sale = createSale(id, order, "CONTRA_ENTREGA", null);
-            return new Saved(id, sale.getId(), sale.getSaleNumber(), null);
-        } catch (Exception ex) {
-            log.warn("Pedido del bot {}: no se pudo crear la venta contra entrega: {}", id, ex.getMessage());
-            jdbc.update("UPDATE wa_order SET status = 'BORRADOR', error = ? WHERE id = ?", ex.getMessage(), id);
-            return new Saved(id, null, null, ex.getMessage());
-        }
+        // Ningún pedido del bot se vuelve venta solo: también contra entrega espera la confirmación en Ventas en línea.
+        return new Saved(id, null, null, null);
     }
 
     // ------------------------------------------------------------------ para el asesor (Ventas en línea)

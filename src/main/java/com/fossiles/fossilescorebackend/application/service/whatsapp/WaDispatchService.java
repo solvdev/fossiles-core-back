@@ -172,6 +172,11 @@ public class WaDispatchService {
         return null;
     }
 
+    /** ¿El bot atiende a este número? Con «solo números de prueba» encendido, únicamente a los de la lista. */
+    public boolean botAllowed(String phone) {
+        return !settings.getBool(WaSettingsService.AI_TEST_ONLY) || testPhones().contains(phone);
+    }
+
     Set<String> testPhones() {
         Set<String> set = new HashSet<>();
         for (String p : settings.get(WaSettingsService.TEST_PHONES).split("[,;\\s]+")) {

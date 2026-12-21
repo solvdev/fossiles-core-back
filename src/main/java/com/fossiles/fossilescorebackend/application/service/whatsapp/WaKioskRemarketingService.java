@@ -287,8 +287,9 @@ public class WaKioskRemarketingService {
         }
         List<Map<String, Object>> rules = jdbc.queryForList(
                 "SELECT r.*, p.name AS target_name, p.sale_price AS target_price, p.audience_category AS target_audience, "
-                        + "COALESCE(p.cincho_for_kids, false) AS target_kids "
+                        + "COALESCE(p.cincho_for_kids, false) AS target_kids, tc.name AS target_category_name "
                         + "FROM wa_cross_sell_rule r LEFT JOIN product p ON p.id = r.target_product_id "
+                        + "LEFT JOIN product_category tc ON tc.id = r.target_category_id "
                         + "WHERE r.active = TRUE ORDER BY r.priority, r.id");
         for (Map<String, Object> rule : rules) {
             Long target = rule.get("target_product_id") instanceof Number n ? n.longValue() : null;
@@ -298,6 +299,7 @@ public class WaKioskRemarketingService {
             }
             String targetAudience = WaAudience.of((String) rule.get("target_audience"), Boolean.TRUE.equals(rule.get("target_kids")));
             Map<String, Object> matched = null;
+            String categoryOffer = null;
             for (Map<String, Object> item : items) {
                 if (!ruleMatches(rule, item)) {
                     continue;
@@ -309,11 +311,11 @@ public class WaKioskRemarketingService {
                     }
                     continue;
                 }
-                // Regla que ofrece una categoría: el sistema elige el más vendido que combine con lo que compró.
+                // Regla que ofrece una categoría: se ofrece la categoría en general («Cinchos para dama»), nunca un estilo
+                // en particular, para no sesgar al cliente. Solo se revisa que haya algo de esa categoría para su público.
                 Map<String, Object> pick = pickFromCategory(targetCategory, rule, item, boughtProducts);
                 if (pick != null) {
-                    rule.put("target_name", pick.get("name"));
-                    rule.put("target_price", pick.get("sale_price"));
+                    categoryOffer = categoryOffer((String) rule.get("target_category_name"), (String) pick.get("offer_audience"));
                     matched = item;
                     break;
                 }
@@ -324,6 +326,7 @@ public class WaKioskRemarketingService {
             LocalDateTime when = offerTime(rule);
             String offer = rule.get("offer_text") != null && !rule.get("offer_text").toString().isBlank()
                     ? rule.get("offer_text").toString()
+                    : categoryOffer != null ? "Tenemos varios estilos para elegir"
                     : money((BigDecimal) rule.get("target_price"));
             // El descuento solo existe con el código único del cliente: la encargada lo cobra ingresándolo en el kiosco.
             String code = codes.codeOfKioskSale(saleId);
@@ -334,7 +337,7 @@ public class WaKioskRemarketingService {
             List<String> params = List.of(
                     name,
                     niceProduct((String) matched.get("product_name")),
-                    niceProduct((String) rule.get("target_name")),
+                    categoryOffer != null ? categoryOffer : niceProduct((String) rule.get("target_name")),
                     offer);
             store.enqueue(WaStore.Draft.builder()
                     .contactId(contactId).phone(phone).channel(WaStore.CH_KIOSCO).purpose(WaStore.P_CROSS_SELL)
@@ -434,7 +437,20 @@ public class WaKioskRemarketingService {
     }
 
     /**
-     * Producto de la categoría para ofrecer: de lo que el bot puede ofrecer, que no haya comprado ya y que combine con el
+     * Cómo se nombra la categoría en la oferta: «BILLETERAS PARA CABALLERO Y DAMA» + DAMA → «Billeteras para dama». El
+     * público es el de lo que compró (o el de la regla); si es unisex o no se sabe, va solo la categoría.
+     */
+    static String categoryOffer(String categoryName, String audience) {
+        String base = categoryName == null ? "" : categoryName.trim().replaceAll("(?i)\\s+PARA\\s+.*$", "");
+        String label = base.isBlank() ? "Más productos" : niceProduct(base);
+        if (audience == null || "UNISEX".equals(audience)) {
+            return label;
+        }
+        return label + " para " + WaAudience.label(audience).toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * Revisa que en la categoría haya algo para ofrecer: de lo que el bot puede ofrecer, que no haya comprado ya y que combine con el
      * público de lo comprado y de la regla. Primero el del mismo público, luego el más vendido en kioscos (90 días).
      */
     private Map<String, Object> pickFromCategory(Long categoryId, Map<String, Object> rule, Map<String, Object> item,
@@ -460,6 +476,8 @@ public class WaKioskRemarketingService {
                 continue;
             }
             if (wanted == null || wanted.equals(audience)) {
+                // Público que se nombra en la oferta: el de lo que compró (o el de la regla), solo si hay algo así.
+                c.put("offer_audience", wanted);
                 return c;
             }
             if (fallback == null) {
