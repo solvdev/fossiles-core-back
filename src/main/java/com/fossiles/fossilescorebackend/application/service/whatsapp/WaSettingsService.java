@@ -71,6 +71,11 @@ public class WaSettingsService {
     public static final String CROSS_SELL_TEMPLATE_LANG = "CROSS_SELL_TEMPLATE_LANG";
     // --- Chatbot IA ---------------------------------------------------------------------------------------------
     public static final String AI_ENABLED = "AI_ENABLED";
+    /**
+     * true = el bot solo contesta a los números de prueba aunque el envío esté en LIVE (para probarlo con el número
+     * real sin que le conteste a los clientes); sus pedidos quedan como borrador de prueba.
+     */
+    public static final String AI_TEST_ONLY = "AI_TEST_ONLY";
     /** OPENAI, ANTHROPIC u OPENAI_COMPATIBLE (cualquier API con el formato /chat/completions de OpenAI). */
     public static final String AI_PROVIDER = "AI_PROVIDER";
     public static final String AI_API_KEY = "AI_API_KEY";
@@ -233,6 +238,7 @@ public class WaSettingsService {
         DEFAULTS.put(CROSS_SELL_TEMPLATE, "oferta_combina");
         DEFAULTS.put(CROSS_SELL_TEMPLATE_LANG, "es");
         DEFAULTS.put(AI_ENABLED, "false");
+        DEFAULTS.put(AI_TEST_ONLY, "true");
         DEFAULTS.put(AI_PROVIDER, "OPENAI");
         DEFAULTS.put(AI_API_KEY, "");
         DEFAULTS.put(PUSH_FCM_SERVICE_ACCOUNT, "");
@@ -363,6 +369,11 @@ public class WaSettingsService {
             // cae al mensaje de abajo
         }
         throw new BusinessException("Fecha de inicio del perfil de compradores inválida: use una fecha que no sea futura.");
+    }
+
+    /** ¿Los pedidos del bot son de verdad? Solo con envío LIVE y el bot abierto a todos (no «solo números de prueba»). */
+    public boolean botOrdersLive() {
+        return "LIVE".equals(sendMode()) && !getBool(AI_TEST_ONLY);
     }
 
     public String sendMode() {

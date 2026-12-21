@@ -156,7 +156,8 @@ public class WaChatbotService {
         boolean paused = WaStore.botPaused(store.contact(contactId));
         // En modo TEST/OFF el bot solo atiende a quien sí puede recibir respuesta: con el número real conectado, los
         // clientes de verdad no gastan IA ni reciben nada; sus mensajes quedan para el asesor.
-        boolean canReply = dispatch.blockReason(phone) == null;
+        // «Solo números de prueba»: con el envío en LIVE el bot se prueba sin contestarle a los clientes.
+        boolean canReply = dispatch.blockReason(phone) == null && dispatch.botAllowed(phone);
         String botState = settings.getBool(WaSettingsService.AI_ENABLED) && botHere && !paused && canReply ? "PENDIENTE" : null;
         long saved = store.insertInbound(contactId, phone, channel, text, metaId, botState, mediaUrl);
         if (saved > 0 && botState == null) {
