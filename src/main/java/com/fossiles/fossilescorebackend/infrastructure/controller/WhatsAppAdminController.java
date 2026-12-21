@@ -367,6 +367,12 @@ public class WhatsAppAdminController {
         return ResponseEntity.ok(push.status());
     }
 
+    /** Aviso de prueba a los teléfonos registrados; devuelve lo que respondió Firebase. */
+    @PostMapping("/push/test")
+    public ResponseEntity<Map<String, Object>> pushTest() throws BusinessException {
+        return ResponseEntity.ok(push.test());
+    }
+
     /** La app registra su token: { token, platform }. */
     @PostMapping("/push/devices")
     public ResponseEntity<Map<String, Object>> registerPushDevice(@RequestBody Map<String, Object> body) throws BusinessException {
