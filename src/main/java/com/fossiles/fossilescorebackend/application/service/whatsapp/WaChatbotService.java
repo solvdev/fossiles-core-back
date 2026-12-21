@@ -276,7 +276,7 @@ public class WaChatbotService {
         // En Messenger / Instagram el «phone» es el id de la red: para pedidos y compras va el celular que dio el cliente.
         String sessionPhone = socialContact ? WaPhone.normalize((String) contact.get("customer_phone")) : phone;
         WaBotTools.Session session = new WaBotTools.Session(contactId, sessionPhone);
-        AiChatClient.AiResult result = ai.chat(system, history, tools.definitions(), (n, a) -> tools.run(session, n, a));
+        AiChatClient.AiResult result = chatChecked(system, history, session, WaAiUsageService.BOT);
         if (!result.ok()) {
             usage.record(WaAiUsageService.BOT, contactId, result);
             log.warn("Chatbot: la IA falló para {}: {}", phone, result.error());
@@ -335,6 +335,31 @@ public class WaChatbotService {
             store.insertNote(contactId, phone, channel, "PEDIDO", note);
         }
         store.setBotState(contactId, "PROCESANDO", "RESPONDIDO");
+    }
+
+    /** «No manejamos…», «no tenemos…»: frases con las que la IA niega un producto. */
+    private static final java.util.regex.Pattern DENIAL = java.util.regex.Pattern.compile(
+            "\\bno (manejamos|tenemos|vendemos|contamos con|trabajamos|ofrecemos|fabricamos|hacemos)\\b",
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
+
+    /**
+     * Llama a la IA con las herramientas. Si iba a decir que algo no se vende SIN haber consultado el sistema en este
+     * turno (pasó con «manos libres», que es una categoría), se le pide de nuevo obligándola a buscarlo primero.
+     */
+    private AiChatClient.AiResult chatChecked(String system, List<AiChatClient.AiMessage> history, WaBotTools.Session session,
+                                              String purpose) {
+        AiChatClient.AiResult result = ai.chat(system, history, tools.definitions(), (n, a) -> tools.run(session, n, a));
+        if (!result.ok() || result.text() == null || !session.trace().isEmpty() || !DENIAL.matcher(result.text()).find()) {
+            return result;
+        }
+        log.warn("Chatbot: iba a negar un producto sin buscarlo («{}»); se pide buscar primero", result.text());
+        usage.record(purpose, session.contactId, result);
+        AiChatClient.AiResult retry = ai.chat(system + "\n\nCORRECCIÓN: ibas a contestar «" + result.text() + "» sin consultar "
+                + "el sistema. Antes de decir que algo no se vende, búscalo con mostrar_catalogo: prueba lo que pidió el "
+                + "cliente como «categoria» y, si no sale, como «texto». Si aparece, muéstraselo. Solo si la herramienta no "
+                + "encuentra nada puedes decirlo y ofrecer lo más parecido. (Las marcas de terceros de la regla 7 no se "
+                + "buscan.)", history, tools.definitions(), (n, a) -> tools.run(session, n, a));
+        return retry.ok() && retry.text() != null && !retry.text().isBlank() ? retry : result;
     }
 
     /**
@@ -547,7 +572,7 @@ public class WaChatbotService {
         }
         String system = buildSystemPrompt(contactId, recentUserText(history));
         WaBotTools.Session session = new WaBotTools.Session(contactId, normalizedPhone);
-        AiChatClient.AiResult result = ai.chat(system, history, tools.definitions(), (n, a) -> tools.run(session, n, a));
+        AiChatClient.AiResult result = chatChecked(system, history, session, WaAiUsageService.TEST);
         usage.record(WaAiUsageService.TEST, contactId, result);
         Map<String, Object> out = new LinkedHashMap<>();
         boolean marked = result.text() != null && result.text().startsWith(HANDOFF_MARK);
@@ -716,6 +741,11 @@ public class WaChatbotService {
             CÓMO TRABAJAS:
             - Precios, productos, colores, tallas, fotos, pagos, envíos, kioscos y pedidos salen SOLO de las herramientas. \
             Nunca los supongas.
+            - NUNCA digas «no manejamos», «no tenemos» o «no vendemos» un producto sin haberlo buscado en ESTE turno con \
+            mostrar_catalogo o buscar_productos. Lo que pide el cliente puede ser una categoría de LO QUE VENDEMOS \
+            (manos libres, mariconera, maletín, portachequera, cosmetiquera, tarjetero, monedero…): búscalo con ese \
+            nombre en «categoria» y muéstrale las fotos. Solo si la herramienta no encuentra nada lo dices y ofreces lo \
+            más parecido.
             - PRECIOS: si escribes un precio, cópialo exacto de lo que te devolvió una herramienta. Si en este turno no \
             consultaste ese producto, no escribas el precio: la foto ya lo lleva en su leyenda.
             - FOTOS DE UNA VEZ: si el cliente pregunta por un producto, quiere verlo, pide opciones o un tipo de producto, \
@@ -760,6 +790,10 @@ public class WaChatbotService {
         StringBuilder sb = new StringBuilder(SCOPE_GUIDE);
         sb.append("\n\n").append(settings.get(WaSettingsService.AI_SYSTEM_PROMPT).trim());
         sb.append("\n\n").append(TOOLS_GUIDE);
+        String selling = tools.categoriesForPrompt();
+        if (!selling.isEmpty()) {
+            sb.append("\n\nLO QUE VENDEMOS (categorías del sistema; úsalas tal cual en «categoria»): ").append(selling).append('.');
+        }
         String specialCases = settings.get(WaSettingsService.AI_SPECIAL_CASES).trim();
         if (!specialCases.isEmpty()) {
             sb.append("\n\nCASOS ESPECIALES (síguelos antes que CÓMO TRABAJAS cuando el mensaje encaje; nunca van contra las ")
