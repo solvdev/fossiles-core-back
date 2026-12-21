@@ -136,6 +136,13 @@ public class OnlineSaleEntity {
     @Column(name = "dispatched_at")
     private LocalDateTime dispatchedAt;
 
+    /**
+     * Momento en que bodega escaneó el QR de esta venta en la app (primer escaneo). Sirve para que la
+     * lista de la app no vuelva a mostrarla como pendiente. Se limpia al anular el envío.
+     */
+    @Column(name = "warehouse_scanned_at")
+    private LocalDateTime warehouseScannedAt;
+
     /** Autorización de pago */
     @Column(name = "payment_authorization", length = 200)
     private String paymentAuthorization;

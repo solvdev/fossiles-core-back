@@ -120,6 +120,7 @@ public class WarehouseOrderViewAssembler {
                                 .guideNumber(sale.getGuideNumber())
                                 .paymentMethod(sale.getPaymentMethod())
                                 .saleStatus(sale.getStatus())
+                                .warehouseScannedAt(sale.getWarehouseScannedAt())
                                 .saleDate(sale.getSaleDate())
                                 .totalAmount(sale.getTotalAmount())
                                 .shippingCost(sale.getShippingCost())
