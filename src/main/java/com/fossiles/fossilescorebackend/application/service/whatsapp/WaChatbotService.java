@@ -346,6 +346,12 @@ public class WaChatbotService {
             "\\bno (manejamos|tenemos|vendemos|contamos con|trabajamos|ofrecemos|fabricamos|hacemos)\\b",
             java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
 
+    /** Imagen en markdown, enlace a un archivo de imagen o «aquí tienes/te mando… fotos»: fotos que la IA solo escribió. */
+    private static final java.util.regex.Pattern FAKE_PHOTOS = java.util.regex.Pattern.compile(
+            "!\\[[^\\]]*\\]\\([^)]*\\)|https?://\\S+\\.(?:jpe?g|png|webp|gif)\\b"
+                    + "|\\b(?:aqu[ií] (?:tienes|van|est[aá]n|te (?:dejo|mando|env[ií]o))|te (?:mando|env[ií]o|comparto|dejo))\\b[^.\\n]{0,40}\\b(?:fotos?|im[aá]genes)\\b",
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
+
     /**
      * Llama a la IA con las herramientas. Si iba a decir que algo no se vende SIN haber consultado el sistema en este
      * turno (pasó con «manos libres», que es una categoría), se le pide de nuevo obligándola a buscarlo primero.
@@ -353,7 +359,22 @@ public class WaChatbotService {
     private AiChatClient.AiResult chatChecked(String system, List<AiChatClient.AiMessage> history, WaBotTools.Session session,
                                               String purpose) {
         AiChatClient.AiResult result = ai.chat(system, history, tools.definitions(), (n, a) -> tools.run(session, n, a));
-        if (!result.ok() || result.text() == null || !session.trace().isEmpty() || !DENIAL.matcher(result.text()).find()) {
+        if (!result.ok() || result.text() == null) {
+            return result;
+        }
+        // Fotos «escritas»: enlaces inventados o «aquí tienes las fotos» sin haber mandado ninguna en este turno.
+        if (session.photos().isEmpty() && session.nativeCatalog() == null && FAKE_PHOTOS.matcher(result.text()).find()) {
+            log.warn("Chatbot: iba a escribir fotos sin mandarlas («{}»); se pide usar enviar_fotos", result.text());
+            usage.record(purpose, session.contactId, result);
+            AiChatClient.AiResult retry = ai.chat(system + "\n\nCORRECCIÓN: ibas a contestar «" + result.text() + "». Eso no "
+                    + "manda ninguna foto: tú no puedes escribir enlaces ni imágenes, y esos enlaces no existen. Las fotos "
+                    + "solo salen con enviar_fotos (con «lado» si pide más fotos o verlo por otro lado, y el color del que "
+                    + "hablan), mostrar_catalogo o ver_colores. Úsala ahora y escribe una sola línea, sin enlaces. Si la "
+                    + "herramienta dice que no hay más fotos, dilo en una frase.", history, tools.definitions(),
+                    (n, a) -> tools.run(session, n, a));
+            return retry.ok() && retry.text() != null && !retry.text().isBlank() ? retry : result;
+        }
+        if (!session.trace().isEmpty() || !DENIAL.matcher(result.text()).find()) {
             return result;
         }
         log.warn("Chatbot: iba a negar un producto sin buscarlo («{}»); se pide buscar primero", result.text());
@@ -677,12 +698,18 @@ public class WaChatbotService {
             if (t.startsWith("[Foto") || t.startsWith(PHOTOS_MARK) || t.startsWith("(Foto")) {
                 continue;
             }
+            // Imagen en markdown o enlace suelto a un archivo de imagen: la IA no puede mandar fotos escribiéndolas.
+            if (t.matches("^!\\[[^\\]]*\\]\\([^)]*\\)$") || t.matches("(?i)^https?://\\S+\\.(?:jpe?g|png|webp|gif)\\S*$")) {
+                continue;
+            }
             out.append(line).append('\n');
         }
         // Los modelos pequeños a veces escriben markdown o copian el registro de fotos del historial.
         return out.toString()
                 .replaceAll("\\((?:foto|fotos) enviadas?:[^)]*\\)", "")
                 .replace("**", "")
+                .replaceAll("!\\[[^\\]]*\\]\\([^)]*\\)", "")
+                .replaceAll("\\[([^\\]]+)\\]\\((https?://[^)\\s]+)\\)", "$1: $2")
                 .replaceAll("(?m)^#+\\s*", "")
                 .replaceAll("[ \\t]+\n", "\n")
                 .replaceAll("\n{3,}", "\n\n").trim();
