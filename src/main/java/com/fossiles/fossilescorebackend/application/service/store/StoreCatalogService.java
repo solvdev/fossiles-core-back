@@ -99,7 +99,7 @@ public class StoreCatalogService {
                 .section(web.getSection())
                 .group(web.getWebGroup())
                 .description(web.getDescription())
-                .price(product.getSalePrice())
+                .price(com.fossiles.fossilescorebackend.application.util.OnlinePrice.up(product.getSalePrice()))
                 .salePrice(storePrice(product, web))
                 .sortOrder(web.getSortOrder() != null ? web.getSortOrder() : 0)
                 .featured(Boolean.TRUE.equals(web.getFeatured()))
@@ -136,7 +136,9 @@ public class StoreCatalogService {
         if (price == null || discounted == null) {
             return null;
         }
-        return discounted.compareTo(BigDecimal.ZERO) > 0 && discounted.compareTo(price) < 0 ? discounted : null;
+        // La página cobra en quetzales enteros, hacia arriba.
+        return discounted.compareTo(BigDecimal.ZERO) > 0 && discounted.compareTo(price) < 0
+                ? com.fossiles.fossilescorebackend.application.util.OnlinePrice.up(discounted) : null;
     }
 
     /** Precio rebajado en la web: el descuento web del gestor si tiene, si no la rebaja de Productos. Null si no hay. */
@@ -148,7 +150,7 @@ public class StoreCatalogService {
     /** Precio que paga hoy el cliente: el rebajado si aplica, si no el normal. */
     public static BigDecimal currentPrice(ProductEntity product) {
         BigDecimal discounted = discountedPrice(product);
-        return discounted != null ? discounted : product.getSalePrice();
+        return discounted != null ? discounted : com.fossiles.fossilescorebackend.application.util.OnlinePrice.up(product.getSalePrice());
     }
 
     public static boolean usesSizes(ProductEntity product) {

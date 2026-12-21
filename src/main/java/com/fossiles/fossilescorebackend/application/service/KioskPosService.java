@@ -2896,7 +2896,33 @@ public class KioskPosService {
             }
             best = toOnlineDiscount(promotion, resolution, prepared);
         }
-        return best;
+        return wholeQuetzalUnits(best, prepared);
+    }
+
+    /**
+     * Venta en línea cobra en quetzales enteros: con la promoción, el precio por unidad de cada línea se redondea hacia
+     * arriba y el descuento se ajusta a lo que de verdad se rebaja (así cuadra en la página, en Core, en el chat y el bot).
+     */
+    private static OnlineDiscount wholeQuetzalUnits(OnlineDiscount discount, List<PreparedLine> lines) {
+        if (!discount.applies()) {
+            return discount;
+        }
+        List<BigDecimal> perLine = new ArrayList<>();
+        BigDecimal sum = BigDecimal.ZERO;
+        for (int i = 0; i < lines.size(); i++) {
+            BigDecimal d = i < discount.lineDiscounts().size() ? discount.lineDiscounts().get(i) : BigDecimal.ZERO;
+            BigDecimal qty = lines.get(i).quantity();
+            BigDecimal total = lines.get(i).lineTotal();
+            if (d != null && d.signum() > 0 && qty != null && qty.signum() > 0) {
+                BigDecimal unit = com.fossiles.fossilescorebackend.application.util.OnlinePrice.up(total.subtract(d).max(BigDecimal.ZERO).divide(qty, 2, RoundingMode.HALF_UP));
+                d = total.subtract(unit.multiply(qty)).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
+            }
+            d = d == null ? BigDecimal.ZERO.setScale(2) : d;
+            perLine.add(d);
+            sum = sum.add(d);
+        }
+        return new OnlineDiscount(discount.promotionId(), discount.promotionName(), sum.setScale(2, RoundingMode.HALF_UP),
+                perLine, discount.lineNotes());
     }
 
     private OnlineDiscount toOnlineDiscount(KioskPromotionEntity promotion, DiscountResolution resolution, List<PreparedLine> lines) {

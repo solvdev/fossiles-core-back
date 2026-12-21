@@ -1309,8 +1309,8 @@ public class WaBotTools {
             BigDecimal regularTotal = BigDecimal.ZERO;
             BigDecimal currentTotal = BigDecimal.ZERO;
             for (BotOrderItem it : items) {
-                BigDecimal regular = jdbc.query("SELECT sale_price FROM product WHERE id = ?",
-                        rs -> rs.next() ? rs.getBigDecimal(1) : null, it.productId());
+                BigDecimal regular = com.fossiles.fossilescorebackend.application.util.OnlinePrice.up(jdbc.query("SELECT sale_price FROM product WHERE id = ?",
+                        rs -> rs.next() ? rs.getBigDecimal(1) : null, it.productId()));
                 if (regular == null || regular.signum() <= 0) {
                     regular = it.unitPrice();
                 }
@@ -2033,11 +2033,12 @@ public class WaBotTools {
     }
 
     private static BigDecimal effectivePrice(Map<String, Object> p) {
+        // Venta en línea cobra en quetzales enteros, hacia arriba.
         BigDecimal sale = (BigDecimal) p.get("sale_price");
         if (p.get("discounted_price") instanceof BigDecimal d && d.signum() > 0 && d.compareTo(sale) < 0) {
-            return d;
+            return com.fossiles.fossilescorebackend.application.util.OnlinePrice.up(d);
         }
-        return sale;
+        return com.fossiles.fossilescorebackend.application.util.OnlinePrice.up(sale);
     }
 
     // ------------------------------------------------------------------ utilidades
