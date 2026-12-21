@@ -308,7 +308,9 @@ public class WaPushService {
         String jwt = Jwts.builder()
                 .claim("iss", c.clientEmail())
                 .claim("scope", SCOPE)
-                .claim("aud", c.tokenUri())
+                // «aud» como texto simple: con claim("aud", …) esta versión de la librería lo manda como lista y Google
+                // lo rechaza («Invalid JWT: Failed audience check»).
+                .audience().single(c.tokenUri())
                 // Margen por si el reloj del servidor va adelantado o atrasado: Google rechaza un «iat» en el futuro y
                 // una vigencia de más de una hora («invalid_grant: Invalid JWT»).
                 .issuedAt(new Date(now - 60_000L))
