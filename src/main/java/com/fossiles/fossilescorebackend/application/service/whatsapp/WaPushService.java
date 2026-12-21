@@ -106,6 +106,8 @@ public class WaPushService {
         out.put("ready", ready);
         out.put("configured", credential() != null);
         out.put("devices", ready ? jdbc.queryForObject("SELECT COUNT(*) FROM wa_push_device", Integer.class) : 0);
+        out.put("lastResult", lastResult);
+        out.put("lastAt", lastAt == null ? null : lastAt.toString());
         return out;
     }
 
@@ -139,6 +141,55 @@ public class WaPushService {
         }
     }
 
+    /** Lo último que respondió Firebase, para verlo en «estado» sin entrar al log del servidor. */
+    private volatile String lastResult;
+    private volatile java.time.LocalDateTime lastAt;
+
+    /**
+     * Aviso de prueba a todos los teléfonos registrados. Devuelve lo que respondió Firebase por cada uno, para saber si
+     * el aviso no llega por el servidor (llave, API apagada, token vencido) o por el teléfono (permiso, ahorro de batería).
+     */
+    public Map<String, Object> test() throws BusinessException {
+        guard.assertCanView();
+        Map<String, Object> out = new LinkedHashMap<>();
+        if (!ready()) {
+            out.put("ok", false);
+            out.put("message", "Falta la tabla de teléfonos (script 11).");
+            return out;
+        }
+        List<String> tokens = jdbc.queryForList("SELECT token FROM wa_push_device", String.class);
+        if (tokens.isEmpty()) {
+            out.put("ok", false);
+            out.put("message", "No hay ningún teléfono registrado: entra al chat de ventas en la app y acepta los avisos.");
+            return out;
+        }
+        Credential credential = credential();
+        if (credential == null) {
+            out.put("ok", false);
+            out.put("message", "Al servidor le falta la llave de Firebase (o no se pudo leer).");
+            return out;
+        }
+        List<String> results;
+        try {
+            results = deliver(credential, tokens, "Fossiles · aviso de prueba",
+                    "Si ves esto con la app cerrada, los avisos funcionan.", 0L);
+        } catch (Exception ex) {
+            out.put("ok", false);
+            out.put("message", "No se pudo hablar con Firebase: " + shorten(ex.getMessage()));
+            return out;
+        }
+        long accepted = results.stream().filter("ok"::equals).count();
+        out.put("ok", accepted > 0);
+        out.put("devices", tokens.size());
+        out.put("accepted", accepted);
+        out.put("results", results);
+        out.put("message", accepted == tokens.size()
+                ? "Firebase aceptó el aviso para " + accepted + (accepted == 1 ? " teléfono" : " teléfonos")
+                        + ". Si no aparece con la app cerrada, es el teléfono: permiso de notificaciones o ahorro de batería."
+                : "Firebase no aceptó el aviso: " + results.stream().filter(r -> !"ok".equals(r)).findFirst().orElse(""));
+        return out;
+    }
+
     private void send(long contactId, String phone, String titleSuffix, String body) throws Exception {
         if (!ready()) {
             return;
@@ -155,8 +206,21 @@ public class WaPushService {
         if (titleSuffix != null) {
             title = title + " · " + titleSuffix;
         }
+        deliver(credential, tokens, title, body, contactId);
+    }
+
+    /** Manda el aviso a cada teléfono; devuelve por cada uno «ok» o lo que respondió Firebase. */
+    private List<String> deliver(Credential credential, List<String> tokens, String title, String body, long contactId)
+            throws Exception {
+        List<String> results = new java.util.ArrayList<>();
         String text = body.length() > MAX_BODY ? body.substring(0, MAX_BODY - 1) + "…" : body;
-        String accessToken = accessToken(credential);
+        String accessToken;
+        try {
+            accessToken = accessToken(credential);
+        } catch (Exception ex) {
+            remember("Sin token de Google: " + shorten(ex.getMessage()));
+            throw ex;
+        }
         String url = "https://fcm.googleapis.com/v1/projects/" + credential.projectId() + "/messages:send";
         for (String token : tokens) {
             Map<String, Object> message = new LinkedHashMap<>();
@@ -178,14 +242,26 @@ public class WaPushService {
             if (code == 404 || (code == 400 && response.body() != null && response.body().contains("UNREGISTERED"))) {
                 // La app se desinstaló o el token venció: ese teléfono ya no existe para Firebase.
                 jdbc.update("DELETE FROM wa_push_device WHERE token = ?", token);
+                results.add("El teléfono ya no está registrado en Firebase (" + code + "); vuelve a entrar al chat en la app.");
             } else if (code == 401 || code == 403) {
                 cachedToken = null;
                 log.warn("Firebase rechazó la credencial de notificaciones ({}): {}", code, shorten(response.body()));
-                return;
+                results.add("Firebase rechazó la llave (" + code + "): " + shorten(response.body()));
+                break;
             } else if (code >= 300) {
                 log.warn("Firebase no aceptó una notificación ({}): {}", code, shorten(response.body()));
+                results.add("Firebase respondió " + code + ": " + shorten(response.body()));
+            } else {
+                results.add("ok");
             }
         }
+        remember(results.isEmpty() ? "Sin teléfonos" : String.join(" | ", results));
+        return results;
+    }
+
+    private void remember(String result) {
+        lastResult = result;
+        lastAt = java.time.LocalDateTime.now();
     }
 
     // ------------------------------------------------------------------ credencial de Firebase
