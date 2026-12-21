@@ -376,6 +376,26 @@ public class WaSettingsService {
         return "LIVE".equals(sendMode()) && !getBool(AI_TEST_ONLY);
     }
 
+    /** Igual, pero un chat que el asesor le dio al bot (etiqueta BOT_ATIENDE) es de un cliente real: su pedido cuenta. */
+    public boolean botOrdersLive(Long contactId) {
+        if (!"LIVE".equals(sendMode())) {
+            return false;
+        }
+        if (!getBool(AI_TEST_ONLY)) {
+            return true;
+        }
+        if (contactId == null) {
+            return false;
+        }
+        try {
+            Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM wa_contact WHERE id = ? AND tags LIKE ?", Integer.class,
+                    contactId, "%," + WaStore.TAG_BOT_CHAT + ",%");
+            return n != null && n > 0;
+        } catch (Exception ex) {
+            return false;
+        }
+    }
+
     public String sendMode() {
         String mode = get(SEND_MODE).trim().toUpperCase(Locale.ROOT);
         return Set.of("OFF", "TEST", "LIVE").contains(mode) ? mode : "OFF";

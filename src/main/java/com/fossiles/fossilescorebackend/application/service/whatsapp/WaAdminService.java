@@ -210,19 +210,37 @@ public class WaAdminService {
 
     // ------------------------------------------------------------------ conversaciones
 
+    /** Mensajes que sí le llegaron al cliente (del bot, de un asesor o de la app): cuentan como respuesta. */
+    private static final String SENT = "('ENVIADO','ENTREGADO','LEIDO')";
+
+    /** El cliente escribió y nadie le ha contestado después (ni bot ni asesor). */
+    private static final String UNANSWERED = "(c.last_inbound_at IS NOT NULL AND c.blocked_at IS NULL AND NOT EXISTS ("
+            + "SELECT 1 FROM wa_message o WHERE o.contact_id = c.id AND o.direction = 'OUT' AND o.status IN " + SENT
+            + " AND COALESCE(o.sent_at, o.created_at) >= c.last_inbound_at))";
+
     public List<Map<String, Object>> conversations(String search, String tag, Boolean needsAdvisor) throws BusinessException {
+        return conversations(search, tag, needsAdvisor, null);
+    }
+
+    public List<Map<String, Object>> conversations(String search, String tag, Boolean needsAdvisor, Boolean unanswered)
+            throws BusinessException {
         guard.assertCanView();
         StringBuilder sql = new StringBuilder("SELECT c.id, c.phone, c.name, c.tags, c.opt_in, c.bot_paused, c.bot_paused_until, c.last_channel, "
-                + "c.platform, c.customer_phone, c.blocked_at, "
+                + "c.platform, c.customer_phone, c.blocked_at, " + UNANSWERED + " AS unanswered, "
+                + "(c.last_inbound_at > ?) AS window_open, "
                 + "c.last_inbound_at, lm.body AS last_body, lm.direction AS last_direction, lm.created_at AS last_at, "
                 + "lm.msg_type AS last_type "
                 + "FROM wa_contact c JOIN LATERAL (SELECT body, direction, created_at, msg_type FROM wa_message m "
                 + "WHERE m.contact_id = c.id AND m.status NOT IN ('CANCELADO') ORDER BY m.created_at DESC, m.id DESC LIMIT 1) lm ON TRUE "
                 + "WHERE EXISTS (SELECT 1 FROM wa_message i WHERE i.contact_id = c.id AND i.direction = 'IN')");
         List<Object> args = new ArrayList<>();
+        args.add(Timestamp.valueOf(LocalDateTime.now().minusHours(24)));
         appendContactFilters(sql, args, search, tag);
         if (Boolean.TRUE.equals(needsAdvisor)) {
             sql.append(" AND c.tags LIKE '%,REQUIERE_ASESOR,%'");
+        }
+        if (Boolean.TRUE.equals(unanswered)) {
+            sql.append(" AND ").append(UNANSWERED);
         }
         sql.append(" ORDER BY lm.created_at DESC LIMIT 300");
         return jdbc.queryForList(sql.toString(), args.toArray());
@@ -409,6 +427,77 @@ public class WaAdminService {
             store.removeTag(contactId, label);
         }
         return thread(contactId);
+    }
+
+    /**
+     * «Que conteste el bot»: el asesor elige chats para que el bot los atienda. Con {@code on} el chat queda con la
+     * etiqueta BOT_ATIENDE (el bot lo sigue atendiendo solo, aunque esté en «solo números de prueba»), se le quita la
+     * pausa y los mensajes del cliente que nadie contestó vuelven a la cola del bot. Sin {@code on} se le quita.
+     * Cada chat que no se puede (bloqueado, envío apagado, más de 24 h) vuelve con su motivo.
+     */
+    public Map<String, Object> botTake(List<Long> contactIds, boolean on) throws BusinessException {
+        guard.assertCanEdit();
+        if (contactIds == null || contactIds.isEmpty()) {
+            throw new BusinessException("Elige al menos un chat.");
+        }
+        if (contactIds.size() > 50) {
+            throw new BusinessException("Elige máximo 50 chats a la vez.");
+        }
+        if (on && !settings.getBool(WaSettingsService.AI_ENABLED)) {
+            throw new BusinessException("El bot está apagado. Enciéndelo en Configuración > Asistente con IA.");
+        }
+        List<Map<String, Object>> results = new ArrayList<>();
+        int taken = 0;
+        for (Long id : contactIds) {
+            if (id == null) {
+                continue;
+            }
+            Map<String, Object> contact = store.contact(id);
+            Map<String, Object> r = new LinkedHashMap<>();
+            r.put("contactId", id);
+            results.add(r);
+            if (contact == null) {
+                r.put("ok", false);
+                r.put("reason", "Contacto no encontrado.");
+                continue;
+            }
+            String phone = String.valueOf(contact.get("phone"));
+            r.put("name", contact.get("name") != null ? contact.get("name") : WaPhone.pretty(phone));
+            if (!on) {
+                store.removeTag(id, WaStore.TAG_BOT_CHAT);
+                jdbc.update("UPDATE wa_message SET bot_state = NULL WHERE contact_id = ? AND direction = 'IN' "
+                        + "AND bot_state = 'PENDIENTE'", id);
+                r.put("ok", true);
+                taken++;
+                continue;
+            }
+            String blocked = dispatch.blockReason(phone);
+            if (blocked == null && !(contact.get("last_inbound_at") instanceof Timestamp t
+                    && t.toLocalDateTime().isAfter(LocalDateTime.now().minusHours(24)))) {
+                blocked = "Pasaron más de 24 horas desde su último mensaje: ya no se le puede contestar con texto.";
+            }
+            if (blocked != null) {
+                r.put("ok", false);
+                r.put("reason", blocked);
+                continue;
+            }
+            store.addTag(id, WaStore.TAG_BOT_CHAT);
+            store.setBotPaused(id, false);
+            store.removeTag(id, "REQUIERE_ASESOR");
+            // Lo que el cliente escribió después de la última respuesta que sí le llegó: eso es lo que el bot contesta.
+            int queued = jdbc.update("UPDATE wa_message m SET bot_state = 'PENDIENTE' WHERE m.contact_id = ? AND m.direction = 'IN' "
+                    + "AND (m.bot_state IS NULL OR m.bot_state IN ('ASESOR', 'ERROR')) AND m.created_at > COALESCE(("
+                    + "SELECT MAX(COALESCE(o.sent_at, o.created_at)) FROM wa_message o WHERE o.contact_id = ? "
+                    + "AND o.direction = 'OUT' AND o.status IN " + SENT + "), TIMESTAMP '1970-01-01')", id, id);
+            r.put("ok", true);
+            r.put("queued", queued);
+            taken++;
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("taken", taken);
+        out.put("skipped", results.size() - taken);
+        out.put("results", results);
+        return out;
     }
 
     public Map<String, Object> setBotPaused(long contactId, boolean paused) throws BusinessException {
