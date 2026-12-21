@@ -37,6 +37,7 @@ public class PublicStoreController {
     private final FelReceptorLookupService taxpayerLookup;
     private final com.fossiles.fossilescorebackend.application.service.store.StoreCustomerService customerService;
     private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaOnlineCodeService onlineCodes;
+    private final com.fossiles.fossilescorebackend.application.service.store.StorePendingOrderService pendingOrders;
 
     /** Nombre del NIT en SAT para que el cliente lo confirme antes de pagar. Va por POST para no dejar el NIT en los registros. */
     @PostMapping("/taxpayer")
@@ -61,7 +62,8 @@ public class PublicStoreController {
     @PostMapping("/tracking")
     public ResponseEntity<com.fossiles.fossilescorebackend.application.dto.store.StoreCustomerDtos.TrackingResponse> tracking(
             @Valid @RequestBody com.fossiles.fossilescorebackend.application.dto.store.StoreCustomerDtos.TrackingRequest request) {
-        return ResponseEntity.ok(customerService.track(request.getOrderNumber(), request.getPhone()));
+        var found = customerService.track(request.getOrderNumber(), request.getPhone());
+        return ResponseEntity.ok(found.isFound() ? found : pendingOrders.track(request.getOrderNumber(), request.getPhone()));
     }
 
     /** Reseña de un producto comprado. Queda pendiente de aprobación. */
@@ -87,6 +89,10 @@ public class PublicStoreController {
 
     @PostMapping("/orders")
     public ResponseEntity<OrderResponse> createOrder(@Valid @RequestBody OrderRequest request) {
+        // El pedido espera a que venta en línea lo confirme con el cliente antes de volverse venta.
+        if (pendingOrders.mustWait(request)) {
+            return ResponseEntity.ok(pendingOrders.hold(request));
+        }
         try {
             OrderResponse order = orderService.placeOrder(request);
             registerCode(request, order);

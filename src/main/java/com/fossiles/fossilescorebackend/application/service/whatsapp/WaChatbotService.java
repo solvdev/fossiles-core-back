@@ -311,7 +311,7 @@ public class WaChatbotService {
         if (session.order() != null) {
             String note = session.order();
             if (session.orderDraft() != null) {
-                // Contra entrega en LIVE → venta en línea de una vez; lo demás queda por confirmar en Ventas en línea.
+                // Todo pedido del bot, también contra entrega, queda por confirmar en Ventas en línea.
                 String orderPhone = phone;
                 if (socialContact) {
                     orderPhone = WaPhone.normalize(session.orderDraft().phone());
