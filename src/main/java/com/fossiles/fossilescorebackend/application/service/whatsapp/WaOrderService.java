@@ -210,6 +210,9 @@ public class WaOrderService {
                 .saleDate(LocalDate.now(GT))
                 .observations(obs.toString())
                 .items(items)
+                .promotionName(order.promotionName())
+                .promotionDiscount(order.promotionDiscount() != null && order.promotionDiscount().signum() > 0
+                        ? order.promotionDiscount() : null)
                 .build();
         OnlineSaleResponse sale = onlineSales.create(req);
         jdbc.update("UPDATE wa_order SET status = 'VENTA_CREADA', payment_method = ?, online_sale_id = ?, reference = ?, "

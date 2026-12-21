@@ -5,9 +5,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fossiles.fossilescorebackend.application.dto.response.TaxpayerLookupResponse;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.service.FelReceptorLookupService;
+import com.fossiles.fossilescorebackend.application.service.KioskPosService;
 import com.fossiles.fossilescorebackend.application.util.KioscoInventoryInitRules;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -55,6 +57,8 @@ public class WaBotTools {
     private final WaProductPhotoService productPhotos;
     private final FelReceptorLookupService felReceptor;
     private final WaBotRuleService botRules;
+    /** Diferido: KioskPosService ya depende de servicios de WhatsApp. */
+    private final ObjectProvider<KioskPosService> kioskPos;
 
     private volatile List<String> brands;
     private volatile String brandRegex;
@@ -119,7 +123,7 @@ public class WaBotTools {
     public record BotOrder(String paymentMethod, String customerName, String address, String department, String directions,
                            String phone, String phone2, String nit, String email, boolean giftWrap, String notes,
                            List<BotOrderItem> items, BigDecimal net, BigDecimal shipping, String invoiceName,
-                           String nitStatus) {
+                           String nitStatus, String promotionName, BigDecimal promotionDiscount) {
         public BigDecimal total() {
             return net.add(shipping);
         }
@@ -215,11 +219,13 @@ public class WaBotTools {
                                 + "y sus garantías vigentes. Úsala si pregunta por su pedido, su compra o su garantía.",
                         schema(Map.of(), List.of())),
                 new AiChatClient.ToolDef("promociones_vigentes",
-                        "Promociones vigentes hoy en kioscos (nombre, descuento, fechas y en qué kioscos) y productos con "
+                        "Promociones vigentes hoy: las que aplican al comprar en línea (por este chat o la página) y las "
+                                + "que son solo de kioscos (nombre, descuento, fechas y en qué kioscos), más los productos con "
                                 + "precio rebajado. Úsala si preguntan por ofertas, descuentos o promociones.",
                         schema(Map.of(), List.of())),
                 new AiChatClient.ToolDef("cotizar",
-                        "Calcula cuánto le sale al cliente: precio de cada producto (con descuento si tiene), subtotal, envío "
+                        "Calcula cuánto le sale al cliente: precio de cada producto (con descuento si tiene), la promoción "
+                                + "de venta en línea vigente si aplica, subtotal, envío "
                                 + "más común y total aproximado. Úsala cuando pregunte «cuánto sería todo» o antes de registrar "
                                 + "un pedido.",
                         schema(Map.of("productos", Map.of("type", "array", "description", "Productos y cantidades.",
@@ -1202,26 +1208,38 @@ public class WaBotTools {
     String promotions() {
         StringBuilder sb = new StringBuilder();
         List<Map<String, Object>> promos = jdbc.queryForList("SELECT id, name, description, discount_type, discount_value, "
-                + "start_date, end_date, audience_category, combo_buy_qty, combo_pay_qty, kiosk_location_id, kiosk_location_ids "
+                + "start_date, end_date, audience_category, combo_buy_qty, combo_pay_qty, kiosk_location_id, kiosk_location_ids, "
+                + "COALESCE(applies_kiosks, TRUE) AS for_kiosks, COALESCE(applies_online, FALSE) AS for_online "
                 + "FROM kiosk_promotion WHERE active AND UPPER(COALESCE(status, 'APPROVED')) = 'APPROVED' "
                 + "AND CURRENT_DATE BETWEEN CAST(start_date AS date) AND CAST(end_date AS date) ORDER BY end_date, id");
-        if (promos.isEmpty()) {
-            sb.append("Promociones en kioscos: ninguna vigente hoy.");
+        List<Map<String, Object>> online = promos.stream().filter(p -> Boolean.TRUE.equals(p.get("for_online"))).toList();
+        List<Map<String, Object>> kioskOnly = promos.stream()
+                .filter(p -> !Boolean.TRUE.equals(p.get("for_online")) && Boolean.TRUE.equals(p.get("for_kiosks"))).toList();
+        Long totalKiosks = promos.isEmpty() ? null
+                : jdbc.queryForObject("SELECT COUNT(*) FROM locations l WHERE " + realKiosk(), Long.class);
+        long kiosks = totalKiosks == null ? 0 : totalKiosks;
+        if (online.isEmpty()) {
+            sb.append("Promociones para compras en línea (este chat y la página): ninguna vigente hoy.");
         } else {
-            Long totalKiosks = jdbc.queryForObject("SELECT COUNT(*) FROM locations l WHERE " + realKiosk(), Long.class);
-            sb.append("Promociones vigentes en kioscos:");
-            for (Map<String, Object> p : promos) {
-                sb.append("\n- ").append(p.get("name")).append(": ").append(promoText(p))
-                        .append(" (hasta el ").append(String.valueOf(p.get("end_date")).substring(0, 10)).append(")");
-                if (p.get("audience_category") != null) {
-                    sb.append(", para ").append(String.valueOf(p.get("audience_category")).toLowerCase(Locale.ROOT));
-                }
-                sb.append("; ").append(promoKiosks(p, totalKiosks == null ? 0 : totalKiosks));
-                if (p.get("description") != null && !String.valueOf(p.get("description")).isBlank()) {
-                    sb.append(". ").append(p.get("description"));
+            sb.append("Promociones que SÍ aplican al comprar en línea (por este chat o en la página):");
+            for (Map<String, Object> p : online) {
+                sb.append("\n- ").append(promoLine(p, true));
+                if (Boolean.TRUE.equals(p.get("for_kiosks"))) {
+                    sb.append(" También aplica ").append(promoKiosks(p, kiosks)).append('.');
                 }
             }
-            sb.append("\nSon promociones de kiosco; para compras en línea, que un asesor confirme si aplican.");
+            sb.append("\nOfrécelas con seguridad: no hace falta que un asesor confirme. El descuento ya sale aplicado en "
+                    + "cotizar y en registrar_pedido; usa cotizar para decir el precio final, no lo calcules tú.");
+        }
+        if (kioskOnly.isEmpty()) {
+            sb.append("\nPromociones solo de kioscos: ninguna vigente hoy.");
+        } else {
+            sb.append("\nPromociones solo de kioscos (NO aplican en compras por este chat ni en la página):");
+            for (Map<String, Object> p : kioskOnly) {
+                sb.append("\n- ").append(promoLine(p, false)).append(" Aplica ").append(promoKiosks(p, kiosks)).append('.');
+            }
+            sb.append("\nSi pregunta por estas, dile claro que son únicamente comprando en el kiosco; no lo mandes con un "
+                    + "asesor a confirmarlas.");
         }
         List<Map<String, Object>> discounted = jdbc.queryForList("SELECT " + pname() + " AS name, MIN(p.sale_price) AS price, "
                 + "MIN(p.discounted_price) AS discounted FROM product p WHERE " + active() + " AND p.discounted_price > 0 "
@@ -1238,7 +1256,71 @@ public class WaBotTools {
         return sb.toString();
     }
 
-    private String promoText(Map<String, Object> p) {
+    /** «Nombre: descuento (hasta el …), para dama. Descripción.» */
+    private String promoLine(Map<String, Object> p, boolean online) {
+        StringBuilder sb = new StringBuilder().append(p.get("name")).append(": ").append(promoText(p, online))
+                .append(" (hasta el ").append(String.valueOf(p.get("end_date")).substring(0, 10)).append(")");
+        if (p.get("audience_category") != null) {
+            sb.append(", para ").append(String.valueOf(p.get("audience_category")).toLowerCase(Locale.ROOT));
+        }
+        sb.append('.');
+        if (p.get("description") != null && !String.valueOf(p.get("description")).isBlank()) {
+            sb.append(' ').append(String.valueOf(p.get("description")).trim());
+            if (sb.charAt(sb.length() - 1) != '.') {
+                sb.append('.');
+            }
+        }
+        return sb.toString();
+    }
+
+    /** Promoción de venta en línea ya calculada para un pedido: precio por unidad de cada línea, en el mismo orden. */
+    record OnlinePromo(String name, BigDecimal discount, List<BigDecimal> unitPrices) {
+    }
+
+    /**
+     * La promoción de venta en línea que cobraría la página por estas líneas, con el mismo motor y la misma regla: se
+     * calcula sobre el precio normal y solo se usa si deja el total más bajo que los precios de hoy. null = ninguna.
+     */
+    OnlinePromo onlinePromo(List<BotOrderItem> items, String payment) {
+        if (items == null || items.isEmpty()) {
+            return null;
+        }
+        try {
+            List<KioskPosService.OnlineLine> lines = new ArrayList<>();
+            BigDecimal regularTotal = BigDecimal.ZERO;
+            BigDecimal currentTotal = BigDecimal.ZERO;
+            for (BotOrderItem it : items) {
+                BigDecimal regular = jdbc.query("SELECT sale_price FROM product WHERE id = ?",
+                        rs -> rs.next() ? rs.getBigDecimal(1) : null, it.productId());
+                if (regular == null || regular.signum() <= 0) {
+                    regular = it.unitPrice();
+                }
+                BigDecimal qty = BigDecimal.valueOf(it.quantity());
+                lines.add(new KioskPosService.OnlineLine(it.productId(), it.colorId(), it.size(), qty, regular));
+                regularTotal = regularTotal.add(regular.multiply(qty));
+                currentTotal = currentTotal.add(it.unitPrice().multiply(qty));
+            }
+            KioskPosService.OnlineDiscount promo = kioskPos.getObject().estimateOnlinePromotion(lines, null, payment);
+            if (!promo.applies() || regularTotal.subtract(promo.discountAmount()).compareTo(currentTotal) >= 0) {
+                return null;
+            }
+            List<BigDecimal> units = new ArrayList<>();
+            BigDecimal newTotal = BigDecimal.ZERO;
+            for (int i = 0; i < lines.size(); i++) {
+                KioskPosService.OnlineLine line = lines.get(i);
+                BigDecimal unit = line.unitPrice().multiply(line.quantity()).subtract(promo.lineDiscounts().get(i))
+                        .max(BigDecimal.ZERO).divide(line.quantity(), 2, java.math.RoundingMode.HALF_UP);
+                units.add(unit);
+                newTotal = newTotal.add(unit.multiply(line.quantity()));
+            }
+            return new OnlinePromo(promo.promotionName(), regularTotal.subtract(newTotal).max(BigDecimal.ZERO), units);
+        } catch (Exception ex) {
+            log.warn("Bot: no se pudo calcular la promoción en línea: {}", ex.getMessage());
+            return null;
+        }
+    }
+
+    private String promoText(Map<String, Object> p, boolean online) {
         String type = String.valueOf(p.get("discount_type")).toUpperCase(Locale.ROOT);
         BigDecimal value = p.get("discount_value") instanceof BigDecimal b ? b : BigDecimal.ZERO;
         if (p.get("combo_buy_qty") instanceof Number buy && p.get("combo_pay_qty") instanceof Number pay && buy.intValue() > 0) {
@@ -1259,7 +1341,8 @@ public class WaBotTools {
                 }
                 yield tiers.isEmpty() ? "descuento por categoría" : String.join(", ", tiers);
             }
-            default -> "promoción especial (el detalle lo confirman en el kiosco)";
+            default -> online ? "promoción especial (el precio con la promoción sale en cotizar)"
+                    : "promoción especial (el detalle lo confirman en el kiosco)";
         };
     }
 
@@ -1320,6 +1403,7 @@ public class WaBotTools {
         StringBuilder sb = new StringBuilder("Cotización:");
         BigDecimal subtotal = BigDecimal.ZERO;
         boolean approx = false;
+        List<BotOrderItem> quoted = new ArrayList<>();
         List<String> problems = new ArrayList<>();
         for (String[] w : wanted) {
             if (w[0] == null || w[0].isBlank()) {
@@ -1350,6 +1434,13 @@ public class WaBotTools {
             }
             BigDecimal line = min.multiply(BigDecimal.valueOf(qty));
             subtotal = subtotal.add(line);
+            for (Map<String, Object> p : products) {
+                if (effectivePrice(p).compareTo(min) == 0) {
+                    quoted.add(new BotOrderItem(((Number) p.get("id")).longValue(), String.valueOf(p.get("code")),
+                            String.valueOf(p.get("name")), null, null, null, qty, min));
+                    break;
+                }
+            }
             sb.append("\n- ").append(qty).append(" × ").append(products.get(0).get("name")).append(": ")
                     .append(min.compareTo(max) == 0 ? money(min) : "desde " + money(min) + " (hasta " + money(max) + " según modelo)")
                     .append(" = ").append(money(line));
@@ -1362,6 +1453,17 @@ public class WaBotTools {
                         + "GROUP BY shipping_cost ORDER BY COUNT(*) DESC LIMIT 1",
                 rs -> rs.next() ? rs.getBigDecimal(1) : null, Timestamp.valueOf(LocalDateTime.now().minusMonths(3)));
         sb.append("\nSubtotal: ").append(money(subtotal));
+        OnlinePromo promo = onlinePromo(quoted, null);
+        if (promo != null) {
+            BigDecimal withPromo = BigDecimal.ZERO;
+            for (int i = 0; i < quoted.size(); i++) {
+                withPromo = withPromo.add(promo.unitPrices().get(i).multiply(BigDecimal.valueOf(quoted.get(i).quantity())));
+            }
+            sb.append("\nPromoción en línea «").append(promo.name()).append("»: −").append(money(subtotal.subtract(withPromo)))
+                    .append("\nSubtotal con la promoción: ").append(money(withPromo))
+                    .append(" (ya aplica comprando por este chat; según la forma de pago puede variar)");
+            subtotal = withPromo;
+        }
         if (shipping != null) {
             sb.append("\nEnvío más común: ").append(money(shipping)).append("\nTotal aproximado: ")
                     .append(money(subtotal.add(shipping)));
@@ -1520,9 +1622,21 @@ public class WaBotTools {
             return "Pedido grande: NO lo registres. Dile en una frase que para cantidades así un asesor le arma el precio "
                     + "por mayor y usa pasar_a_asesor.";
         }
+        // Misma promoción de venta en línea que cobra la página: el precio que dice el bot es el que queda en la venta.
+        OnlinePromo promo = payment == null ? null : onlinePromo(items, payment);
+        if (promo != null) {
+            List<BotOrderItem> priced = new ArrayList<>();
+            for (int i = 0; i < items.size(); i++) {
+                BotOrderItem it = items.get(i);
+                priced.add(new BotOrderItem(it.productId(), it.code(), it.name(), it.colorId(), it.colorName(), it.size(),
+                        it.quantity(), promo.unitPrices().get(i)));
+            }
+            items = priced;
+        }
         Map<String, String> fields = new LinkedHashMap<>();
         fields.put("Nombre", text(args, "nombre"));
         fields.put("Productos", items.isEmpty() ? null : orderLines(items));
+        fields.put("Promoción", promo == null ? null : promo.name() + " (−" + money(promo.discount()) + ", ya aplicada en los precios)");
         fields.put("Dirección", text(args, "direccion"));
         fields.put("Municipio y departamento", text(args, "departamento"));
         fields.put("Indicaciones de entrega", text(args, "indicaciones"));
@@ -1580,7 +1694,8 @@ public class WaBotTools {
         session.orderDraft = new BotOrder(payment, text(args, "nombre"), text(args, "direccion"), text(args, "departamento"),
                 text(args, "indicaciones"), phone1, phone2, nit.nit(),
                 text(args, "correo"), gift != null && WaChatbotService.plain(gift).startsWith("s"), text(args, "notas"),
-                items, net, shipping, nit.name(), nit.status());
+                items, net, shipping, nit.name(), nit.status(), promo == null ? null : promo.name(),
+                promo == null ? null : promo.discount());
         fields.put("Total", money(net.add(shipping)) + " (productos " + money(net) + " + envío " + money(shipping) + ")");
         boolean live = settings.botOrdersLive();
         boolean confirmedNow = "CONTRA_ENTREGA".equals(payment) && live;
@@ -1612,6 +1727,10 @@ public class WaBotTools {
             };
             out = new StringBuilder("Pedido registrado por " + total + " (envío incluido). Un asesor " + how + " por este "
                     + "chat y, cuando pague, confirma el pedido. Díselo al cliente en una o dos líneas y agradécele.");
+        }
+        if (promo != null) {
+            out.append(" El total ya lleva la promoción «").append(promo.name()).append("» (−")
+                    .append(money(promo.discount())).append("); menciónasela.");
         }
         for (Map<String, Object> topic : infoTopics.activeTopics()) {
             if (Boolean.TRUE.equals(topic.get("send_on_order"))) {
