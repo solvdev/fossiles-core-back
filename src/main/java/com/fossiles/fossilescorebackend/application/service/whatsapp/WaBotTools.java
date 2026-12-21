@@ -157,7 +157,7 @@ public class WaBotTools {
                                 + "«qué tienen de…».",
                         schema(Map.of(
                                 "texto", prop("string", "Lo que busca el cliente: estilo, nombre o código (p. ej. «cincho casual», «Adriano», «L-38»)."),
-                                "categoria", prop("string", "Categoría, p. ej. CINCHOS, BILLETERAS, BOLSOS, LLAVEROS."),
+                                "categoria", prop("string", "Categoría, p. ej. CINCHOS, BILLETERAS, BOLSOS, MANOS LIBRES, MARICONERAS, LLAVEROS."),
                                 "para", prop("string", "CABALLERO, DAMA, UNISEX, NIÑO o NIÑA."),
                                 "precio_min", prop("number", "Precio mínimo en quetzales."),
                                 "precio_max", prop("number", "Precio máximo en quetzales.")), List.of())),
@@ -188,7 +188,7 @@ public class WaBotTools {
                                 + "Sin filtros no manda fotos: devuelve las categorías para que preguntes qué busca.",
                         schema(Map.of(
                                 "texto", prop("string", "Estilo, nombre o color que busca (p. ej. «billetera de dama», «café»)."),
-                                "categoria", prop("string", "Categoría, p. ej. CINCHOS, BILLETERAS, BOLSOS, LLAVEROS."),
+                                "categoria", prop("string", "Categoría, p. ej. CINCHOS, BILLETERAS, BOLSOS, MANOS LIBRES, MARICONERAS, LLAVEROS."),
                                 "para", prop("string", "CABALLERO, DAMA, UNISEX, NIÑO o NIÑA."),
                                 "precio_min", prop("number", "Precio mínimo en quetzales."),
                                 "precio_max", prop("number", "Precio máximo en quetzales."),
@@ -712,8 +712,16 @@ public class WaBotTools {
         }
         StringBuilder where = new StringBuilder(active());
         if (category != null) {
-            where.append(" AND ").append(String.format(NORM, "COALESCE(c.name, '')")).append(" LIKE ?");
-            args.add("%" + WaChatbotService.plain(singular(category)) + "%");
+            // Palabra por palabra y sin plural: «mano libre», «manos libres» y «MANOS LIBRES» dan la misma categoría.
+            Set<String> categoryWords = nameWords(category);
+            if (categoryWords.isEmpty()) {
+                where.append(" AND ").append(String.format(NORM, "COALESCE(c.name, '')")).append(" LIKE ?");
+                args.add("%" + WaChatbotService.plain(singular(category)) + "%");
+            }
+            for (String w : categoryWords) {
+                where.append(" AND ").append(String.format(NORM, "COALESCE(c.name, '')")).append(" LIKE ?");
+                args.add("%" + w + "%");
+            }
         }
         appendAudience(where, args, audience);
         if (minPrice != null) {
@@ -780,6 +788,17 @@ public class WaBotTools {
             sb.append("\n(Hay ").append(total - rows.size()).append(" productos más; filtra por categoría, para quién o precio.)");
         }
         return sb.toString();
+    }
+
+    /** Categorías que el bot ofrece hoy, para el prompt: «cinchos, billeteras para caballero y dama, manos libres…». */
+    String categoriesForPrompt() {
+        try {
+            List<String> names = jdbc.queryForList("SELECT c.name FROM product p JOIN product_category c ON c.id = p.category_id "
+                    + "WHERE " + active() + " GROUP BY c.name ORDER BY COUNT(*) DESC", String.class);
+            return String.join(", ", names.stream().map(n -> n.toLowerCase(Locale.ROOT)).toList());
+        } catch (Exception ex) {
+            return "";
+        }
     }
 
     private String categorySummary() {
