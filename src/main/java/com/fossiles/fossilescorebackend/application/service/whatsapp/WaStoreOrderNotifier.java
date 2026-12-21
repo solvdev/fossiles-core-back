@@ -1,0 +1,154 @@
+package com.fossiles.fossilescorebackend.application.service.whatsapp;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.OrderRequest;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Avisos por WhatsApp al cliente de la tienda en línea: «recibimos tu pedido» al entrar el pedido y «va en camino» al
+ * asignarle guía. Son plantillas aprobadas en Meta (el cliente no ha escrito antes) y salen por la cola normal, con el
+ * modo de envío de WhatsApp (OFF / TEST / LIVE). Cada aviso se enciende con su ajuste; apagados no hacen nada.
+ * Un fallo aquí nunca detiene el pedido.
+ */
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class WaStoreOrderNotifier {
+
+    public static final String P_ORDER = "PEDIDO_WEB";
+    public static final String P_GUIDE = "GUIA_WEB";
+    static final String SOURCE_ORDER = "STORE_ORDER";
+    static final String SOURCE_SALE = "ONLINE_SALE";
+    /** Solo se avisa de guías de envíos recientes: al encender el aviso no se escribe a pedidos viejos. */
+    static final int GUIDE_DAYS = 3;
+
+    private final JdbcTemplate jdbc;
+    private final WaStore store;
+    private final WaSettingsService settings;
+    private final ObjectMapper mapper;
+
+    // ─── Pedido recibido ────────────────────────────────────────────
+
+    /** Se llama al entrar un pedido de la página (quede por confirmar o entre directo). */
+    public void orderReceived(OrderRequest req) {
+        try {
+            if (!settings.tablesReady() || !settings.getBool(WaSettingsService.STORE_NOTIFY_ORDER)) {
+                return;
+            }
+            String orderId = req.getStoreOrderId().trim();
+            String phone = WaPhone.normalize(req.getPhone());
+            if (phone == null || alreadySent(P_ORDER, orderId)) {
+                return;
+            }
+            Long contactId = contact(phone, req.getCustomerName());
+            if (contactId == null) {
+                return;
+            }
+            String name = firstName(req.getCustomerName());
+            boolean cashOnDelivery = "CONTRA_ENTREGA".equals(req.getPaymentMethod());
+            String payment = cashOnDelivery ? "pago contra entrega" : "pago con tarjeta";
+            store.enqueue(WaStore.Draft.builder()
+                    .contactId(contactId).phone(phone)
+                    .channel(WaStore.CH_VENTA_LINEA).purpose(P_ORDER).msgType("TEMPLATE")
+                    .templateName(settings.get(WaSettingsService.STORE_ORDER_TEMPLATE))
+                    .templateLang(settings.get(WaSettingsService.STORE_TEMPLATE_LANG))
+                    .templateParams(mapper.writeValueAsString(List.of(name, orderId, payment)))
+                    .body("Hola " + name + ", recibimos tu pedido " + orderId + " en fossilescorp.com (" + payment
+                            + "). En breve te escribiremos por este medio para confirmarlo."
+                            + (cashOnDelivery ? "" : " Ten a la mano el número de autorización de tu pago."))
+                    .sourceType(SOURCE_ORDER)
+                    .build());
+        } catch (Exception e) {
+            log.warn("Tienda: no se pudo poner en cola el aviso de pedido recibido: {}", e.getMessage());
+        }
+    }
+
+    // ─── Va en camino ───────────────────────────────────────────────
+
+    @Scheduled(fixedDelay = 5 * 60 * 1000L, initialDelay = 4 * 60 * 1000L)
+    public void tick() {
+        try {
+            if (!settings.tablesReady() || !settings.getBool(WaSettingsService.STORE_NOTIFY_GUIDE) || "OFF".equals(settings.sendMode())) {
+                return;
+            }
+            int queued = enqueueGuides();
+            if (queued > 0) {
+                log.info("Tienda: {} avisos de guía en cola", queued);
+            }
+        } catch (Exception e) {
+            log.warn("Tienda: no se pudieron programar los avisos de guía: {}", e.getMessage());
+        }
+    }
+
+    /** Pedidos de la página recientes (despachados o creados hace poco), con guía y sin aviso todavía. Devuelve cuántos puso en cola. */
+    public int enqueueGuides() throws Exception {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT s.id, o.store_order_id, s.customer_name, s.phone, s.guide_number, s.shipping_carrier "
+                        + "FROM store_order o JOIN online_sale s ON s.id = o.online_sale_id "
+                        + "WHERE s.guide_number IS NOT NULL AND TRIM(s.guide_number) <> '' AND COALESCE(s.dispatched_at, o.created_at) >= ? "
+                        + "AND NOT EXISTS (SELECT 1 FROM wa_message m WHERE m.source_type = ? AND m.source_id = s.id AND m.purpose = ?) "
+                        + "ORDER BY s.id LIMIT 50",
+                Timestamp.valueOf(LocalDateTime.now().minusDays(GUIDE_DAYS)), SOURCE_SALE, P_GUIDE);
+        int queued = 0;
+        for (Map<String, Object> row : rows) {
+            String phone = WaPhone.normalize((String) row.get("phone"));
+            Long contactId = phone == null ? null : contact(phone, (String) row.get("customer_name"));
+            if (contactId == null) {
+                continue;
+            }
+            String name = firstName((String) row.get("customer_name"));
+            String orderId = String.valueOf(row.get("store_order_id"));
+            String carrier = row.get("shipping_carrier") == null || row.get("shipping_carrier").toString().isBlank()
+                    ? "nuestro servicio de mensajería" : row.get("shipping_carrier").toString().trim();
+            String guide = row.get("guide_number").toString().trim();
+            store.enqueue(WaStore.Draft.builder()
+                    .contactId(contactId).phone(phone)
+                    .channel(WaStore.CH_VENTA_LINEA).purpose(P_GUIDE).msgType("TEMPLATE")
+                    .templateName(settings.get(WaSettingsService.STORE_GUIDE_TEMPLATE))
+                    .templateLang(settings.get(WaSettingsService.STORE_TEMPLATE_LANG))
+                    .templateParams(mapper.writeValueAsString(List.of(name, orderId, carrier, guide)))
+                    .body("Hola " + name + ", tu pedido " + orderId + " de Fossiles ya va en camino con " + carrier
+                            + ". Número de guía: " + guide + ". Puedes ver cómo va en fossilescorp.com/seguimiento")
+                    .sourceType(SOURCE_SALE).sourceId(((Number) row.get("id")).longValue())
+                    .build());
+            queued++;
+        }
+        return queued;
+    }
+
+    // ─── Apoyo ──────────────────────────────────────────────────────
+
+    /** Contacto del cliente; null si pidió no recibir mensajes o está bloqueado. */
+    private Long contact(String phone, String name) {
+        long id = store.upsertContact(phone, name, List.of("VENTA_LINEA"), null, null);
+        List<Map<String, Object>> rows = jdbc.queryForList("SELECT opt_out_at, blocked_at FROM wa_contact WHERE id = ?", id);
+        if (!rows.isEmpty() && (rows.get(0).get("opt_out_at") != null || rows.get(0).get("blocked_at") != null)) {
+            return null;
+        }
+        return id;
+    }
+
+    private boolean alreadySent(String purpose, String orderId) {
+        Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE purpose = ? AND source_type = ? "
+                + "AND STRPOS(COALESCE(body, ''), ?) > 0", Integer.class, purpose, SOURCE_ORDER, orderId);
+        return n != null && n > 0;
+    }
+
+    /** «maría josé pérez» → «María». Sin nombre: «cliente». */
+    static String firstName(String name) {
+        String first = name == null ? "" : name.trim().split("\\s+")[0];
+        if (first.isEmpty()) {
+            return "cliente";
+        }
+        return first.substring(0, 1).toUpperCase() + first.substring(1).toLowerCase();
+    }
+}

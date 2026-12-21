@@ -19,7 +19,7 @@ class PublicStoreControllerTaxpayerTest {
 
     private final FelReceptorLookupService lookup = mock(FelReceptorLookupService.class);
     private final MockMvc mvc = MockMvcBuilders
-            .standaloneSetup(new PublicStoreController(null, null, null, lookup, null, null, null)).build();
+            .standaloneSetup(new PublicStoreController(null, null, null, lookup, null, null, null, null)).build();
 
     @Test
     void devuelveElNombre() throws Exception {
