@@ -58,6 +58,7 @@ public class WhatsAppAdminController {
     private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService customerCodes;
     private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaChatLabelService chatLabels;
     private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaPushService push;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaStoreTemplateService storeTemplates;
 
     @GetMapping("/overview")
     public ResponseEntity<Map<String, Object>> overview() throws BusinessException {
@@ -82,6 +83,19 @@ public class WhatsAppAdminController {
             @RequestParam(required = false) Long kioskId,
             @RequestParam(defaultValue = "false") boolean includeTest) throws BusinessException {
         return ResponseEntity.ok(demographics.demographics(from, to, kioskId, includeTest));
+    }
+
+    // --- plantillas de los avisos al cliente de la tienda (crearlas en Meta y ver si ya están aprobadas)
+    @GetMapping("/store-templates")
+    public ResponseEntity<java.util.List<Map<String, Object>>> storeTemplates() throws BusinessException {
+        guard.assertCanView();
+        return ResponseEntity.ok(storeTemplates.status());
+    }
+
+    @PostMapping("/store-templates/{key}")
+    public ResponseEntity<java.util.List<Map<String, Object>>> createStoreTemplate(@PathVariable String key) throws BusinessException {
+        guard.assertCanEdit();
+        return ResponseEntity.ok(storeTemplates.create(key));
     }
 
     // --- configuración
