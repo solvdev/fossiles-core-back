@@ -199,6 +199,8 @@ public final class StoreDtos {
     public static class OrderResponse {
         private Long saleId;
         private String saleNumber;
+        /** true: pedido contra entrega recibido que todavía espera confirmación; aún no hay venta. */
+        private Boolean pending;
     }
 
     /** NIT que el cliente escribió en la página (sin guiones). */
