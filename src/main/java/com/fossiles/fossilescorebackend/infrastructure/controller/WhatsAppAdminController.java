@@ -282,8 +282,23 @@ public class WhatsAppAdminController {
     public ResponseEntity<List<Map<String, Object>>> conversations(
             @RequestParam(required = false) String search,
             @RequestParam(required = false) String tag,
-            @RequestParam(required = false) Boolean needsAdvisor) throws BusinessException {
-        return ResponseEntity.ok(admin.conversations(search, tag, needsAdvisor));
+            @RequestParam(required = false) Boolean needsAdvisor,
+            @RequestParam(required = false) Boolean unanswered) throws BusinessException {
+        return ResponseEntity.ok(admin.conversations(search, tag, needsAdvisor, unanswered));
+    }
+
+    /** «Que conteste el bot» en uno o varios chats: { contactIds: [..], on: true|false }. */
+    @PostMapping("/conversations/bot-take")
+    public ResponseEntity<Map<String, Object>> botTake(@RequestBody Map<String, Object> body) throws BusinessException {
+        List<Long> ids = new java.util.ArrayList<>();
+        if (body.get("contactIds") instanceof List<?> raw) {
+            for (Object o : raw) {
+                if (o instanceof Number n) {
+                    ids.add(n.longValue());
+                }
+            }
+        }
+        return ResponseEntity.ok(admin.botTake(ids, !Boolean.FALSE.equals(body.get("on"))));
     }
 
     /** Chat en vivo: id del último mensaje; la pantalla recarga solo cuando cambia. */

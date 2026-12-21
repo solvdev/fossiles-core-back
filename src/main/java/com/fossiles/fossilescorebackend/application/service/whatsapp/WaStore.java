@@ -622,6 +622,13 @@ public class WaStore {
         return tag.trim().toUpperCase(Locale.ROOT).replace(",", " ").replaceAll("\\s+", "_");
     }
 
+    /** El asesor eligió que el bot atienda este chat: contesta ahí aunque esté en «solo números de prueba». */
+    public static final String TAG_BOT_CHAT = "BOT_ATIENDE";
+
+    public static boolean hasTag(Map<String, Object> contact, String tag) {
+        return contact != null && contact.get("tags") != null && parseTags(String.valueOf(contact.get("tags"))).contains(tag);
+    }
+
     public static Set<String> parseTags(String text) {
         Set<String> set = new LinkedHashSet<>();
         if (text == null) {
