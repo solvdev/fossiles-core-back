@@ -94,5 +94,13 @@ public interface OnlineSaleRepository extends JpaRepository<OnlineSaleEntity, Lo
            "OR s.saleNumber = :q) " +
            "ORDER BY s.id DESC")
     List<OnlineSaleEntity> searchShipments(@Param("q") String q, org.springframework.data.domain.Pageable pageable);
-}
 
+    /**
+     * Marca el primer escaneo en bodega sin pasar por @PreUpdate (no toca montos ni updatedAt).
+     * Si ya estaba marcado no cambia nada.
+     */
+    @org.springframework.data.jpa.repository.Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE OnlineSaleEntity s SET s.warehouseScannedAt = :scannedAt " +
+           "WHERE s.id = :id AND s.warehouseScannedAt IS NULL")
+    int markWarehouseScanned(@Param("id") Long id, @Param("scannedAt") java.time.LocalDateTime scannedAt);
+}
