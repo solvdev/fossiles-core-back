@@ -175,7 +175,7 @@ public class WaPushService {
                     "Si ves esto con la app cerrada, los avisos funcionan.", 0L);
         } catch (Exception ex) {
             out.put("ok", false);
-            out.put("message", "No se pudo hablar con Firebase: " + shorten(ex.getMessage()));
+            out.put("message", ex.getMessage() == null ? "No se pudo hablar con Firebase." : ex.getMessage());
             return out;
         }
         long accepted = results.stream().filter("ok"::equals).count();
@@ -309,8 +309,10 @@ public class WaPushService {
                 .claim("iss", c.clientEmail())
                 .claim("scope", SCOPE)
                 .claim("aud", c.tokenUri())
-                .issuedAt(new Date(now))
-                .expiration(new Date(now + 3_600_000L))
+                // Margen por si el reloj del servidor va adelantado o atrasado: Google rechaza un «iat» en el futuro y
+                // una vigencia de más de una hora («invalid_grant: Invalid JWT»).
+                .issuedAt(new Date(now - 60_000L))
+                .expiration(new Date(now + 3_000_000L))
                 .signWith(key, Jwts.SIG.RS256)
                 .compact();
         String form = "grant_type=" + URLEncoder.encode("urn:ietf:params:oauth:grant-type:jwt-bearer", StandardCharsets.UTF_8)
@@ -322,8 +324,7 @@ public class WaPushService {
                 .build();
         HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         if (response.statusCode() >= 300) {
-            throw new IllegalStateException("Google no entregó el token de acceso (" + response.statusCode() + "): "
-                    + shorten(response.body()));
+            throw new IllegalStateException(explainTokenError(response.statusCode(), response.body(), c.clientEmail()));
         }
         JsonNode node = mapper.readTree(response.body());
         cachedToken = node.path("access_token").asText(null);
@@ -333,6 +334,27 @@ public class WaPushService {
         cachedTokenUntil = now + Math.max(60, node.path("expires_in").asLong(3600) - 120) * 1000L;
         cachedCredentialHash = hash;
         return cachedToken;
+    }
+
+    /** Lo que dijo Google al pedir el token, en palabras que digan qué hacer. */
+    static String explainTokenError(int status, String body, String clientEmail) {
+        String raw = body == null ? "" : body;
+        String lower = raw.toLowerCase(java.util.Locale.ROOT);
+        String what;
+        if (lower.contains("invalid jwt signature")) {
+            what = "Google no reconoce la firma: la llave guardada ya no existe en Firebase (se borró o se generó otra) o "
+                    + "se pegó incompleta. Genera una llave nueva en Firebase > Configuración del proyecto > Cuentas de "
+                    + "servicio > «Generar nueva clave privada» y pega el archivo completo en la configuración de avisos.";
+        } else if (lower.contains("short-lived") || lower.contains("iat") || lower.contains("exp ")) {
+            what = "Google rechazó la hora del token: el reloj del servidor está desfasado. Hay que sincronizar la hora del "
+                    + "servidor del back.";
+        } else if (lower.contains("account not found") || lower.contains("invalid_client") || lower.contains("deleted")) {
+            what = "La cuenta de servicio " + clientEmail + " ya no existe o está deshabilitada en Firebase. Genera una "
+                    + "llave nueva y pégala completa.";
+        } else {
+            what = "Revisa que la llave de Firebase sea el archivo completo de la cuenta de servicio.";
+        }
+        return "Google no entregó el token de acceso (" + status + "). " + what + " Respuesta de Google: " + shorten(raw);
     }
 
     private static String displayPhone(String phone) {
