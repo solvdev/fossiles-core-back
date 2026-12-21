@@ -135,6 +135,15 @@ public class WaSettingsService {
     public static final String BIRTHDAY_TEMPLATE = "BIRTHDAY_TEMPLATE";
     public static final String BIRTHDAY_TEMPLATE_LANG = "BIRTHDAY_TEMPLATE_LANG";
 
+    // --- Avisos al cliente de la tienda en línea (plantillas aprobadas en Meta) ----------------------------------
+    /** Aviso «recibimos tu pedido» al entrar un pedido de la página. */
+    public static final String STORE_NOTIFY_ORDER = "STORE_NOTIFY_ORDER";
+    public static final String STORE_ORDER_TEMPLATE = "STORE_ORDER_TEMPLATE";
+    /** Aviso «va en camino» cuando el pedido de la página ya tiene guía. */
+    public static final String STORE_NOTIFY_GUIDE = "STORE_NOTIFY_GUIDE";
+    public static final String STORE_GUIDE_TEMPLATE = "STORE_GUIDE_TEMPLATE";
+    public static final String STORE_TEMPLATE_LANG = "STORE_TEMPLATE_LANG";
+
     // --- Facebook Messenger e Instagram (misma app de Meta y mismo webhook que WhatsApp) -------------------------
     /** Id de la página de Facebook de la tienda (entry.id del webhook «page»). */
     public static final String FB_PAGE_ID = "SOCIAL_FB_PAGE_ID";
@@ -275,6 +284,11 @@ public class WaSettingsService {
         DEFAULTS.put(BIRTHDAY_SEND_HOUR, "9");
         DEFAULTS.put(BIRTHDAY_TEMPLATE, "feliz_cumpleanos");
         DEFAULTS.put(BIRTHDAY_TEMPLATE_LANG, "es");
+        DEFAULTS.put(STORE_NOTIFY_ORDER, "false");
+        DEFAULTS.put(STORE_ORDER_TEMPLATE, "pedido_recibido");
+        DEFAULTS.put(STORE_NOTIFY_GUIDE, "false");
+        DEFAULTS.put(STORE_GUIDE_TEMPLATE, "pedido_en_camino");
+        DEFAULTS.put(STORE_TEMPLATE_LANG, "es");
     }
 
     private final JdbcTemplate jdbc;
