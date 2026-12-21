@@ -58,6 +58,7 @@ public class WaChatbotService {
     private final WaCustomerCodeService customerCodes;
     private final WaBotRuleService botRules;
     private final WaSocialClient social;
+    private final WaPushService push;
 
     // ------------------------------------------------------------------ entrada (webhook)
 
@@ -157,7 +158,11 @@ public class WaChatbotService {
         // clientes de verdad no gastan IA ni reciben nada; sus mensajes quedan para el asesor.
         boolean canReply = dispatch.blockReason(phone) == null;
         String botState = settings.getBool(WaSettingsService.AI_ENABLED) && botHere && !paused && canReply ? "PENDIENTE" : null;
-        store.insertInbound(contactId, phone, channel, text, metaId, botState, mediaUrl);
+        long saved = store.insertInbound(contactId, phone, channel, text, metaId, botState, mediaUrl);
+        if (saved > 0 && botState == null) {
+            // El bot no va a contestar: se avisa a los teléfonos de los asesores.
+            push.notifyInbound(contactId, phone, text, mediaUrl != null);
+        }
     }
 
     /**
@@ -490,6 +495,7 @@ public class WaChatbotService {
     private void handoff(long contactId) {
         store.setBotPaused(contactId, true);
         store.addTags(contactId, List.of("REQUIERE_ASESOR"));
+        push.notifyHandoff(contactId);
     }
 
     private boolean asksForHuman(String text) {

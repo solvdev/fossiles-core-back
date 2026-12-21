@@ -31,6 +31,7 @@ public class WaAdminService {
     private final WaChatbotService chatbot;
     private final WhatsAppCloudClient client;
     private final WaMediaService media;
+    private final WaChatLabelService chatLabels;
     private final PlatformTransactionManager transactionManager;
 
     // ------------------------------------------------------------------ configuración
@@ -396,7 +397,7 @@ public class WaAdminService {
     public Map<String, Object> setChatLabel(long contactId, String tag, boolean on) throws BusinessException {
         guard.assertCanView();
         String label = WaStore.normalizeTag(tag);
-        if (!CHAT_LABELS.contains(label)) {
+        if (!CHAT_LABELS.contains(label) && !chatLabels.exists(label)) {
             throw new BusinessException("Esa etiqueta no se puede poner desde el chat.");
         }
         if (store.contact(contactId) == null) {
