@@ -56,6 +56,8 @@ public class WhatsAppAdminController {
     private final WaSocialClient socialClient;
     private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaQuickReplyService quickReplies;
     private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService customerCodes;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaChatLabelService chatLabels;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaPushService push;
 
     @GetMapping("/overview")
     public ResponseEntity<Map<String, Object>> overview() throws BusinessException {
@@ -326,6 +328,41 @@ public class WhatsAppAdminController {
     public ResponseEntity<Map<String, Object>> block(@PathVariable long contactId, @RequestBody Map<String, Boolean> body)
             throws BusinessException {
         return ResponseEntity.ok(admin.setBlocked(contactId, Boolean.TRUE.equals(body.get("blocked"))));
+    }
+
+    // --- etiquetas del chat (4 fijas + las que crea el equipo). Guardar y borrar devuelven la lista completa.
+    @GetMapping("/chat-labels")
+    public ResponseEntity<List<Map<String, Object>>> chatLabels() throws BusinessException {
+        return ResponseEntity.ok(chatLabels.list());
+    }
+
+    @PutMapping("/chat-labels")
+    public ResponseEntity<List<Map<String, Object>>> saveChatLabel(@RequestBody Map<String, Object> body) throws BusinessException {
+        return ResponseEntity.ok(chatLabels.save(body));
+    }
+
+    @DeleteMapping("/chat-labels/{id}")
+    public ResponseEntity<List<Map<String, Object>>> deleteChatLabel(@PathVariable long id) throws BusinessException {
+        return ResponseEntity.ok(chatLabels.delete(id));
+    }
+
+    // --- notificaciones push de la app móvil
+    @GetMapping("/push/status")
+    public ResponseEntity<Map<String, Object>> pushStatus() throws BusinessException {
+        return ResponseEntity.ok(push.status());
+    }
+
+    /** La app registra su token: { token, platform }. */
+    @PostMapping("/push/devices")
+    public ResponseEntity<Map<String, Object>> registerPushDevice(@RequestBody Map<String, Object> body) throws BusinessException {
+        return ResponseEntity.ok(push.register(body));
+    }
+
+    /** Al cerrar sesión en el teléfono: { token }. */
+    @PostMapping("/push/devices/remove")
+    public ResponseEntity<Map<String, Object>> removePushDevice(@RequestBody Map<String, Object> body) {
+        push.unregister(body.get("token") == null ? null : body.get("token").toString());
+        return ResponseEntity.ok(Map.of("ok", true));
     }
 
     // --- respuestas rápidas (/nombre en el chat)

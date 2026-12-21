@@ -21,6 +21,7 @@ import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.On
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductionOrderItemRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductionOrderRepository;
+import com.fossiles.fossilescorebackend.infrastructure.util.GuatemalaDateTime;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
@@ -55,6 +56,23 @@ public class PublicOnlineWarehouseController {
     @Transactional(readOnly = true)
     public ResponseEntity<CustomerShipmentResponse> getOnlineSaleDetail(@PathVariable Long onlineSaleId)
             throws ResourceNotFoundException {
+        OnlineSaleEntity sale = onlineSaleRepository.findById(onlineSaleId)
+                .orElseThrow(() -> new ResourceNotFoundException("Online Sale", onlineSaleId));
+        return ResponseEntity.ok(toShipment(sale, true));
+    }
+
+    /**
+     * Deja constancia de que bodega escaneó el QR de la venta. Solo guarda el primer escaneo; volver a
+     * escanear no cambia nada. No recibe piezas ni despacha.
+     */
+    @PutMapping("/sales/{onlineSaleId}/scan")
+    @Transactional(rollbackFor = Exception.class)
+    public ResponseEntity<CustomerShipmentResponse> markScanned(@PathVariable Long onlineSaleId)
+            throws ResourceNotFoundException {
+        if (!onlineSaleRepository.existsById(onlineSaleId)) {
+            throw new ResourceNotFoundException("Online Sale", onlineSaleId);
+        }
+        onlineSaleRepository.markWarehouseScanned(onlineSaleId, GuatemalaDateTime.now());
         OnlineSaleEntity sale = onlineSaleRepository.findById(onlineSaleId)
                 .orElseThrow(() -> new ResourceNotFoundException("Online Sale", onlineSaleId));
         return ResponseEntity.ok(toShipment(sale, true));
@@ -229,6 +247,7 @@ public class PublicOnlineWarehouseController {
                 .guideNumber(sale.getGuideNumber())
                 .paymentMethod(sale.getPaymentMethod())
                 .saleStatus(sale.getStatus())
+                .warehouseScannedAt(sale.getWarehouseScannedAt())
                 .saleDate(sale.getSaleDate())
                 .totalAmount(sale.getTotalAmount())
                 .shippingCost(sale.getShippingCost())

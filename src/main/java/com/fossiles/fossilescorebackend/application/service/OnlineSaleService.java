@@ -1141,6 +1141,8 @@ public class OnlineSaleService {
         sale.setStatus(previousStatus);
         sale.setGuideNumber(null);
         sale.setDispatchedAt(null);
+        // Vuelve a la lista de pendientes de la app de bodega.
+        sale.setWarehouseScannedAt(null);
         sale.setObservations((sale.getObservations() != null ? sale.getObservations() + " | " : "")
                 + "ENVÍO ANULADO: " + (reason != null && !reason.isBlank() ? reason : "Sin razón especificada")
                 + " → " + previousStatus);

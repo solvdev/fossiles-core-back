@@ -146,7 +146,10 @@ public class WaSettingsService {
     public static final String MESSENGER_BOT = "SOCIAL_MESSENGER_BOT";
     public static final String INSTAGRAM_BOT = "SOCIAL_INSTAGRAM_BOT";
 
-    public static final Set<String> SECRET_KEYS = Set.of(ACCESS_TOKEN, APP_SECRET, AI_API_KEY, FB_PAGE_TOKEN);
+    /** JSON de la cuenta de servicio de Firebase para las notificaciones push de la app móvil (WaPushService). */
+    public static final String PUSH_FCM_SERVICE_ACCOUNT = "PUSH_FCM_SERVICE_ACCOUNT";
+    public static final Set<String> SECRET_KEYS = Set.of(ACCESS_TOKEN, APP_SECRET, AI_API_KEY, FB_PAGE_TOKEN,
+            PUSH_FCM_SERVICE_ACCOUNT);
 
     public static final String DEFAULT_SYSTEM_PROMPT = """
             Eres la asesora de ventas en línea de Fossiles, marca guatemalteca de artículos de cuero (cinchos, \
@@ -232,6 +235,7 @@ public class WaSettingsService {
         DEFAULTS.put(AI_ENABLED, "false");
         DEFAULTS.put(AI_PROVIDER, "OPENAI");
         DEFAULTS.put(AI_API_KEY, "");
+        DEFAULTS.put(PUSH_FCM_SERVICE_ACCOUNT, "");
         DEFAULTS.put(AI_MODEL, "");
         DEFAULTS.put(AI_BASE_URL, "");
         DEFAULTS.put(AI_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT);
