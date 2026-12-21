@@ -585,7 +585,7 @@ public class WaAdminService {
     public List<Map<String, Object>> saveRule(Long id, Map<String, Object> body) throws BusinessException {
         guard.assertCanEdit();
         Long target = asLong(body.get("targetProductId"));
-        // Sin producto fijo se ofrece una categoría: el sistema elige el más vendido que combine con lo que compró.
+        // Sin producto fijo se ofrece la categoría en general (según el público de lo que compró), sin nombrar un estilo.
         Long targetCategory = target != null ? null : asLong(body.get("targetCategoryId"));
         if (target == null && targetCategory == null) {
             throw new BusinessException("Elija qué ofrecer: una categoría o un producto.");
