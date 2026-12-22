@@ -17,6 +17,15 @@ import static org.mockito.Mockito.when;
 class WaStoreTemplateServiceTest {
 
     @Test
+    void elTextoDebeLlevarSusVariablesYNoEmpezarConUna() {
+        assertThat(WaStoreTemplateService.problem("¡Hola {{1}}! 🎉 Pedido {{2}} ({{3}}). Gracias 🙌", 3)).isNull();
+        assertThat(WaStoreTemplateService.problem("Hola {{1}}, pedido {{2}}.", 3)).contains("{{3}}");
+        assertThat(WaStoreTemplateService.problem("Hola {{1}} {{2}} {{3}} {{4}}.", 3)).contains("sobra");
+        assertThat(WaStoreTemplateService.problem("{{1}}, tu pedido {{2}} ({{3}}).", 3)).contains("empiece");
+        assertThat(WaStoreTemplateService.render("Hola {{1}}, pedido {{2}} 🎉", java.util.List.of("María", "W1"))).isEqualTo("Hola María, pedido W1 🎉");
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void creaLaPlantillaDeUtilidadYDevuelveElEstado() throws Exception {
         WhatsAppCloudClient client = mock(WhatsAppCloudClient.class);
@@ -31,11 +40,13 @@ class WaStoreTemplateServiceTest {
         // Meta busca por «contiene»: devuelve también otra parecida, que no debe contar.
         when(client.graphGet(org.mockito.ArgumentMatchers.startsWith("123/message_templates?name=pedido_recibido")))
                 .thenReturn(new WhatsAppCloudClient.GraphResult(om.readTree(
-                        "{\"data\":[{\"name\":\"pedido_recibido_v2\",\"status\":\"REJECTED\"},{\"name\":\"pedido_recibido\",\"status\":\"PENDING\"}]}"), null));
+                        "{\"data\":[{\"name\":\"pedido_recibido_v2\",\"status\":\"REJECTED\"}]}"), null),
+                        new WhatsAppCloudClient.GraphResult(om.readTree(
+                        "{\"data\":[{\"id\":\"9\",\"name\":\"pedido_recibido\",\"status\":\"PENDING\"}]}"), null));
         when(client.graphGet(org.mockito.ArgumentMatchers.startsWith("123/message_templates?name=pedido_en_camino")))
                 .thenReturn(new WhatsAppCloudClient.GraphResult(om.readTree("{\"data\":[]}"), null));
 
-        List<Map<String, Object>> rows = new WaStoreTemplateService(client, settings).create("ORDER");
+        List<Map<String, Object>> rows = new WaStoreTemplateService(client, settings).submit("ORDER");
 
         ArgumentCaptor<Map<String, Object>> body = ArgumentCaptor.forClass(Map.class);
         verify(client).graphPost(eq("123/message_templates"), body.capture());
