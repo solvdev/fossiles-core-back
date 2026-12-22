@@ -36,6 +36,7 @@ public class SalesDashboardController {
     private final VendorSalesDashboardService vendorSalesDashboardService;
     private final SalesUnifiedService salesUnifiedService;
     private final OpvShipmentCatalogService opvShipmentCatalogService;
+    private final com.fossiles.fossilescorebackend.application.service.store.StoreInsightsService storeInsightsService;
 
     @GetMapping("/dashboard/consolidated")
     public ResponseEntity<SalesConsolidatedResponse> getConsolidated(
@@ -75,6 +76,16 @@ public class SalesDashboardController {
             @RequestParam(defaultValue = "false") boolean refresh
     ) throws BusinessException {
         return ResponseEntity.ok(onlineSalesDashboardService.getDashboard(startDate, endDate, refresh));
+    }
+
+    /** Análisis de la página web: ventas de Core + visitas de Google Analytics + conclusiones. */
+    @GetMapping("/dashboard/store")
+    public ResponseEntity<java.util.Map<String, Object>> getStore(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
+            @RequestParam(defaultValue = "false") boolean refresh
+    ) throws BusinessException {
+        return ResponseEntity.ok(storeInsightsService.insights(startDate, endDate, refresh));
     }
 
     @GetMapping("/dashboard/vendor")
