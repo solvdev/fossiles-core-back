@@ -366,6 +366,15 @@ public class WhatsAppAdminController {
         return ResponseEntity.ok(admin.replyImage(contactId, file, text));
     }
 
+    /** Foto de una respuesta rápida: ya está subida, se manda por su enlace. */
+    @PostMapping("/conversations/{contactId}/reply-image-link")
+    public ResponseEntity<Map<String, Object>> replyImageLink(@PathVariable long contactId, @RequestBody Map<String, Object> body)
+            throws BusinessException {
+        String url = body.get("url") == null ? "" : body.get("url").toString();
+        quickReplies.assertPhoto(url);
+        return ResponseEntity.ok(admin.replyImageLink(contactId, url, body.get("text") == null ? null : body.get("text").toString()));
+    }
+
     @PostMapping("/conversations/{contactId}/bot")
     public ResponseEntity<Map<String, Object>> bot(@PathVariable long contactId, @RequestBody Map<String, Boolean> body)
             throws BusinessException {
@@ -435,6 +444,13 @@ public class WhatsAppAdminController {
     @PutMapping("/quick-replies")
     public ResponseEntity<List<Map<String, Object>>> saveQuickReply(@RequestBody Map<String, Object> body) throws BusinessException {
         return ResponseEntity.ok(quickReplies.save(body));
+    }
+
+    @PostMapping(value = "/quick-replies/photo", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<Map<String, Object>> uploadQuickReplyPhoto(
+            @org.springframework.web.bind.annotation.RequestPart("file") org.springframework.web.multipart.MultipartFile file)
+            throws BusinessException {
+        return ResponseEntity.ok(quickReplies.uploadPhoto(file));
     }
 
     @DeleteMapping("/quick-replies/{id}")
