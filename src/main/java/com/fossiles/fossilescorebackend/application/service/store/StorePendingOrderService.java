@@ -90,7 +90,7 @@ public class StorePendingOrderService {
         if (digits.length() < 8 || !tableReady()) {
             return TrackingResponse.builder().found(false).build();
         }
-        List<TrackingResponse> rows = jdbc.query("SELECT store_order_id, status, created_at FROM store_pending_order "
+        List<TrackingResponse> rows = jdbc.query("SELECT store_order_id, status, created_at, note FROM store_pending_order "
                         + "WHERE UPPER(store_order_id) = :order AND status IN ('PENDIENTE', 'CREANDO', 'DESCARTADO') "
                         + "AND REPLACE(REPLACE(COALESCE(phone, ''), ' ', ''), '-', '') LIKE :phone",
                 new MapSqlParameterSource("order", orderNumber.trim().toUpperCase())
@@ -98,7 +98,8 @@ public class StorePendingOrderService {
                 (rs, i) -> TrackingResponse.builder()
                         .found(true)
                         .orderNumber(rs.getString("store_order_id"))
-                        .status(DISCARDED.equals(rs.getString("status")) ? "CANCELADO" : "POR_CONFIRMAR")
+                        .status(DISCARDED.equals(rs.getString("status")) ? "DESCARTADO" : "POR_CONFIRMAR")
+                        .reason(DISCARDED.equals(rs.getString("status")) ? rs.getString("note") : null)
                         .date(rs.getTimestamp("created_at").toLocalDateTime().toLocalDate().toString())
                         .items(List.of())
                         .build());
@@ -189,7 +190,7 @@ public class StorePendingOrderService {
     }
 
     public void discard(long id, String reason) throws BusinessException {
-        row(id);
+        Map<String, Object> row = row(id);
         int n = jdbc.update("UPDATE store_pending_order SET status = 'DESCARTADO', note = :note, resolved_at = :now, "
                         + "resolved_by = :user WHERE id = :id AND status = 'PENDIENTE'",
                 new MapSqlParameterSource("note", reason == null ? null : cut(reason.trim(), 300)).addValue("id", id)
@@ -197,6 +198,12 @@ public class StorePendingOrderService {
                         .addValue("user", securityUtil.getCurrentUserId()));
         if (n == 0) {
             throw new BusinessException("Este pedido ya fue confirmado o descartado. Actualiza la lista.");
+        }
+        try {
+            // Aviso al cliente (si está encendido): nunca tumba el descarte.
+            emails.orderCancelled(mapper.readValue(String.valueOf(row.get("data")), OrderRequest.class), reason);
+        } catch (Exception e) {
+            log.warn("Tienda: no se pudo avisar por correo del pedido descartado {}: {}", id, e.getMessage());
         }
     }
 

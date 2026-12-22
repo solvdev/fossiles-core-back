@@ -151,6 +151,8 @@ public class WaSettingsService {
     public static final String STORE_CONFIRMED_TEMPLATE = "STORE_CONFIRMED_TEMPLATE";
     public static final String STORE_CONFIRMED_TEMPLATE_TEXT = "STORE_CONFIRMED_TEMPLATE_TEXT";
     public static final String STORE_EMAIL_CONFIRMED = "STORE_EMAIL_CONFIRMED";
+    /** Correo «tu pedido fue cancelado»: al descartarlo antes de confirmar o al cancelar/anular la venta. */
+    public static final String STORE_EMAIL_CANCELLED = "STORE_EMAIL_CANCELLED";
     /** Correos al cliente de la tienda (salen por el SMTP de Core y quedan en store_email_log). */
     public static final String STORE_EMAIL_ORDER = "STORE_EMAIL_ORDER";
     public static final String STORE_EMAIL_GUIDE = "STORE_EMAIL_GUIDE";
@@ -314,6 +316,7 @@ public class WaSettingsService {
         DEFAULTS.put(STORE_CONFIRMED_TEMPLATE, "pedido_confirmado");
         DEFAULTS.put(STORE_CONFIRMED_TEMPLATE_TEXT, "");
         DEFAULTS.put(STORE_EMAIL_CONFIRMED, "false");
+        DEFAULTS.put(STORE_EMAIL_CANCELLED, "false");
         DEFAULTS.put(STORE_EMAIL_ORDER, "false");
         DEFAULTS.put(STORE_EMAIL_GUIDE, "false");
         DEFAULTS.put(STORE_EMAIL_INVOICE, "false");
