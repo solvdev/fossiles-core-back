@@ -38,6 +38,7 @@ public class PublicStoreController {
     private final com.fossiles.fossilescorebackend.application.service.store.StoreCustomerService customerService;
     private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaOnlineCodeService onlineCodes;
     private final com.fossiles.fossilescorebackend.application.service.store.StorePendingOrderService pendingOrders;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaStoreOrderNotifier notifier;
 
     /** Nombre del NIT en SAT para que el cliente lo confirme antes de pagar. Va por POST para no dejar el NIT en los registros. */
     @PostMapping("/taxpayer")
@@ -91,11 +92,14 @@ public class PublicStoreController {
     public ResponseEntity<OrderResponse> createOrder(@Valid @RequestBody OrderRequest request) {
         // El pedido espera a que venta en línea lo confirme con el cliente antes de volverse venta.
         if (pendingOrders.mustWait(request)) {
-            return ResponseEntity.ok(pendingOrders.hold(request));
+            OrderResponse held = pendingOrders.hold(request);
+            notifier.orderReceived(request);
+            return ResponseEntity.ok(held);
         }
         try {
             OrderResponse order = orderService.placeOrder(request);
             registerCode(request, order);
+            notifier.orderReceived(request);
             return ResponseEntity.ok(order);
         } catch (DataIntegrityViolationException e) {
             // El mismo pedido llegó dos veces a la vez: la otra petición ya creó la venta; se devuelve esa.
