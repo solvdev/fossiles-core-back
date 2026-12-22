@@ -77,30 +77,41 @@ public class StoreEmailService {
             if (line != null) {
                 total = total.add(line);
             }
-            String detail = join(item.getColorId() == null ? null : colors.get(item.getColorId()),
+            String color = item.getColorId() == null ? null : colors.get(item.getColorId());
+            String detail = join(color == null ? null : title(color),
                     item.getSize() == null || item.getSize().isBlank() ? null : "Talla " + item.getSize());
-            rows.append("<tr><td style=\"padding:6px 0\">").append(item.getQuantity()).append(" × ")
-                    .append(esc(products.getOrDefault(item.getProductId(), "Producto")))
-                    .append(detail.isEmpty() ? "" : " <span style=\"color:#78716c\">(" + esc(detail) + ")</span>")
-                    .append("</td><td style=\"padding:6px 0;text-align:right;white-space:nowrap\">")
+            String photo = photo(item.getProductId(), color);
+            rows.append("<tr>")
+                    .append("<td width=\"76\" style=\"padding:12px 0;border-bottom:1px solid #e7e2da;vertical-align:top\">")
+                    .append(photo == null
+                            ? "<div style=\"width:64px;height:64px;background:#f3efe9;border-radius:6px\"></div>"
+                            : "<img src=\"" + esc(photo) + "\" width=\"64\" height=\"64\" alt=\"\" style=\"display:block;width:64px;"
+                            + "height:64px;object-fit:cover;border-radius:6px;border:1px solid #e7e2da\">")
+                    .append("</td><td style=\"padding:12px 0;border-bottom:1px solid #e7e2da;vertical-align:top\">")
+                    .append("<div style=\"font-weight:bold;color:#1c1917\">").append(esc(title(products.getOrDefault(item.getProductId(), "Producto"))))
+                    .append("</div>")
+                    .append(detail.isEmpty() ? "" : "<div style=\"color:#78716c;font-size:13px\">" + esc(detail) + "</div>")
+                    .append("<div style=\"color:#78716c;font-size:13px\">Cantidad: ").append(item.getQuantity()).append("</div>")
+                    .append("</td><td style=\"padding:12px 0;border-bottom:1px solid #e7e2da;vertical-align:top;text-align:right;"
+                            + "white-space:nowrap;color:#1c1917\">")
                     .append(line == null ? "" : money(line)).append("</td></tr>");
         }
-        if (req.getShippingCost() != null) {
-            rows.append("<tr><td style=\"padding:6px 0\">Envío</td><td style=\"padding:6px 0;text-align:right\">")
-                    .append(money(req.getShippingCost())).append("</td></tr>");
-        }
-        rows.append("<tr><td style=\"padding:8px 0;border-top:1px solid #e7e5e4\"><strong>Total</strong></td>"
-                + "<td style=\"padding:8px 0;border-top:1px solid #e7e5e4;text-align:right\"><strong>")
-                .append(money(total)).append("</strong></td></tr>");
+        String totals = (req.getShippingCost() == null ? "" : "<tr><td style=\"padding:10px 0 2px;color:#78716c\">Envío</td>"
+                + "<td style=\"padding:10px 0 2px;text-align:right;color:#44403c\">" + money(req.getShippingCost()) + "</td></tr>")
+                + "<tr><td style=\"padding:6px 0;font-size:17px;font-weight:bold;color:#1c1917\">Total</td>"
+                + "<td style=\"padding:6px 0;text-align:right;font-size:17px;font-weight:bold;color:#1c1917\">" + money(total) + "</td></tr>";
         return layout("Recibimos tu pedido",
-                "<p>Hola " + esc(firstName(req.getCustomerName())) + ", gracias por tu compra.</p>"
-                        + "<p>Tu número de pedido es <strong style=\"font-family:monospace\">" + esc(orderId) + "</strong> ("
-                        + (cod ? "pago contra entrega" : "pago con tarjeta") + ").</p>"
-                        + "<table style=\"width:100%;border-collapse:collapse\">" + rows + "</table>"
+                "<p style=\"margin:0 0 18px\">Hola " + esc(firstName(req.getCustomerName())) + ", gracias por tu compra. "
+                        + "Este es el resumen de tu pedido.</p>"
+                        + box("Número de pedido", orderId, cod ? "Pago contra entrega" : "Pago con tarjeta")
+                        + "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"border-collapse:collapse;"
+                        + "margin-top:8px\">" + rows + "</table>"
+                        + "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"border-collapse:collapse\">"
+                        + totals + "</table>"
                         + (req.getAddress() == null || req.getAddress().isBlank() ? ""
-                        : "<p><strong>Entrega:</strong> " + esc(req.getAddress()) + "</p>")
-                        + "<p>Te contactaremos al teléfono que escribiste para confirmar tu pedido"
-                        + (cod ? "." : " y te pediremos el número de autorización de tu pago.") + "</p>");
+                        : section("Entrega", esc(req.getAddress())))
+                        + section("Qué sigue", "Te contactaremos al teléfono que escribiste para confirmar tu pedido"
+                        + (cod ? "." : " y te pediremos el número de autorización de tu pago.")));
     }
 
     // ─── Va en camino ───────────────────────────────────────────────
@@ -144,9 +155,11 @@ public class StoreEmailService {
             }
             enqueue(K_GUIDE, orderId, saleId, to, "Tu pedido " + orderId + " va en camino · Fossiles",
                     layout("Tu pedido va en camino",
-                            "<p>Hola " + esc(firstName((String) row.get("customer_name"))) + ", tu pedido <strong style=\"font-family:monospace\">"
-                                    + esc(orderId) + "</strong> ya salió con " + esc(carrier) + ".</p>"
-                                    + "<p>Número de guía: <strong style=\"font-family:monospace\">" + esc(guide) + "</strong></p>"),
+                            "<p style=\"margin:0 0 18px\">Hola " + esc(firstName((String) row.get("customer_name")))
+                                    + ", tu pedido " + esc(orderId) + " ya salió de nuestra bodega.</p>"
+                                    + box("Número de guía", guide, "Transporte: " + carrier)
+                                    + section("Qué sigue", "El transporte te contactará para la entrega. "
+                                    + "Ten a la mano tu número de guía por si te lo piden.")),
                     null);
             queued++;
         }
@@ -173,6 +186,12 @@ public class StoreEmailService {
                         SENT, Timestamp.valueOf(GuatemalaDateTime.now()), id);
             } catch (Exception e) {
                 String reason = e.getMessage() == null ? "Error al enviar" : e.getMessage();
+                if (reason.toLowerCase(Locale.ROOT).contains("authentication failed") || reason.contains("535")) {
+                    reason = "El buzón rechazó el correo o la contraseña. Revisa el «Buzón de salida de la tienda» en Ajustes; "
+                            + "algunos proveedores piden una contraseña de aplicación en lugar de la normal.";
+                } else if (reason.toLowerCase(Locale.ROOT).contains("connect") || reason.contains("UnknownHost")) {
+                    reason = "No se pudo conectar al servidor de salida. Revisa el servidor y el puerto en Ajustes. (" + reason + ")";
+                }
                 jdbc.update("UPDATE store_email_log SET status = ?, error = ? WHERE id = ?",
                         FAILED, reason.length() > 500 ? reason.substring(0, 500) : reason, id);
             }
@@ -282,13 +301,68 @@ public class StoreEmailService {
         return out;
     }
 
+    /** Marco del correo: tablas y estilos en línea, que es lo que respetan Gmail, Outlook y el correo del teléfono. */
     private static String layout(String title, String content) {
-        return "<div style=\"font-family:Arial,Helvetica,sans-serif;color:#1c1917;max-width:560px;margin:0 auto;padding:24px\">"
-                + "<p style=\"font-size:20px;font-weight:bold;letter-spacing:2px;margin:0 0 16px\">FOSSILES</p>"
-                + "<h1 style=\"font-size:18px;margin:0 0 12px\">" + esc(title) + "</h1>" + content
-                + "<p><a href=\"https://fossilescorp.com/seguimiento\" style=\"color:#1c1917\">Sigue tu pedido aquí</a></p>"
-                + "<p style=\"color:#78716c;font-size:12px;margin-top:24px\">Fossiles · fossilescorp.com<br>"
-                + "Este correo se envió porque hiciste un pedido en nuestra página.</p></div>";
+        return "<div style=\"margin:0;padding:24px 12px;background:#f3efe9\">"
+                + "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"max-width:600px;margin:0 auto;"
+                + "background:#ffffff;border-radius:10px;border-top:4px solid #c22a22;font-family:Arial,Helvetica,sans-serif;"
+                + "font-size:15px;line-height:1.55;color:#44403c\">"
+                + "<tr><td style=\"padding:28px 32px 8px;text-align:center\">"
+                + "<img src=\"https://fossilescorp.com/img/marca/logo.png\" width=\"60\" alt=\"Fossiles\" style=\"display:inline-block;"
+                + "width:60px;height:auto;border:0\"></td></tr>"
+                + "<tr><td style=\"padding:8px 32px 0;text-align:center\"><h1 style=\"margin:0;font-family:Georgia,'Times New Roman',serif;"
+                + "font-size:24px;font-weight:normal;color:#1c1917\">" + esc(title) + "</h1></td></tr>"
+                + "<tr><td style=\"padding:20px 32px 8px\">" + content + "</td></tr>"
+                + "<tr><td style=\"padding:16px 32px 28px;text-align:center\">"
+                + "<a href=\"https://fossilescorp.com/seguimiento\" style=\"display:inline-block;background:#1c1917;color:#ffffff;"
+                + "text-decoration:none;padding:12px 28px;border-radius:6px;font-weight:bold\">Seguir mi pedido</a></td></tr>"
+                + "<tr><td style=\"padding:18px 32px;border-top:1px solid #e7e2da;text-align:center;color:#78716c;font-size:12px\">"
+                + "Fossiles · accesorios en cuero hechos en Guatemala<br>"
+                + "<a href=\"https://fossilescorp.com\" style=\"color:#78716c\">fossilescorp.com</a><br>"
+                + "Recibes este correo porque hiciste un pedido en nuestra página.</td></tr>"
+                + "</table></div>";
+    }
+
+    /** Recuadro con el dato principal del correo (número de pedido o de guía). {@code value} y {@code note} sin escapar. */
+    private static String box(String label, String value, String note) {
+        return "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"background:#faf8f5;"
+                + "border:1px solid #e7e2da;border-radius:8px\"><tr><td style=\"padding:14px 18px\">"
+                + "<div style=\"font-size:12px;letter-spacing:1px;text-transform:uppercase;color:#78716c\">" + esc(label) + "</div>"
+                + "<div style=\"font-family:'Courier New',Courier,monospace;font-size:19px;font-weight:bold;color:#1c1917\">"
+                + esc(value) + "</div>"
+                + "<div style=\"font-size:13px;color:#78716c\">" + esc(note) + "</div></td></tr></table>";
+    }
+
+    /** Bloque con título pequeño. {@code html} ya viene escapado. */
+    private static String section(String label, String html) {
+        return "<div style=\"margin-top:18px\"><div style=\"font-size:12px;letter-spacing:1px;text-transform:uppercase;color:#78716c\">"
+                + esc(label) + "</div><div style=\"color:#44403c\">" + html + "</div></div>";
+    }
+
+    /** Primera foto del producto en ese color; si no hay de ese color, la primera del producto. Null si no tiene. */
+    private String photo(Long productId, String color) {
+        if (productId == null) {
+            return null;
+        }
+        try {
+            List<String> urls = jdbc.queryForList("SELECT image_url FROM wa_product_photo WHERE product_id = ? "
+                    + "ORDER BY CASE WHEN LOWER(TRIM(COALESCE(color_name, ''))) = ? THEN 0 ELSE 1 END, sort_order, id LIMIT 1",
+                    String.class, productId, color == null ? "" : color.trim().toLowerCase(Locale.ROOT));
+            return !urls.isEmpty() && urls.get(0) != null && urls.get(0).startsWith("https://") ? urls.get(0) : null;
+        } catch (Exception e) {
+            return null; // sin la tabla de fotos el correo sale igual, con un recuadro en su lugar
+        }
+    }
+
+    /** «BILLETERA EDWARD» → «Billetera Edward». */
+    static String title(String raw) {
+        StringBuilder out = new StringBuilder();
+        for (String word : (raw == null ? "" : raw.trim().toLowerCase(Locale.ROOT)).split("\\s+")) {
+            if (!word.isEmpty()) {
+                out.append(out.length() == 0 ? "" : " ").append(Character.toUpperCase(word.charAt(0))).append(word.substring(1));
+            }
+        }
+        return out.toString();
     }
 
     /** Correo limpio y con forma válida, o null. */
