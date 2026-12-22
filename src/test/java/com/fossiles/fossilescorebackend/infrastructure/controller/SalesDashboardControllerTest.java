@@ -78,7 +78,8 @@ class SalesDashboardControllerTest {
         return MockMvcBuilders.standaloneSetup(new SalesDashboardController(
                         mock(SalesConsolidatedService.class), kioskService, heatmap,
                         mock(OnlineSalesDashboardService.class), mock(VendorSalesDashboardService.class),
-                        mock(SalesUnifiedService.class), mock(OpvShipmentCatalogService.class)))
+                        mock(SalesUnifiedService.class), mock(OpvShipmentCatalogService.class),
+                        mock(com.fossiles.fossilescorebackend.application.service.store.StoreInsightsService.class)))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .setMessageConverters(converter)
                 .build();

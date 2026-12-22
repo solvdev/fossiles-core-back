@@ -49,11 +49,13 @@ public class StoreSiteService {
         SETTINGS.put("COD_SHIPPING_COST", v -> v.matches("\\d{1,3}(\\.\\d{1,2})?") && new BigDecimal(v).compareTo(new BigDecimal("500")) <= 0);
         SETTINGS.put("GA_ID", v -> v.isEmpty() || v.matches("G-[A-Z0-9]{6,14}"));
         SETTINGS.put("META_PIXEL_ID", v -> v.isEmpty() || v.matches("\\d{10,20}"));
+        SETTINGS.put("GA_PROPERTY_ID", v -> v.isEmpty() || v.matches("\\d{6,15}"));
     }
 
     private static final Map<String, String> SETTING_ERRORS = Map.ofEntries(
             Map.entry("GA_ID", "El código de Google Analytics empieza con G- (por ejemplo G-AB12CD34EF)."),
             Map.entry("META_PIXEL_ID", "El píxel de Meta es solo el número (entre 10 y 20 dígitos)."),
+            Map.entry("GA_PROPERTY_ID", "El ID de la propiedad de Analytics es solo el número (no el código que empieza con G-)."),
             Map.entry("COD_ENABLED", "El pago contra entrega debe estar encendido o apagado."),
             Map.entry("COD_SHIPPING_COST", "El envío contra entrega debe ser un monto entre 0 y 500."),
             Map.entry("CART_ENABLED", "El carrito debe estar encendido o apagado."),
