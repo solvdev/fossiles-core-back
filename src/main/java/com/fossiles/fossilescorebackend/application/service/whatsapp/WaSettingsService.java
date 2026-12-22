@@ -143,6 +143,9 @@ public class WaSettingsService {
     public static final String STORE_NOTIFY_GUIDE = "STORE_NOTIFY_GUIDE";
     public static final String STORE_GUIDE_TEMPLATE = "STORE_GUIDE_TEMPLATE";
     public static final String STORE_TEMPLATE_LANG = "STORE_TEMPLATE_LANG";
+    /** Texto (borrador) de cada plantilla; vacío = el de fábrica. Va a Meta solo al mandarlo a aprobación. */
+    public static final String STORE_ORDER_TEMPLATE_TEXT = "STORE_ORDER_TEMPLATE_TEXT";
+    public static final String STORE_GUIDE_TEMPLATE_TEXT = "STORE_GUIDE_TEMPLATE_TEXT";
     /** Correos al cliente de la tienda (salen por el SMTP de Core y quedan en store_email_log). */
     public static final String STORE_EMAIL_ORDER = "STORE_EMAIL_ORDER";
     public static final String STORE_EMAIL_GUIDE = "STORE_EMAIL_GUIDE";
@@ -298,6 +301,8 @@ public class WaSettingsService {
         DEFAULTS.put(STORE_NOTIFY_GUIDE, "false");
         DEFAULTS.put(STORE_GUIDE_TEMPLATE, "pedido_en_camino");
         DEFAULTS.put(STORE_TEMPLATE_LANG, "es");
+        DEFAULTS.put(STORE_ORDER_TEMPLATE_TEXT, "");
+        DEFAULTS.put(STORE_GUIDE_TEMPLATE_TEXT, "");
         DEFAULTS.put(STORE_EMAIL_ORDER, "false");
         DEFAULTS.put(STORE_EMAIL_GUIDE, "false");
         DEFAULTS.put(STORE_SMTP_HOST, "");
