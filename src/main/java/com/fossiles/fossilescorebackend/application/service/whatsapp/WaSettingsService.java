@@ -143,6 +143,9 @@ public class WaSettingsService {
     public static final String STORE_NOTIFY_GUIDE = "STORE_NOTIFY_GUIDE";
     public static final String STORE_GUIDE_TEMPLATE = "STORE_GUIDE_TEMPLATE";
     public static final String STORE_TEMPLATE_LANG = "STORE_TEMPLATE_LANG";
+    /** Correos al cliente de la tienda (salen por el SMTP de Core y quedan en store_email_log). */
+    public static final String STORE_EMAIL_ORDER = "STORE_EMAIL_ORDER";
+    public static final String STORE_EMAIL_GUIDE = "STORE_EMAIL_GUIDE";
 
     // --- Facebook Messenger e Instagram (misma app de Meta y mismo webhook que WhatsApp) -------------------------
     /** Id de la página de Facebook de la tienda (entry.id del webhook «page»). */
@@ -289,6 +292,8 @@ public class WaSettingsService {
         DEFAULTS.put(STORE_NOTIFY_GUIDE, "false");
         DEFAULTS.put(STORE_GUIDE_TEMPLATE, "pedido_en_camino");
         DEFAULTS.put(STORE_TEMPLATE_LANG, "es");
+        DEFAULTS.put(STORE_EMAIL_ORDER, "false");
+        DEFAULTS.put(STORE_EMAIL_GUIDE, "false");
     }
 
     private final JdbcTemplate jdbc;
