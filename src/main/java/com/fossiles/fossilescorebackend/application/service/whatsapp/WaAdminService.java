@@ -357,11 +357,21 @@ public class WaAdminService {
     public Map<String, Object> replyImage(long contactId, org.springframework.web.multipart.MultipartFile file, String text)
             throws BusinessException {
         guard.assertCanView();
+        replyTarget(contactId);
+        return sendImage(contactId, media.saveUpload(file), text);
+    }
+
+    /** Foto ya subida (las de una respuesta rápida): se manda por su enlace, sin volver a subirla. */
+    public Map<String, Object> replyImageLink(long contactId, String link, String text) throws BusinessException {
+        guard.assertCanView();
+        return sendImage(contactId, link.strip(), text);
+    }
+
+    private Map<String, Object> sendImage(long contactId, String link, String text) throws BusinessException {
         Map<String, Object> contact = replyTarget(contactId);
         String phone = (String) contact.get("phone");
         String channel = contact.get("last_channel") == null ? WaStore.CH_VENTA_LINEA : contact.get("last_channel").toString();
         String caption = text == null || text.isBlank() ? null : text.trim();
-        String link = media.saveUpload(file);
         WhatsAppCloudClient.SendResult r = client.sendImage(dispatch.phoneNumberIdFor(channel), phone, link, caption);
         store.insertSentImage(contactId, phone, channel, WaStore.P_MANUAL, link, caption, r.messageId(), r.error(),
                 guard.currentUserId());

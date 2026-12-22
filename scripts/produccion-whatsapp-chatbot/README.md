@@ -14,6 +14,7 @@ Rama `feature/remarketing-chatbot-demo`. Estos son todos los SQL que necesita el
 | 8 | `08-documentos-del-bot.sql` | **Antes** del back que lee documentos | Crea `wa_bot_document` (preguntas frecuentes y habilidades que se suben en Configuración > Documentos del bot). Sin correrlo, el bot sigue igual y la pantalla avisa que falta. |
 | 9 | `09-fotos-por-lado.sql` | Antes o después del back | Agrega `side` a `wa_product_photo` (qué lado muestra cada foto). Sin correrlo, las fotos siguen igual pero no se pueden marcar por lado. |
 | 10 | `10-respuestas-rapidas-y-venta-desde-chat.sql` | **Antes** del back con venta desde el chat | Crea `wa_quick_reply` (respuestas rápidas con `/nombre`) y agrega a `wa_order` quién hizo la venta, de qué mensaje vino, el código y el descuento. Sin correrlo, el chat sigue igual y avisa al guardar. |
+| 12 | `12-fotos-en-respuestas-rapidas.sql` | Antes o después del back | Agrega `photos` a `wa_quick_reply` (fotos de cada respuesta rápida, un enlace por línea). Sin correrlo, las respuestas siguen siendo solo texto y al agregar una foto avisa que falta. |
 
 Los dos se pueden correr más de una vez sin problema (en local y fosstest basta volver a correr el 1 para tomar lo nuevo): el 1 usa `IF NOT EXISTS` y `NOT EXISTS`, todo dentro de `BEGIN … COMMIT`.
 Si el back sube sin el script 1, el módulo queda apagado y el resto del sistema funciona igual.
