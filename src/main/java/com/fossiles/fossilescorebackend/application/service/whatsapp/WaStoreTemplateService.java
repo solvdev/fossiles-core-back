@@ -38,6 +38,9 @@ public class WaStoreTemplateService {
             + "Ya lo estamos preparando. Te avisaremos por este medio cuando vaya en camino 🚚\n\n"
             + "¡Gracias por tu compra! 🤎";
 
+    public static final String DEFAULT_CANCELLED_TEXT = "Hola {{1}}, te avisamos que tu pedido *{{2}}* de Fossiles fue cancelado ❌\n\n"
+            + "Si fue un error o quieres hacerlo de nuevo, escríbenos por este medio y con gusto te ayudamos 🤎";
+
     private static final List<Def> DEFS = List.of(
             new Def("ORDER", "Recibimos tu pedido", WaSettingsService.STORE_ORDER_TEMPLATE,
                     WaSettingsService.STORE_ORDER_TEMPLATE_TEXT,
@@ -50,7 +53,11 @@ public class WaStoreTemplateService {
             new Def("GUIDE", "Tu pedido va en camino", WaSettingsService.STORE_GUIDE_TEMPLATE,
                     WaSettingsService.STORE_GUIDE_TEMPLATE_TEXT,
                     List.of("nombre", "número de pedido", "transporte", "número de guía"),
-                    List.of("María", "W261221-C8102C99", "Cargo Expreso", "123456789")));
+                    List.of("María", "W261221-C8102C99", "Cargo Expreso", "123456789")),
+            new Def("CANCELLED", "Tu pedido fue cancelado", WaSettingsService.STORE_CANCELLED_TEMPLATE,
+                    WaSettingsService.STORE_CANCELLED_TEMPLATE_TEXT,
+                    List.of("nombre", "número de pedido"),
+                    List.of("María", "W261221-C8102C99")));
 
     private static final Pattern VARIABLE = Pattern.compile("\\{\\{\\s*(\\d+)\\s*}}");
 
@@ -74,6 +81,9 @@ public class WaStoreTemplateService {
         String saved = settings.get(textSetting);
         if (saved != null && !saved.isBlank()) {
             return saved.trim();
+        }
+        if (WaSettingsService.STORE_CANCELLED_TEMPLATE_TEXT.equals(textSetting)) {
+            return DEFAULT_CANCELLED_TEXT;
         }
         if (WaSettingsService.STORE_CONFIRMED_TEMPLATE_TEXT.equals(textSetting)) {
             return DEFAULT_CONFIRMED_TEXT;
