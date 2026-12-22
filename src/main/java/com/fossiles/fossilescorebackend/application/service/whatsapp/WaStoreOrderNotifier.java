@@ -147,10 +147,10 @@ public class WaStoreOrderNotifier {
                     .channel(WaStore.CH_VENTA_LINEA).purpose(P_GUIDE).msgType("TEMPLATE")
                     .templateName(settings.get(WaSettingsService.STORE_GUIDE_TEMPLATE))
                     .templateLang(settings.get(WaSettingsService.STORE_TEMPLATE_LANG))
-                    .templateParams(mapper.writeValueAsString(List.of(name, orderId, carrier, guide)))
+                    .templateParams(mapper.writeValueAsString(List.of(name, orderId, com.fossiles.fossilescorebackend.application.service.store.StoreEmailService.carrierName(carrier), guide)))
                     .body(WaStoreTemplateService.render(
                             WaStoreTemplateService.text(settings, WaSettingsService.STORE_GUIDE_TEMPLATE_TEXT),
-                            List.of(name, orderId, carrier, guide)))
+                            List.of(name, orderId, com.fossiles.fossilescorebackend.application.service.store.StoreEmailService.carrierName(carrier), guide)))
                     .sourceType(SOURCE_SALE).sourceId(((Number) row.get("id")).longValue())
                     .build());
             queued++;

@@ -127,7 +127,8 @@ public class StoreEmailService {
                 + (cod ? "." : " y te pediremos el número de autorización de tu pago.")
                 : "Ya lo estamos preparando. Te avisaremos cuando vaya en camino, con el número de guía."
                 + (cod ? " Si necesitas factura, puedes solicitarla por WhatsApp después de recibir y pagar tu pedido."
-                : invoice ? " La factura electrónica a tu NIT te llegará a este mismo correo." : "");
+                : invoice ? " La factura electrónica a tu NIT te llegará a este mismo correo."
+                : " Tu factura electrónica te llegará a este mismo correo.");
         return layout(confirmed ? "Tu pedido está confirmado" : "Recibimos tu pedido",
                 "<p style=\"margin:0 0 18px\">Hola " + esc(firstName(req.getCustomerName()))
                         + (confirmed ? ", confirmamos tu pedido. " : ", gracias por tu compra. ")
@@ -188,9 +189,13 @@ public class StoreEmailService {
                     layout("Tu pedido va en camino",
                             "<p style=\"margin:0 0 18px\">Hola " + esc(firstName((String) row.get("customer_name")))
                                     + ", tu pedido " + esc(orderId) + " ya salió de nuestra bodega.</p>"
-                                    + box("Número de guía", guide, "Transporte: " + carrier)
+                                    + box("Número de guía", guide, "Transporte: " + carrierName(carrier))
                                     + section("Qué sigue", "El transporte te contactará para la entrega. "
-                                    + "Ten a la mano tu número de guía por si te lo piden.")),
+                                    + (carrierUrl(carrier) == null ? "Ten a la mano tu número de guía por si te lo piden."
+                                    : "Con el botón de abajo abres el rastreo de " + esc(carrierName(carrier))
+                                    + ": escribe ahí tu número de guía para ver por dónde va y cuándo fue entregado.")),
+                            carrierUrl(carrier) == null ? "Seguir mi pedido" : "Rastrear en " + carrierName(carrier),
+                            carrierUrl(carrier) == null ? "https://fossilescorp.com/seguimiento" : carrierUrl(carrier)),
                     null);
             queued++;
         }
@@ -198,8 +203,8 @@ public class StoreEmailService {
     }
 
     /**
-     * Pedidos de la página cuya factura electrónica ya fue certificada, de clientes que la pidieron con NIT (no CF)
-     * y dejaron correo. Devuelve cuántos puso en cola.
+     * Pedidos de la página cuya factura electrónica ya fue certificada (a su NIT o como consumidor final), de clientes
+     * que dejaron correo. Devuelve cuántos puso en cola.
      */
     public int enqueueInvoices() {
         List<Map<String, Object>> rows = jdbc.queryForList(
@@ -210,7 +215,6 @@ public class StoreEmailService {
                         + "WHERE i.fel_uuid IS NOT NULL AND TRIM(i.fel_uuid) <> '' AND i.fel_void_uuid IS NULL "
                         + "AND i.status <> 'VOID' AND i.fel_certified_at >= ? "
                         + "AND s.email IS NOT NULL AND TRIM(s.email) <> '' "
-                        + "AND UPPER(REPLACE(TRIM(COALESCE(i.customer_tax_id, 'CF')), '/', '')) NOT IN ('CF', '') "
                         + "AND NOT EXISTS (SELECT 1 FROM store_email_log l WHERE l.kind = ? AND l.online_sale_id = s.id) "
                         + "ORDER BY s.id LIMIT 50",
                 Timestamp.valueOf(GuatemalaDateTime.now().minusDays(GUIDE_DAYS)), K_INVOICE);
@@ -225,12 +229,14 @@ public class StoreEmailService {
             String uuid = row.get("fel_uuid").toString().trim();
             String number = join2(str(row.get("fel_serie")), str(row.get("fel_numero")));
             String name = str(row.get("invoice_name"));
+            String taxId = str(row.get("customer_tax_id")).replace("/", "").toUpperCase(Locale.ROOT);
+            boolean finalConsumer = taxId.isEmpty() || "CF".equals(taxId);
             enqueue(K_INVOICE, orderId, ((Number) row.get("id")).longValue(), to, "Tu factura del pedido " + orderId + " · Fossiles",
                     layout("Tu factura electrónica",
                             "<p style=\"margin:0 0 18px\">Hola " + esc(firstName((String) row.get("customer_name")))
                                     + ", esta es la factura electrónica de tu pedido " + esc(orderId) + ".</p>"
-                                    + box("Factura", number.isEmpty() ? uuid : number, "NIT " + str(row.get("customer_tax_id"))
-                                    + (name.isEmpty() ? "" : " · " + name))
+                                    + box("Factura", number.isEmpty() ? uuid : number, finalConsumer ? "Consumidor final"
+                                    : "NIT " + taxId + (name.isEmpty() ? "" : " · " + name))
                                     + (row.get("total_amount") instanceof BigDecimal total
                                     ? section("Total facturado", "<strong style=\"color:#1c1917\">" + money(total) + "</strong>") : "")
                                     + section("Número de autorización", "<span style=\"font-family:'Courier New',Courier,monospace;"
@@ -435,6 +441,27 @@ public class StoreEmailService {
         } catch (Exception e) {
             return null; // sin la tabla de fotos el correo sale igual, con un recuadro en su lugar
         }
+    }
+
+    /** Página de rastreo del transporte, o null si no tiene (motorista propio u otro). */
+    public static String carrierUrl(String carrier) {
+        String c = carrier == null ? "" : carrier.trim().toUpperCase(Locale.ROOT);
+        if (c.startsWith("FORZA")) {
+            return "https://rastreo.forzadelivery.com/";
+        }
+        return c.startsWith("GUATEX") ? "https://guatex.com/paquete/" : null;
+    }
+
+    /** «FORZA_DELIVERY» → «Forza Delivery»: el nombre como lo conoce el cliente. */
+    public static String carrierName(String carrier) {
+        String c = carrier == null ? "" : carrier.trim().toUpperCase(Locale.ROOT);
+        if (c.startsWith("FORZA")) {
+            return "Forza Delivery";
+        }
+        if (c.startsWith("GUATEX")) {
+            return "Guatex";
+        }
+        return c.startsWith("MOTORISTA") ? "motorista de Fossiles" : carrier;
     }
 
     /** «BILLETERA EDWARD» → «Billetera Edward». */
