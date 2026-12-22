@@ -27,6 +27,7 @@ public class WaStoreOrderNotifier {
     public static final String P_ORDER = "PEDIDO_WEB";
     public static final String P_GUIDE = "GUIA_WEB";
     public static final String P_CONFIRMED = "CONFIRMADO_WEB";
+    public static final String P_CANCELLED = "CANCELADO_WEB";
     static final String SOURCE_ORDER = "STORE_ORDER";
     static final String SOURCE_SALE = "ONLINE_SALE";
     /** Solo se avisa de guías de envíos recientes: al encender el aviso no se escribe a pedidos viejos. */
@@ -109,16 +110,87 @@ public class WaStoreOrderNotifier {
     @Scheduled(fixedDelay = 5 * 60 * 1000L, initialDelay = 4 * 60 * 1000L)
     public void tick() {
         try {
-            if (!settings.tablesReady() || !settings.getBool(WaSettingsService.STORE_NOTIFY_GUIDE) || "OFF".equals(settings.sendMode())) {
+            if (!settings.tablesReady() || "OFF".equals(settings.sendMode())) {
                 return;
             }
-            int queued = enqueueGuides();
-            if (queued > 0) {
-                log.info("Tienda: {} avisos de guía en cola", queued);
+            if (settings.getBool(WaSettingsService.STORE_NOTIFY_GUIDE)) {
+                int queued = enqueueGuides();
+                if (queued > 0) {
+                    log.info("Tienda: {} avisos de guía en cola", queued);
+                }
+            }
+            if (settings.getBool(WaSettingsService.STORE_NOTIFY_CANCELLED)) {
+                enqueueCancelled();
             }
         } catch (Exception e) {
-            log.warn("Tienda: no se pudieron programar los avisos de guía: {}", e.getMessage());
+            log.warn("Tienda: no se pudieron programar los avisos de la tienda: {}", e.getMessage());
         }
+    }
+
+    // ─── Pedido cancelado ───────────────────────────────────────────
+
+    /** Se llama cuando venta en línea descarta un pedido que estaba por confirmar. */
+    public void orderCancelled(OrderRequest req) {
+        try {
+            if (!settings.tablesReady() || !settings.getBool(WaSettingsService.STORE_NOTIFY_CANCELLED)) {
+                return;
+            }
+            String orderId = req.getStoreOrderId().trim();
+            String phone = WaPhone.normalize(req.getPhone());
+            if (phone == null || alreadyCancelled(orderId)) {
+                return;
+            }
+            cancelled(phone, req.getCustomerName(), orderId, SOURCE_ORDER, null);
+        } catch (Exception e) {
+            log.warn("Tienda: no se pudo poner en cola el aviso de pedido cancelado: {}", e.getMessage());
+        }
+    }
+
+    /** Pedidos de la página cuya venta quedó cancelada o anulada en estos días y aún no tienen el aviso. */
+    public int enqueueCancelled() throws Exception {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT s.id, o.store_order_id, s.customer_name, s.phone "
+                        + "FROM store_order o JOIN online_sale s ON s.id = o.online_sale_id "
+                        + "WHERE s.status IN ('CANCELADO', 'ANULADA') AND s.updated_at >= ? ORDER BY s.id LIMIT 50",
+                Timestamp.valueOf(LocalDateTime.now().minusDays(GUIDE_DAYS)));
+        int queued = 0;
+        for (Map<String, Object> row : rows) {
+            String orderId = String.valueOf(row.get("store_order_id"));
+            String phone = WaPhone.normalize((String) row.get("phone"));
+            if (phone == null || alreadyCancelled(orderId)) {
+                continue;
+            }
+            if (cancelled(phone, (String) row.get("customer_name"), orderId, SOURCE_SALE, ((Number) row.get("id")).longValue())) {
+                queued++;
+            }
+        }
+        return queued;
+    }
+
+    private boolean cancelled(String phone, String customerName, String orderId, String sourceType, Long sourceId) throws Exception {
+        Long contactId = contact(phone, customerName);
+        if (contactId == null) {
+            return false;
+        }
+        List<String> params = List.of(firstName(customerName), orderId);
+        store.enqueue(WaStore.Draft.builder()
+                .contactId(contactId).phone(phone)
+                .channel(WaStore.CH_VENTA_LINEA).purpose(P_CANCELLED).msgType("TEMPLATE")
+                .templateName(settings.get(WaSettingsService.STORE_CANCELLED_TEMPLATE))
+                .templateLang(settings.get(WaSettingsService.STORE_TEMPLATE_LANG))
+                .templateParams(mapper.writeValueAsString(params))
+                .body(WaStoreTemplateService.render(
+                        WaStoreTemplateService.text(settings, WaSettingsService.STORE_CANCELLED_TEMPLATE_TEXT), params))
+                .sourceType(sourceType).sourceId(sourceId)
+                .build());
+        return true;
+    }
+
+    /** El aviso de cancelado sale una sola vez por pedido, venga del descarte o de la venta anulada. */
+    private boolean alreadyCancelled(String orderId) {
+        Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE purpose = ? AND STRPOS(COALESCE(body, ''), ?) > 0",
+                Integer.class, P_CANCELLED, orderId);
+        return n != null && n > 0;
     }
 
     /** Pedidos de la página recientes (despachados o creados hace poco), con guía y sin aviso todavía. Devuelve cuántos puso en cola. */
