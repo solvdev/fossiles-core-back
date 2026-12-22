@@ -335,7 +335,32 @@ public class StoreEmailService {
         Map<String, Object> row = one(id);
         enqueue((String) row.get("kind"), (String) row.get("store_order_id"),
                 row.get("online_sale_id") == null ? null : ((Number) row.get("online_sale_id")).longValue(),
-                (String) row.get("to_email"), (String) row.get("subject"), (String) row.get("body"), userId);
+                (String) row.get("to_email"), (String) row.get("subject"), freshBody(row), userId);
+    }
+
+    /**
+     * Al reenviar «recibimos tu pedido» o «pedido confirmado» el correo se arma de nuevo con el diseño actual, a partir
+     * del pedido guardado en store_pending_order. Si ese pedido ya no está (o es otro tipo de correo), sale el guardado.
+     */
+    private String freshBody(Map<String, Object> row) {
+        String stored = (String) row.get("body");
+        String kind = (String) row.get("kind");
+        String orderId = (String) row.get("store_order_id");
+        if (orderId == null || !(K_ORDER.equals(kind) || K_CONFIRMED.equals(kind))) {
+            return stored;
+        }
+        try {
+            List<String> data = jdbc.queryForList("SELECT data FROM store_pending_order WHERE store_order_id = ?", String.class, orderId);
+            if (data.isEmpty() || data.get(0) == null) {
+                return stored;
+            }
+            OrderRequest req = new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules()
+                    .configure(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false)
+                    .readValue(data.get(0), OrderRequest.class);
+            return req.getItems() == null || req.getItems().isEmpty() ? stored : orderBody(req, orderId, K_CONFIRMED.equals(kind));
+        } catch (Exception e) {
+            return stored;
+        }
     }
 
     private Map<String, Object> one(long id) throws BusinessException {
