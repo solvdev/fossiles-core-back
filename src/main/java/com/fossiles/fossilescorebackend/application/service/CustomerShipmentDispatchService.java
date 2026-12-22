@@ -100,14 +100,28 @@ public class CustomerShipmentDispatchService {
             throw new BusinessException("Esta venta ya fue despachada. Estado actual: " + sale.getStatus());
         }
 
-        // No se envía lo que producción no ha terminado (caso OPL-1772: se marcó enviada con la tarea pendiente).
-        productionOrderWarehouseUnitService.assertSaleLinesProduced(productionOrderId, onlineSaleId, "enviar");
+        // No se envía lo que producción no ha terminado (caso OPL-1772: se marcó enviada con la tarea
+        // pendiente), salvo que bodega confirme que la surte de stock.
+        List<ProductionOrderWarehouseUnitService.UnproducedLine> unproduced =
+                productionOrderWarehouseUnitService.unproducedSaleLines(productionOrderId, onlineSaleId);
+        boolean fromStock = body != null && "true".equalsIgnoreCase(String.valueOf(body.get(FROM_STOCK_FLAG)).trim());
+        if (!unproduced.isEmpty()) {
+            String notProduced = productionOrderWarehouseUnitService.notProducedText(productionOrderId, unproduced);
+            if (!fromStock) {
+                throw new BusinessException("No se puede enviar: " + notProduced
+                        + ". Si bodega la surte de stock, confirme «" + FROM_STOCK_LABEL + "».");
+            }
+            assertStockToFill(unproduced, notProduced);
+        }
 
         // Sin validar recepción PT completa: el despacho operativo no debe bloquearse por piezas pendientes.
         onlineSaleShipmentNumberService.assignIfMissing(sale);
         String shipmentNumber = sale.getShipmentNumber();
 
         deductInventoryForReceivedUnits(productionOrderId, sale);
+        if (!unproduced.isEmpty()) {
+            fillUnproducedFromStock(sale, unproduced);
+        }
 
         String guideWarning = markDispatched(sale, body);
         onlineSaleRepository.save(sale);
@@ -135,6 +149,78 @@ public class CustomerShipmentDispatchService {
         result.put("allDispatched", allDispatched);
         putGuideWarning(result, guideWarning);
         return result;
+    }
+
+    /** Campo del cuerpo con el que bodega confirma que surte de stock lo que producción no ha hecho. */
+    public static final String FROM_STOCK_FLAG = "fromStock";
+    /** Texto del botón de confirmación; los clientes lo buscan en el mensaje de error para ofrecerlo. */
+    public static final String FROM_STOCK_LABEL = "Surtir de stock";
+
+    /** Antes de mover nada: debe haber existencia real (Devoluciones + Bodega PT) para lo que falta producir. */
+    private void assertStockToFill(List<ProductionOrderWarehouseUnitService.UnproducedLine> unproduced,
+                                   String notProduced) throws BusinessException {
+        for (ProductionOrderWarehouseUnitService.UnproducedLine line : unproduced) {
+            ProductionOrderItemEntity item = line.item();
+            if (item.getProductId() == null) {
+                continue;
+            }
+            BigDecimal available = productInventoryService.getAvailableQuantityAcrossDispatchWarehouses(
+                    item.getProductId(), item.getColorId(), saleItemSize(item));
+            if (available.compareTo(BigDecimal.valueOf(line.missing())) < 0) {
+                throw new BusinessException("No se puede enviar: " + notProduced
+                        + " y no hay existencia para surtir " + line.label() + " de stock (hay "
+                        + available.stripTrailingZeros().toPlainString() + ", se necesitan " + line.missing() + ").");
+            }
+        }
+    }
+
+    /**
+     * Bodega surte de stock lo que producción no hizo: sale de Devoluciones/Bodega PT con el mismo
+     * movimiento que «Preparar envío» (así «Anular envío» lo regresa) y sus tareas se cierran, porque
+     * esa pieza ya no se va a producir.
+     */
+    private void fillUnproducedFromStock(OnlineSaleEntity sale,
+                                         List<ProductionOrderWarehouseUnitService.UnproducedLine> unproduced)
+            throws BusinessException {
+        String ref = sale.getShipmentNumber() != null && !sale.getShipmentNumber().isBlank()
+                ? sale.getShipmentNumber()
+                : sale.getSaleNumber();
+        String description = "Despacho venta en línea " + (ref != null ? ref : "#" + sale.getId())
+                + customerSuffix(sale)
+                + " · bodega la surtió de stock: producción no había terminado la pieza";
+        for (ProductionOrderWarehouseUnitService.UnproducedLine line : unproduced) {
+            ProductionOrderItemEntity item = line.item();
+            if (item.getProductId() == null || line.missing() <= 0) {
+                continue;
+            }
+            productInventoryService.decrementFromDispatchWarehouses(
+                    item.getProductId(),
+                    item.getColorId(),
+                    saleItemSize(item),
+                    BigDecimal.valueOf(line.missing()),
+                    ProductInventoryService.REF_ONLINE_SALE_PREPARE,
+                    sale.getId(),
+                    sale.getSaleNumber(),
+                    description,
+                    ProductInventoryService.REF_ONLINE_SALE_PREPARE,
+                    item.getOnlineSaleItemId(),
+                    true,
+                    ProductInventoryService.DispatchSource.RETURNS_FIRST);
+        }
+        productionOrderWarehouseUnitService.closeTasksFilledFromStock(
+                unproduced.stream().map(l -> l.item().getId()).collect(Collectors.toList()),
+                ref != null ? ref : "#" + sale.getId());
+    }
+
+    /** Talla de la línea de la venta (los cinchos la exigen para mover inventario). */
+    private String saleItemSize(ProductionOrderItemEntity item) {
+        if (item.getOnlineSaleItemId() == null) {
+            return null;
+        }
+        return onlineSaleItemRepository.findById(item.getOnlineSaleItemId())
+                .map(OnlineSaleItemEntity::getSize)
+                .filter(sz -> sz != null && !sz.isBlank())
+                .orElse(null);
     }
 
     /** Transportistas que generan guía; sin ella la conciliación no puede ligar lo que liquidan con la venta. */

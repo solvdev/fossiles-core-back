@@ -628,10 +628,29 @@ class ProductionOrderWarehouseUnitServiceTest {
         assertThat(onlineSaleRepository.findById(sale.getId()).orElseThrow().getStatus()).isEqualTo("EN_PRODUCCION");
         assertThat(stockAtPt()).isEqualByComparingTo("0");
 
-        pending.setStatus("AWAITING_WAREHOUSE");
-        producedTaskRepository.save(pending);
-        customerShipmentDispatchService.dispatchCustomerShipment(po.getId(), sale.getId(), Map.of());
+        // Bodega confirma que surte de stock, pero no hay existencia: tampoco sale.
+        assertThatThrownBy(() -> customerShipmentDispatchService.dispatchCustomerShipment(
+                po.getId(), sale.getId(), Map.of("fromStock", "true")))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("no hay existencia");
+
+        // Con existencia real: sale de stock, la venta queda enviada y la tarea se cierra sin comisión.
+        ProductInventoryLocation stock = inventoryLocationRepository
+                .findByProductIdAndLocationIdAndColorId(product.getId(), bodegaPt.getId(), color.getId())
+                .orElseGet(() -> ProductInventoryLocation.builder()
+                        .productId(product.getId()).locationId(bodegaPt.getId()).colorId(color.getId()).build());
+        stock.setQuantity(BigDecimal.valueOf(2));
+        inventoryLocationRepository.save(stock);
+
+        customerShipmentDispatchService.dispatchCustomerShipment(
+                po.getId(), sale.getId(), Map.of("fromStock", "true"));
+
         assertThat(onlineSaleRepository.findById(sale.getId()).orElseThrow().getStatus()).isEqualTo("ENVIADO");
+        assertThat(stockAtPt()).isEqualByComparingTo("1");
+        TaskEntity closed = producedTaskRepository.findById(pending.getId()).orElseThrow();
+        assertThat(closed.getStatus()).isEqualTo("COMPLETED");
+        assertThat(closed.getCommissionEligible()).isFalse();
+        assertThat(productionOrderRepository.findById(po.getId()).orElseThrow().getStatus()).isEqualTo("COMPLETED");
     }
 
     @Autowired private TaskRepository producedTaskRepository;
