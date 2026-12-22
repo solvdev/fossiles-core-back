@@ -201,7 +201,9 @@ public class StorePendingOrderService {
         }
         try {
             // Aviso al cliente (si está encendido): nunca tumba el descarte.
-            emails.orderCancelled(mapper.readValue(String.valueOf(row.get("data")), OrderRequest.class), reason);
+            OrderRequest discarded = mapper.readValue(String.valueOf(row.get("data")), OrderRequest.class);
+            notifier.orderCancelled(discarded);
+            emails.orderCancelled(discarded, reason);
         } catch (Exception e) {
             log.warn("Tienda: no se pudo avisar por correo del pedido descartado {}: {}", id, e.getMessage());
         }

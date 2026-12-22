@@ -151,6 +151,10 @@ public class WaSettingsService {
     public static final String STORE_CONFIRMED_TEMPLATE = "STORE_CONFIRMED_TEMPLATE";
     public static final String STORE_CONFIRMED_TEMPLATE_TEXT = "STORE_CONFIRMED_TEMPLATE_TEXT";
     public static final String STORE_EMAIL_CONFIRMED = "STORE_EMAIL_CONFIRMED";
+    /** Aviso por WhatsApp «tu pedido fue cancelado»: al descartarlo o al cancelar/anular la venta. */
+    public static final String STORE_NOTIFY_CANCELLED = "STORE_NOTIFY_CANCELLED";
+    public static final String STORE_CANCELLED_TEMPLATE = "STORE_CANCELLED_TEMPLATE";
+    public static final String STORE_CANCELLED_TEMPLATE_TEXT = "STORE_CANCELLED_TEMPLATE_TEXT";
     /** Correo «tu pedido fue cancelado»: al descartarlo antes de confirmar o al cancelar/anular la venta. */
     public static final String STORE_EMAIL_CANCELLED = "STORE_EMAIL_CANCELLED";
     /** Correos al cliente de la tienda (salen por el SMTP de Core y quedan en store_email_log). */
@@ -316,6 +320,9 @@ public class WaSettingsService {
         DEFAULTS.put(STORE_CONFIRMED_TEMPLATE, "pedido_confirmado");
         DEFAULTS.put(STORE_CONFIRMED_TEMPLATE_TEXT, "");
         DEFAULTS.put(STORE_EMAIL_CONFIRMED, "false");
+        DEFAULTS.put(STORE_NOTIFY_CANCELLED, "false");
+        DEFAULTS.put(STORE_CANCELLED_TEMPLATE, "pedido_cancelado");
+        DEFAULTS.put(STORE_CANCELLED_TEMPLATE_TEXT, "");
         DEFAULTS.put(STORE_EMAIL_CANCELLED, "false");
         DEFAULTS.put(STORE_EMAIL_ORDER, "false");
         DEFAULTS.put(STORE_EMAIL_GUIDE, "false");
