@@ -23,7 +23,10 @@ public class WaStoreTemplateService {
 
     /** Aviso → ajustes del nombre y del texto, qué es cada variable y un ejemplo por variable (Meta lo exige). */
     private record Def(String key, String title, String nameSetting, String textSetting, List<String> variables,
-                       List<String> example) {
+                       List<String> example, String category) {
+        Def(String key, String title, String nameSetting, String textSetting, List<String> variables, List<String> example) {
+            this(key, title, nameSetting, textSetting, variables, example, "UTILITY");
+        }
     }
 
     public static final String DEFAULT_ORDER_TEXT = "¡Hola {{1}}! 👋 Recibimos tu pedido *{{2}}* en fossilescorp.com 🛍️\n\n"
@@ -41,6 +44,14 @@ public class WaStoreTemplateService {
     public static final String DEFAULT_CANCELLED_TEXT = "Hola {{1}}, te avisamos que tu pedido *{{2}}* de Fossiles fue cancelado ❌\n\n"
             + "Si fue un error o quieres hacerlo de nuevo, escríbenos por este medio y con gusto te ayudamos 🤎";
 
+    /** Recordatorio de pedido sin terminar. Para Meta es de Marketing (invita a comprar), no de Utilidad. */
+    public static final String DEFAULT_UNPAID_TEXT = "¡Hola {{1}}! 👋 Te saludamos de *Fossiles* 🤎\n\n"
+            + "Vimos que dejaste tu pedido a medias en nuestra página 🛍️\n"
+            + "✨ {{2}}\n\n"
+            + "¡Todavía te lo tenemos guardado! Termínalo aquí en un momento 👇\n"
+            + "{{3}}\n\n"
+            + "¿Tienes alguna duda de talla, color o envío? Responde este mensaje y con gusto te ayudamos 😊";
+
     private static final List<Def> DEFS = List.of(
             new Def("ORDER", "Recibimos tu pedido", WaSettingsService.STORE_ORDER_TEMPLATE,
                     WaSettingsService.STORE_ORDER_TEMPLATE_TEXT,
@@ -57,7 +68,11 @@ public class WaStoreTemplateService {
             new Def("CANCELLED", "Tu pedido fue cancelado", WaSettingsService.STORE_CANCELLED_TEMPLATE,
                     WaSettingsService.STORE_CANCELLED_TEMPLATE_TEXT,
                     List.of("nombre", "número de pedido"),
-                    List.of("María", "W261221-C8102C99")));
+                    List.of("María", "W261221-C8102C99")),
+            new Def("UNPAID", "Dejaste tu pedido sin terminar", WaSettingsService.STORE_UNPAID_TEMPLATE,
+                    WaSettingsService.STORE_UNPAID_TEMPLATE_TEXT,
+                    List.of("nombre", "productos", "enlace para terminar el pedido"),
+                    List.of("María", "Bolso Dama Angela, Billetera Edward", "https://fossilescorp.com/carrito"), "MARKETING"));
 
     private static final Pattern VARIABLE = Pattern.compile("\\{\\{\\s*(\\d+)\\s*}}");
 
@@ -81,6 +96,9 @@ public class WaStoreTemplateService {
         String saved = settings.get(textSetting);
         if (saved != null && !saved.isBlank()) {
             return saved.trim();
+        }
+        if (WaSettingsService.STORE_UNPAID_TEMPLATE_TEXT.equals(textSetting)) {
+            return DEFAULT_UNPAID_TEXT;
         }
         if (WaSettingsService.STORE_CANCELLED_TEMPLATE_TEXT.equals(textSetting)) {
             return DEFAULT_CANCELLED_TEXT;
@@ -167,7 +185,7 @@ public class WaStoreTemplateService {
             body.put("name", name);
             String lang = settings.get(WaSettingsService.STORE_TEMPLATE_LANG).trim();
             body.put("language", lang.isEmpty() ? "es" : lang);
-            body.put("category", "UTILITY");
+            body.put("category", d.category());
             body.put("components", components);
             r = client.graphPost(waba + "/message_templates", body);
         } else {
@@ -177,6 +195,26 @@ public class WaStoreTemplateService {
             throw new BusinessException("Meta no aceptó la plantilla. " + r.error());
         }
         return status();
+    }
+
+    /** Por qué todavía no se puede mandar ese aviso (no existe o no está aprobado en Meta), o null si ya se puede. */
+    public String notReady(String key) {
+        Def d = DEFS.stream().filter(x -> x.key().equalsIgnoreCase(key)).findFirst().orElse(null);
+        String waba = settings.get(WaSettingsService.BUSINESS_ACCOUNT_ID).trim();
+        if (d == null || waba.isEmpty()) {
+            return "Falta configurar WhatsApp (Marketing > WhatsApp > Configuración).";
+        }
+        String name = settings.get(d.nameSetting()).trim();
+        Found f = name.isEmpty() ? new Found(null, null) : find(waba, name);
+        if (f.error() != null) {
+            return "No se pudo consultar la plantilla en Meta. " + f.error();
+        }
+        if (f.node() == null) {
+            return "La plantilla «" + d.title() + "» todavía no existe en Meta. Envíala a aprobación en Ajustes y descuentos.";
+        }
+        String status = f.node().path("status").asText("PENDING");
+        return "APPROVED".equals(status) ? null
+                : "La plantilla «" + d.title() + "» aún no está aprobada en Meta (" + status + ").";
     }
 
     /** Por qué Meta rechazaría el texto, o null si está bien. {@code count} = cuántas variables lleva el aviso. */

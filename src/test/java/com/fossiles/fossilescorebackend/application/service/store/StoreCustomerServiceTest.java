@@ -44,7 +44,9 @@ class StoreCustomerServiceTest {
                 + "store_order_id VARCHAR(40) NOT NULL UNIQUE, ordered_at TIMESTAMP, customer_name VARCHAR(200) NOT NULL, phone VARCHAR(50) NOT NULL, "
                 + "email VARCHAR(200), total NUMERIC(12,2) NOT NULL, pay_url VARCHAR(300), items VARCHAR(4000), created_at TIMESTAMP NOT NULL, "
                 + "contacted_at TIMESTAMP, contacted_by BIGINT)");
-        service = new StoreCustomerService(new NamedParameterJdbcTemplate(jdbc), mock(WaAccessGuard.class), new ObjectMapper());
+        service = new StoreCustomerService(new NamedParameterJdbcTemplate(jdbc), mock(WaAccessGuard.class), new ObjectMapper(),
+                mock(com.fossiles.fossilescorebackend.application.service.whatsapp.WaStoreOrderNotifier.class),
+                mock(com.fossiles.fossilescorebackend.application.service.whatsapp.WaStoreTemplateService.class));
         jdbc.update("INSERT INTO online_sale (sale_number, customer_name, phone, sale_date, created_at, total_amount, status) "
                 + "VALUES ('501', 'Ana', '5555-1111', CAST('2026-12-17' AS DATE), CAST('2026-12-17 10:00:00' AS TIMESTAMP), 390, 'ENVIADO')");
         Long sale = jdbc.queryForObject("SELECT id FROM online_sale WHERE sale_number = '501'", Long.class);

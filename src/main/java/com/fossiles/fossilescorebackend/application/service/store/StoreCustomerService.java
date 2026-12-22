@@ -48,6 +48,8 @@ public class StoreCustomerService {
     private final NamedParameterJdbcTemplate jdbc;
     private final WaAccessGuard guard;
     private final ObjectMapper mapper;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaStoreOrderNotifier notifier;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaStoreTemplateService templates;
 
     // ─── Seguimiento (lo consulta el cliente) ───────────────────────
 
@@ -210,6 +212,40 @@ public class StoreCustomerService {
                 new MapSqlParameterSource("id", id)
                         .addValue("at", contacted ? Timestamp.valueOf(GuatemalaDateTime.now()) : null, java.sql.Types.TIMESTAMP)
                         .addValue("user", contacted ? guard.currentUserId() : null, java.sql.Types.BIGINT));
+    }
+
+    /** Manda al cliente la plantilla de «dejaste tu pedido sin terminar» y lo deja marcado como escrito. */
+    @Transactional(rollbackFor = Exception.class)
+    public void sendReminder(long id) throws BusinessException {
+        guard.assertCanEdit();
+        List<java.util.Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT customer_name, phone, pay_url, items FROM store_abandoned WHERE id = :id", new MapSqlParameterSource("id", id));
+        if (rows.isEmpty()) {
+            throw new BusinessException("Ese pedido sin terminar ya no existe.");
+        }
+        String notReady = templates.notReady("UNPAID");
+        if (notReady != null) {
+            throw new BusinessException(notReady);
+        }
+        java.util.Map<String, Object> row = new org.springframework.util.LinkedCaseInsensitiveMap<>();
+        row.putAll(rows.get(0));
+        String products = lines((String) row.get("items")).stream().map(OrderLine::getName)
+                .filter(n -> n != null && !n.isBlank()).map(String::trim).limit(3)
+                .collect(java.util.stream.Collectors.joining(", "));
+        String problem;
+        try {
+            problem = notifier.unpaidReminder(id, (String) row.get("customer_name"), (String) row.get("phone"), products,
+                    (String) row.get("pay_url"));
+        } catch (Exception e) {
+            log.warn("Tienda: no se pudo poner en cola el recordatorio de pedido sin terminar: {}", e.getMessage());
+            throw new BusinessException("No se pudo enviar el mensaje. Intenta de nuevo.");
+        }
+        if (problem != null) {
+            throw new BusinessException(problem);
+        }
+        jdbc.update("UPDATE store_abandoned SET contacted_at = :at, contacted_by = :user WHERE id = :id",
+                new MapSqlParameterSource("id", id).addValue("at", Timestamp.valueOf(GuatemalaDateTime.now()))
+                        .addValue("user", guard.currentUserId(), java.sql.Types.BIGINT));
     }
 
     private static Timestamp timestamp(String value) {
