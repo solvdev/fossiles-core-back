@@ -25,7 +25,7 @@ import java.util.Map;
 
 /**
  * Correos al cliente de la tienda en línea: «recibimos tu pedido» al entrar el pedido y «va en camino» al asignarle
- * guía. Salen por el SMTP activo de Core (Configuración de correo) y cada uno queda en store_email_log con su
+ * guía. Salen por el buzón propio de la tienda (ajustes STORE_SMTP_*) y cada uno queda en store_email_log con su
  * resultado, para llevar el control y poder reenviarlo. Se guardan EN_COLA y los manda una tarea aparte, así el
  * pedido no espera al servidor de correo. Sin la tabla (script 19) o con el aviso apagado no hace nada.
  */
@@ -168,19 +168,28 @@ public class StoreEmailService {
                 continue;
             }
             try {
-                email.sendSimpleEmail((String) row.get("to_email"), (String) row.get("subject"), (String) row.get("body"));
+                send((String) row.get("to_email"), (String) row.get("subject"), (String) row.get("body"));
                 jdbc.update("UPDATE store_email_log SET status = ?, error = NULL, sent_at = ? WHERE id = ?",
                         SENT, Timestamp.valueOf(GuatemalaDateTime.now()), id);
             } catch (Exception e) {
                 String reason = e.getMessage() == null ? "Error al enviar" : e.getMessage();
-                if (reason.contains("No active email configuration")) {
-                    reason = "Falta configurar el correo de salida en Core (Configuración de correo).";
-                }
                 jdbc.update("UPDATE store_email_log SET status = ?, error = ? WHERE id = ?",
                         FAILED, reason.length() > 500 ? reason.substring(0, 500) : reason, id);
             }
         }
         return due.size();
+    }
+
+    /** Sale por el buzón propio de la tienda (Ajustes), no por el correo de avisos internos de Core. */
+    private void send(String to, String subject, String body) {
+        String host = settings.get(WaSettingsService.STORE_SMTP_HOST).trim();
+        String user = settings.get(WaSettingsService.STORE_SMTP_USER).trim();
+        String password = settings.get(WaSettingsService.STORE_SMTP_PASSWORD);
+        if (host.isEmpty() || user.isEmpty() || password == null || password.isBlank()) {
+            throw new IllegalStateException("Falta configurar el buzón de salida de la tienda (Ajustes y descuentos).");
+        }
+        email.sendWith(host, settings.getInt(WaSettingsService.STORE_SMTP_PORT, 465), user, password,
+                settings.get(WaSettingsService.STORE_SMTP_FROM_NAME), to, subject, body);
     }
 
     /** Últimos correos, del más reciente al más viejo. {@code q} busca en pedido o destinatario. */

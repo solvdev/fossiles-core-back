@@ -20,7 +20,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -52,6 +51,11 @@ class StoreEmailServiceTest {
         jdbc.execute("DELETE FROM store_email_log");
         settings = mock(WaSettingsService.class);
         email = mock(EmailService.class);
+        when(settings.get(anyString())).thenReturn("");
+        when(settings.get(WaSettingsService.STORE_SMTP_HOST)).thenReturn("smtp.example.com");
+        when(settings.get(WaSettingsService.STORE_SMTP_USER)).thenReturn("pedidos@example.com");
+        when(settings.get(WaSettingsService.STORE_SMTP_PASSWORD)).thenReturn("x");
+        when(settings.getInt(WaSettingsService.STORE_SMTP_PORT, 465)).thenReturn(465);
         service = new StoreEmailService(jdbc, settings, email);
     }
 
@@ -81,7 +85,8 @@ class StoreEmailServiceTest {
 
         service.sendQueued();
 
-        verify(email).sendSimpleEmail(eq("cliente@example.com"), contains("W261221-C8102C99"), contains("Q740.00"));
+        verify(email).sendWith(eq("smtp.example.com"), eq(465), eq("pedidos@example.com"), eq("x"), anyString(),
+                eq("cliente@example.com"), contains("W261221-C8102C99"), contains("Q740.00"));
         Map<String, Object> row = service.list("c8102").get(0);
         assertThat(row).containsEntry("status", "ENVIADO").containsEntry("kind", "PEDIDO");
     }
@@ -89,7 +94,8 @@ class StoreEmailServiceTest {
     @Test
     void siElServidorFallaQuedaElMotivoYSePuedeReenviar() throws Exception {
         when(settings.getBool(WaSettingsService.STORE_EMAIL_ORDER)).thenReturn(true);
-        when(email.sendSimpleEmail(anyString(), anyString(), anyString())).thenThrow(new RuntimeException("Error sending email: 535"));
+        org.mockito.Mockito.doThrow(new RuntimeException("Error sending email: 535")).when(email)
+                .sendWith(anyString(), org.mockito.ArgumentMatchers.anyInt(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString());
         service.orderReceived(order());
         service.sendQueued();
         Map<String, Object> failed = service.list(null).get(0);
@@ -102,12 +108,21 @@ class StoreEmailServiceTest {
     }
 
     @Test
+    void sinBuzonConfiguradoQuedaElAviso() {
+        when(settings.getBool(WaSettingsService.STORE_EMAIL_ORDER)).thenReturn(true);
+        when(settings.get(WaSettingsService.STORE_SMTP_HOST)).thenReturn("");
+        service.orderReceived(order());
+        service.sendQueued();
+        assertThat((String) service.list(null).get(0).get("error")).contains("buzón de salida");
+    }
+
+    @Test
     void sinCorreoValidoNoHaceNada() {
         when(settings.getBool(WaSettingsService.STORE_EMAIL_ORDER)).thenReturn(true);
         OrderRequest r = order();
         r.setEmail("no-es-correo");
         service.orderReceived(r);
         assertThat(service.list(null)).isEmpty();
-        verify(email, never()).sendSimpleEmail(anyString(), anyString(), anyString());
+        org.mockito.Mockito.verifyNoInteractions(email);
     }
 }
