@@ -28,6 +28,8 @@ public class WaStoreOrderNotifier {
     public static final String P_GUIDE = "GUIA_WEB";
     public static final String P_CONFIRMED = "CONFIRMADO_WEB";
     public static final String P_CANCELLED = "CANCELADO_WEB";
+    public static final String P_UNPAID = "SIN_TERMINAR_WEB";
+    static final String SOURCE_UNPAID = "STORE_ABANDONED";
     static final String SOURCE_ORDER = "STORE_ORDER";
     static final String SOURCE_SALE = "ONLINE_SALE";
     /** Solo se avisa de guías de envíos recientes: al encender el aviso no se escribe a pedidos viejos. */
@@ -228,6 +230,44 @@ public class WaStoreOrderNotifier {
             queued++;
         }
         return queued;
+    }
+
+    // ─── Pedido sin terminar ────────────────────────────────────────
+
+    /**
+     * Recordatorio a quien llegó al pago y no terminó. Lo manda una persona desde «Sin terminar» (no sale solo), así que
+     * aquí los problemas sí se dicen: devuelve por qué no se pudo, o null si quedó en cola.
+     */
+    public String unpaidReminder(long abandonedId, String customerName, String rawPhone, String products, String url) throws Exception {
+        if (!settings.tablesReady() || "OFF".equals(settings.sendMode())) {
+            return "El envío de WhatsApp está apagado (Marketing > WhatsApp > Configuración).";
+        }
+        String phone = WaPhone.normalize(rawPhone);
+        if (phone == null) {
+            return "El teléfono del cliente no es un número válido para WhatsApp.";
+        }
+        Long contactId = contact(phone, customerName);
+        if (contactId == null) {
+            return "Este cliente pidió no recibir mensajes o está bloqueado.";
+        }
+        List<String> params = List.of(firstName(customerName), oneLine(products, "tu pedido"), oneLine(url, "https://fossilescorp.com"));
+        store.enqueue(WaStore.Draft.builder()
+                .contactId(contactId).phone(phone)
+                .channel(WaStore.CH_VENTA_LINEA).purpose(P_UNPAID).msgType("TEMPLATE")
+                .templateName(settings.get(WaSettingsService.STORE_UNPAID_TEMPLATE))
+                .templateLang(settings.get(WaSettingsService.STORE_TEMPLATE_LANG))
+                .templateParams(mapper.writeValueAsString(params))
+                .body(WaStoreTemplateService.render(
+                        WaStoreTemplateService.text(settings, WaSettingsService.STORE_UNPAID_TEMPLATE_TEXT), params))
+                .sourceType(SOURCE_UNPAID).sourceId(abandonedId)
+                .build());
+        return null;
+    }
+
+    /** Meta no acepta saltos de línea, tabulaciones ni muchos espacios dentro de una variable. */
+    static String oneLine(String value, String fallback) {
+        String v = value == null ? "" : value.replaceAll("\\s+", " ").trim();
+        return v.isEmpty() ? fallback : v;
     }
 
     // ─── Apoyo ──────────────────────────────────────────────────────

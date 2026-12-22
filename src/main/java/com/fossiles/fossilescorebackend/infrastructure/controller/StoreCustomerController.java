@@ -37,6 +37,12 @@ public class StoreCustomerController {
         return ResponseEntity.ok(service.abandoned());
     }
 
+    @org.springframework.web.bind.annotation.PostMapping("/abandoned/{id}/whatsapp")
+    public ResponseEntity<Void> reminder(@PathVariable long id) throws BusinessException {
+        service.sendReminder(id);
+        return ResponseEntity.noContent().build();
+    }
+
     @PutMapping("/abandoned/{id}")
     public ResponseEntity<Void> contacted(@PathVariable long id, @Valid @RequestBody Contacted request) throws BusinessException {
         service.setContacted(id, request.getContacted());
