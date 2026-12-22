@@ -38,6 +38,7 @@ public class StoreEmailService {
     public static final String K_GUIDE = "GUIA";
     public static final String K_INVOICE = "FACTURA";
     public static final String K_CONFIRMED = "CONFIRMADO";
+    public static final String K_CANCELLED = "CANCELADO";
     static final String QUEUED = "EN_COLA";
     static final String SENDING = "ENVIANDO";
     static final String SENT = "ENVIADO";
@@ -157,6 +158,9 @@ public class StoreEmailService {
             if (settings.getBool(WaSettingsService.STORE_EMAIL_INVOICE)) {
                 enqueueInvoices();
             }
+            if (settings.getBool(WaSettingsService.STORE_EMAIL_CANCELLED)) {
+                enqueueCancelled();
+            }
             sendQueued();
         } catch (Exception e) {
             log.warn("Tienda: error en la cola de correos: {}", e.getMessage());
@@ -249,6 +253,86 @@ public class StoreEmailService {
             queued++;
         }
         return queued;
+    }
+
+    // ─── Pedido cancelado ───────────────────────────────────────────
+
+    /** Se llama cuando venta en línea descarta un pedido que estaba por confirmar. */
+    public void orderCancelled(OrderRequest req, String reason) {
+        try {
+            String to = clean(req.getEmail());
+            if (to == null || !tableReady() || !settings.getBool(WaSettingsService.STORE_EMAIL_CANCELLED)) {
+                return;
+            }
+            String orderId = req.getStoreOrderId().trim();
+            if (exists(K_CANCELLED, "store_order_id", orderId)) {
+                return;
+            }
+            enqueue(K_CANCELLED, orderId, null, to, "Tu pedido " + orderId + " fue cancelado · Fossiles",
+                    cancelledBody(req.getCustomerName(), orderId, StoreOrderService.isCashOnDelivery(req), reason), null);
+        } catch (Exception e) {
+            log.warn("Tienda: no se pudo poner en cola el correo de pedido cancelado: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Pedidos de la página cuya venta fue cancelada o anulada en estos días y que aún no tienen el aviso.
+     * Devuelve cuántos puso en cola.
+     */
+    public int enqueueCancelled() {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT s.id, o.store_order_id, s.customer_name, s.email, s.payment_method, s.status, s.observations "
+                        + "FROM store_order o JOIN online_sale s ON s.id = o.online_sale_id "
+                        + "WHERE s.status IN ('CANCELADO', 'ANULADA') AND s.updated_at >= ? "
+                        + "AND s.email IS NOT NULL AND TRIM(s.email) <> '' "
+                        + "AND NOT EXISTS (SELECT 1 FROM store_email_log l WHERE l.kind = ? AND l.store_order_id = o.store_order_id) "
+                        + "ORDER BY s.id LIMIT 50",
+                Timestamp.valueOf(GuatemalaDateTime.now().minusDays(GUIDE_DAYS)), K_CANCELLED);
+        int queued = 0;
+        for (Map<String, Object> raw : rows) {
+            Map<String, Object> row = lower(raw);
+            String to = clean((String) row.get("email"));
+            if (to == null) {
+                continue;
+            }
+            String orderId = String.valueOf(row.get("store_order_id"));
+            enqueue(K_CANCELLED, orderId, ((Number) row.get("id")).longValue(), to, "Tu pedido " + orderId + " fue cancelado · Fossiles",
+                    cancelledBody((String) row.get("customer_name"), orderId, str(row.get("payment_method")).startsWith("CONTRA_ENTREGA"),
+                            "ANULADA".equals(row.get("status")) ? annulReason((String) row.get("observations")) : null),
+                    null);
+            queued++;
+        }
+        return queued;
+    }
+
+    /**
+     * El motivo que se escribió al anular la venta. Core lo guarda al final de las observaciones como
+     * «ANULADA: motivo (producto a Bodega PT)»; aquí sale solo el motivo, o null si no se escribió.
+     */
+    public static String annulReason(String observations) {
+        if (observations == null) {
+            return null;
+        }
+        int at = observations.lastIndexOf("ANULADA: ");
+        if (at < 0) {
+            return null;
+        }
+        String reason = observations.substring(at + 9);
+        int end = reason.indexOf(" | ");
+        reason = (end >= 0 ? reason.substring(0, end) : reason).replace(" (producto a Bodega PT)", "").trim();
+        return reason.isEmpty() || "Sin razón especificada".equalsIgnoreCase(reason) ? null : reason;
+    }
+
+    private static String cancelledBody(String customerName, String orderId, boolean cod, String reason) {
+        return layout("Tu pedido fue cancelado",
+                "<p style=\"margin:0 0 18px\">Hola " + esc(firstName(customerName)) + ", te avisamos que tu pedido fue cancelado.</p>"
+                        + box("Número de pedido", orderId, cod ? "Pago contra entrega" : "Pago con tarjeta")
+                        + (reason == null || reason.isBlank() ? "" : section("Motivo", esc(reason.trim())))
+                        + (cod ? "" : section("Tu pago", "Si se hizo un cobro a tu tarjeta por este pedido, escríbenos por WhatsApp "
+                        + "y te ayudamos con la devolución."))
+                        + section("¿Fue un error?", "Si no pediste cancelarlo o quieres hacer tu pedido de nuevo, escríbenos por "
+                        + "WhatsApp o vuelve a pedirlo en nuestra página."),
+                "Ir a la tienda", "https://fossilescorp.com");
     }
 
     // ─── Cola y registro ────────────────────────────────────────────

@@ -59,7 +59,7 @@ public class StoreCustomerService {
             return TrackingResponse.builder().found(false).build();
         }
         List<TrackingResponse> found = jdbc.query("SELECT o.store_order_id, s.id, s.status, s.sale_date, s.shipping_carrier, "
-                        + "s.guide_number, s.dispatched_at FROM store_order o JOIN online_sale s ON s.id = o.online_sale_id "
+                        + "s.guide_number, s.dispatched_at, s.observations FROM store_order o JOIN online_sale s ON s.id = o.online_sale_id "
                         + "WHERE UPPER(o.store_order_id) = :order "
                         + "AND REPLACE(REPLACE(REPLACE(COALESCE(s.phone, ''), ' ', ''), '-', ''), '.', '') LIKE :phone",
                 new MapSqlParameterSource("order", orderNumber.trim().toUpperCase())
@@ -73,6 +73,8 @@ public class StoreCustomerService {
                         .guideNumber(rs.getString("guide_number"))
                         .dispatchedAt(rs.getTimestamp("dispatched_at") == null ? null
                                 : rs.getTimestamp("dispatched_at").toLocalDateTime().toLocalDate().toString())
+                        .reason("ANULADA".equals(rs.getString("status"))
+                                ? StoreEmailService.annulReason(rs.getString("observations")) : null)
                         .items(items(rs.getLong("id")))
                         .build());
         return found.isEmpty() ? TrackingResponse.builder().found(false).build() : found.get(0);

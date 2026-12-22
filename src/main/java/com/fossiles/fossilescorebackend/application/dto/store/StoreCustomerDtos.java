@@ -49,6 +49,8 @@ public final class StoreCustomerDtos {
         private String carrier;
         private String guideNumber;
         private String dispatchedAt;
+        /** Motivo, cuando el pedido fue descartado o anulado. */
+        private String reason;
         private List<OrderLine> items;
     }
 
