@@ -36,6 +36,8 @@ public class StoreEmailService {
 
     public static final String K_ORDER = "PEDIDO";
     public static final String K_GUIDE = "GUIA";
+    public static final String K_INVOICE = "FACTURA";
+    public static final String K_CONFIRMED = "CONFIRMADO";
     static final String QUEUED = "EN_COLA";
     static final String SENDING = "ENVIANDO";
     static final String SENT = "ENVIADO";
@@ -59,13 +61,31 @@ public class StoreEmailService {
             if (exists(K_ORDER, "store_order_id", orderId)) {
                 return;
             }
-            enqueue(K_ORDER, orderId, null, to, "Recibimos tu pedido " + orderId + " · Fossiles", orderBody(req, orderId), null);
+            enqueue(K_ORDER, orderId, null, to, "Recibimos tu pedido " + orderId + " · Fossiles", orderBody(req, orderId, false), null);
         } catch (Exception e) {
             log.warn("Tienda: no se pudo poner en cola el correo de pedido recibido: {}", e.getMessage());
         }
     }
 
-    private String orderBody(OrderRequest req, String orderId) {
+    /** Se llama cuando venta en línea confirma el pedido y ya quedó creada la venta. */
+    public void orderConfirmed(OrderRequest req) {
+        try {
+            String to = clean(req.getEmail());
+            if (to == null || !tableReady() || !settings.getBool(WaSettingsService.STORE_EMAIL_CONFIRMED)) {
+                return;
+            }
+            String orderId = req.getStoreOrderId().trim();
+            if (exists(K_CONFIRMED, "store_order_id", orderId)) {
+                return;
+            }
+            enqueue(K_CONFIRMED, orderId, null, to, "Tu pedido " + orderId + " está confirmado · Fossiles",
+                    orderBody(req, orderId, true), null);
+        } catch (Exception e) {
+            log.warn("Tienda: no se pudo poner en cola el correo de pedido confirmado: {}", e.getMessage());
+        }
+    }
+
+    private String orderBody(OrderRequest req, String orderId, boolean confirmed) {
         boolean cod = StoreOrderService.isCashOnDelivery(req);
         Map<Long, String> products = names("product", req.getItems().stream().map(OrderItem::getProductId).toList());
         Map<Long, String> colors = names("colors", req.getItems().stream().map(OrderItem::getColorId).toList());
@@ -100,8 +120,17 @@ public class StoreEmailService {
                 + "<td style=\"padding:10px 0 2px;text-align:right;color:#44403c\">" + money(req.getShippingCost()) + "</td></tr>")
                 + "<tr><td style=\"padding:6px 0;font-size:17px;font-weight:bold;color:#1c1917\">Total</td>"
                 + "<td style=\"padding:6px 0;text-align:right;font-size:17px;font-weight:bold;color:#1c1917\">" + money(total) + "</td></tr>";
-        return layout("Recibimos tu pedido",
-                "<p style=\"margin:0 0 18px\">Hola " + esc(firstName(req.getCustomerName())) + ", gracias por tu compra. "
+        String nit = req.getNit() == null ? "" : req.getNit().trim();
+        boolean invoice = !nit.isEmpty() && !"CF".equalsIgnoreCase(nit.replace("/", ""));
+        String next = !confirmed
+                ? "Te contactaremos al teléfono que escribiste para confirmar tu pedido"
+                + (cod ? "." : " y te pediremos el número de autorización de tu pago.")
+                : "Ya lo estamos preparando. Te avisaremos cuando vaya en camino, con el número de guía."
+                + (cod ? " Si necesitas factura, puedes solicitarla por WhatsApp después de recibir y pagar tu pedido."
+                : invoice ? " La factura electrónica a tu NIT te llegará a este mismo correo." : "");
+        return layout(confirmed ? "Tu pedido está confirmado" : "Recibimos tu pedido",
+                "<p style=\"margin:0 0 18px\">Hola " + esc(firstName(req.getCustomerName()))
+                        + (confirmed ? ", confirmamos tu pedido. " : ", gracias por tu compra. ")
                         + "Este es el resumen de tu pedido.</p>"
                         + box("Número de pedido", orderId, cod ? "Pago contra entrega" : "Pago con tarjeta")
                         + "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"border-collapse:collapse;"
@@ -110,8 +139,7 @@ public class StoreEmailService {
                         + totals + "</table>"
                         + (req.getAddress() == null || req.getAddress().isBlank() ? ""
                         : section("Entrega", esc(req.getAddress())))
-                        + section("Qué sigue", "Te contactaremos al teléfono que escribiste para confirmar tu pedido"
-                        + (cod ? "." : " y te pediremos el número de autorización de tu pago.")));
+                        + section("Qué sigue", next));
     }
 
     // ─── Va en camino ───────────────────────────────────────────────
@@ -124,6 +152,9 @@ public class StoreEmailService {
             }
             if (settings.getBool(WaSettingsService.STORE_EMAIL_GUIDE)) {
                 enqueueGuides();
+            }
+            if (settings.getBool(WaSettingsService.STORE_EMAIL_INVOICE)) {
+                enqueueInvoices();
             }
             sendQueued();
         } catch (Exception e) {
@@ -160,6 +191,54 @@ public class StoreEmailService {
                                     + box("Número de guía", guide, "Transporte: " + carrier)
                                     + section("Qué sigue", "El transporte te contactará para la entrega. "
                                     + "Ten a la mano tu número de guía por si te lo piden.")),
+                    null);
+            queued++;
+        }
+        return queued;
+    }
+
+    /**
+     * Pedidos de la página cuya factura electrónica ya fue certificada, de clientes que la pidieron con NIT (no CF)
+     * y dejaron correo. Devuelve cuántos puso en cola.
+     */
+    public int enqueueInvoices() {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT s.id, o.store_order_id, s.customer_name, s.email, i.fel_uuid, i.fel_serie, i.fel_numero, "
+                        + "i.customer_tax_id, i.customer_name AS invoice_name, i.total_amount "
+                        + "FROM store_order o JOIN online_sale s ON s.id = o.online_sale_id "
+                        + "JOIN tax_invoice i ON i.id = s.invoice_id "
+                        + "WHERE i.fel_uuid IS NOT NULL AND TRIM(i.fel_uuid) <> '' AND i.fel_void_uuid IS NULL "
+                        + "AND i.status <> 'VOID' AND i.fel_certified_at >= ? "
+                        + "AND s.email IS NOT NULL AND TRIM(s.email) <> '' "
+                        + "AND UPPER(REPLACE(TRIM(COALESCE(i.customer_tax_id, 'CF')), '/', '')) NOT IN ('CF', '') "
+                        + "AND NOT EXISTS (SELECT 1 FROM store_email_log l WHERE l.kind = ? AND l.online_sale_id = s.id) "
+                        + "ORDER BY s.id LIMIT 50",
+                Timestamp.valueOf(GuatemalaDateTime.now().minusDays(GUIDE_DAYS)), K_INVOICE);
+        int queued = 0;
+        for (Map<String, Object> raw : rows) {
+            Map<String, Object> row = lower(raw);
+            String to = clean((String) row.get("email"));
+            if (to == null) {
+                continue;
+            }
+            String orderId = String.valueOf(row.get("store_order_id"));
+            String uuid = row.get("fel_uuid").toString().trim();
+            String number = join2(str(row.get("fel_serie")), str(row.get("fel_numero")));
+            String name = str(row.get("invoice_name"));
+            enqueue(K_INVOICE, orderId, ((Number) row.get("id")).longValue(), to, "Tu factura del pedido " + orderId + " · Fossiles",
+                    layout("Tu factura electrónica",
+                            "<p style=\"margin:0 0 18px\">Hola " + esc(firstName((String) row.get("customer_name")))
+                                    + ", esta es la factura electrónica de tu pedido " + esc(orderId) + ".</p>"
+                                    + box("Factura", number.isEmpty() ? uuid : number, "NIT " + str(row.get("customer_tax_id"))
+                                    + (name.isEmpty() ? "" : " · " + name))
+                                    + (row.get("total_amount") instanceof BigDecimal total
+                                    ? section("Total facturado", "<strong style=\"color:#1c1917\">" + money(total) + "</strong>") : "")
+                                    + section("Número de autorización", "<span style=\"font-family:'Courier New',Courier,monospace;"
+                                    + "font-size:13px\">" + esc(uuid) + "</span>")
+                                    + section("Cómo verla", "Con el botón de abajo abres la factura para verla, descargarla o "
+                                    + "imprimirla. Es un documento tributario electrónico autorizado por la SAT."),
+                            "Ver mi factura", "https://report.feel.com.gt/ingfacereport/ingfacereport_documento?uuid="
+                                    + java.net.URLEncoder.encode(uuid, java.nio.charset.StandardCharsets.UTF_8)),
                     null);
             queued++;
         }
@@ -303,6 +382,10 @@ public class StoreEmailService {
 
     /** Marco del correo: tablas y estilos en línea, que es lo que respetan Gmail, Outlook y el correo del teléfono. */
     private static String layout(String title, String content) {
+        return layout(title, content, "Seguir mi pedido", "https://fossilescorp.com/seguimiento");
+    }
+
+    private static String layout(String title, String content, String button, String buttonUrl) {
         return "<div style=\"margin:0;padding:24px 12px;background:#f3efe9\">"
                 + "<table role=\"presentation\" width=\"100%\" cellpadding=\"0\" cellspacing=\"0\" style=\"max-width:600px;margin:0 auto;"
                 + "background:#ffffff;border-radius:10px;border-top:4px solid #c22a22;font-family:Arial,Helvetica,sans-serif;"
@@ -314,8 +397,8 @@ public class StoreEmailService {
                 + "font-size:24px;font-weight:normal;color:#1c1917\">" + esc(title) + "</h1></td></tr>"
                 + "<tr><td style=\"padding:20px 32px 8px\">" + content + "</td></tr>"
                 + "<tr><td style=\"padding:16px 32px 28px;text-align:center\">"
-                + "<a href=\"https://fossilescorp.com/seguimiento\" style=\"display:inline-block;background:#1c1917;color:#ffffff;"
-                + "text-decoration:none;padding:12px 28px;border-radius:6px;font-weight:bold\">Seguir mi pedido</a></td></tr>"
+                + "<a href=\"" + esc(buttonUrl) + "\" style=\"display:inline-block;background:#1c1917;color:#ffffff;"
+                + "text-decoration:none;padding:12px 28px;border-radius:6px;font-weight:bold\">" + esc(button) + "</a></td></tr>"
                 + "<tr><td style=\"padding:18px 32px;border-top:1px solid #e7e2da;text-align:center;color:#78716c;font-size:12px\">"
                 + "Fossiles · accesorios en cuero hechos en Guatemala<br>"
                 + "<a href=\"https://fossilescorp.com\" style=\"color:#78716c\">fossilescorp.com</a><br>"
@@ -374,6 +457,14 @@ public class StoreEmailService {
     static String firstName(String name) {
         String first = name == null ? "" : name.trim().split("\\s+")[0];
         return first.isEmpty() ? "cliente" : first.substring(0, 1).toUpperCase() + first.substring(1).toLowerCase();
+    }
+
+    private static String str(Object o) {
+        return o == null ? "" : o.toString().trim();
+    }
+
+    private static String join2(String a, String b) {
+        return a.isEmpty() ? b : (b.isEmpty() ? a : a + "-" + b);
     }
 
     private static String join(String a, String b) {

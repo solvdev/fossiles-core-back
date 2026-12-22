@@ -57,7 +57,9 @@ class StorePendingOrderServiceTest {
         orders = mock(StoreOrderService.class);
         when(orders.findExisting(anyString())).thenReturn(Optional.empty());
         service = new StorePendingOrderService(new NamedParameterJdbcTemplate(jdbc), orders, mock(WaOnlineCodeService.class),
-                mock(SecurityUtil.class), new ObjectMapper());
+                mock(SecurityUtil.class), new ObjectMapper(),
+                mock(com.fossiles.fossilescorebackend.application.service.whatsapp.WaStoreOrderNotifier.class),
+                mock(StoreEmailService.class));
     }
 
     private static OrderRequest order(String method) {

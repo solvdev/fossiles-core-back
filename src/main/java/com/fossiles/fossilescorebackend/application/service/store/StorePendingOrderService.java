@@ -7,6 +7,7 @@ import com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.OrderReq
 import com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.OrderResponse;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaOnlineCodeService;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaStoreOrderNotifier;
 import com.fossiles.fossilescorebackend.infrastructure.util.GuatemalaDateTime;
 import com.fossiles.fossilescorebackend.infrastructure.util.SecurityUtil;
 import lombok.RequiredArgsConstructor;
@@ -47,6 +48,8 @@ public class StorePendingOrderService {
     private final WaOnlineCodeService onlineCodes;
     private final SecurityUtil securityUtil;
     private final ObjectMapper mapper;
+    private final WaStoreOrderNotifier notifier;
+    private final StoreEmailService emails;
 
     // ─── Desde la tienda ────────────────────────────────────────────
 
@@ -170,6 +173,9 @@ public class StorePendingOrderService {
                             .addValue("now", Timestamp.valueOf(GuatemalaDateTime.now()))
                             .addValue("user", securityUtil.getCurrentUserId()));
             registerCode(req, sale);
+            // Avisos al cliente: cada uno revisa su propio ajuste y nunca tumba la confirmación.
+            notifier.orderConfirmed(req);
+            emails.orderConfirmed(req);
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("saleId", sale.getSaleId());
             out.put("saleNumber", sale.getSaleNumber());
