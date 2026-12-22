@@ -95,7 +95,7 @@ public class WhatsAppAdminController {
     @PostMapping("/store-templates/{key}")
     public ResponseEntity<java.util.List<Map<String, Object>>> createStoreTemplate(@PathVariable String key) throws BusinessException {
         guard.assertCanEdit();
-        return ResponseEntity.ok(storeTemplates.create(key));
+        return ResponseEntity.ok(storeTemplates.submit(key));
     }
 
     // --- configuración

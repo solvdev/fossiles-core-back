@@ -62,9 +62,9 @@ public class WaStoreOrderNotifier {
                     .templateName(settings.get(WaSettingsService.STORE_ORDER_TEMPLATE))
                     .templateLang(settings.get(WaSettingsService.STORE_TEMPLATE_LANG))
                     .templateParams(mapper.writeValueAsString(List.of(name, orderId, payment)))
-                    .body("Hola " + name + ", recibimos tu pedido " + orderId + " en fossilescorp.com (" + payment
-                            + "). En breve te escribiremos por este medio para confirmarlo."
-                            + (cashOnDelivery ? "" : " Ten a la mano el número de autorización de tu pago."))
+                    .body(WaStoreTemplateService.render(
+                            WaStoreTemplateService.text(settings, WaSettingsService.STORE_ORDER_TEMPLATE_TEXT),
+                            List.of(name, orderId, payment)))
                     .sourceType(SOURCE_ORDER)
                     .build());
         } catch (Exception e) {
@@ -116,8 +116,9 @@ public class WaStoreOrderNotifier {
                     .templateName(settings.get(WaSettingsService.STORE_GUIDE_TEMPLATE))
                     .templateLang(settings.get(WaSettingsService.STORE_TEMPLATE_LANG))
                     .templateParams(mapper.writeValueAsString(List.of(name, orderId, carrier, guide)))
-                    .body("Hola " + name + ", tu pedido " + orderId + " de Fossiles ya va en camino con " + carrier
-                            + ". Número de guía: " + guide + ". Puedes ver cómo va en fossilescorp.com/seguimiento")
+                    .body(WaStoreTemplateService.render(
+                            WaStoreTemplateService.text(settings, WaSettingsService.STORE_GUIDE_TEMPLATE_TEXT),
+                            List.of(name, orderId, carrier, guide)))
                     .sourceType(SOURCE_SALE).sourceId(((Number) row.get("id")).longValue())
                     .build());
             queued++;
