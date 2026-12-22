@@ -146,9 +146,16 @@ public class WaSettingsService {
     /** Texto (borrador) de cada plantilla; vacío = el de fábrica. Va a Meta solo al mandarlo a aprobación. */
     public static final String STORE_ORDER_TEMPLATE_TEXT = "STORE_ORDER_TEMPLATE_TEXT";
     public static final String STORE_GUIDE_TEMPLATE_TEXT = "STORE_GUIDE_TEMPLATE_TEXT";
+    /** Aviso «tu pedido ha sido confirmado», al confirmarlo venta en línea. */
+    public static final String STORE_NOTIFY_CONFIRMED = "STORE_NOTIFY_CONFIRMED";
+    public static final String STORE_CONFIRMED_TEMPLATE = "STORE_CONFIRMED_TEMPLATE";
+    public static final String STORE_CONFIRMED_TEMPLATE_TEXT = "STORE_CONFIRMED_TEMPLATE_TEXT";
+    public static final String STORE_EMAIL_CONFIRMED = "STORE_EMAIL_CONFIRMED";
     /** Correos al cliente de la tienda (salen por el SMTP de Core y quedan en store_email_log). */
     public static final String STORE_EMAIL_ORDER = "STORE_EMAIL_ORDER";
     public static final String STORE_EMAIL_GUIDE = "STORE_EMAIL_GUIDE";
+    /** Correo con la factura electrónica, solo a quien la pidió con NIT. */
+    public static final String STORE_EMAIL_INVOICE = "STORE_EMAIL_INVOICE";
     /** Buzón de salida propio de la tienda (p. ej. pedidos@…), aparte del correo de avisos internos de Core. */
     public static final String STORE_SMTP_HOST = "STORE_SMTP_HOST";
     public static final String STORE_SMTP_PORT = "STORE_SMTP_PORT";
@@ -303,8 +310,13 @@ public class WaSettingsService {
         DEFAULTS.put(STORE_TEMPLATE_LANG, "es");
         DEFAULTS.put(STORE_ORDER_TEMPLATE_TEXT, "");
         DEFAULTS.put(STORE_GUIDE_TEMPLATE_TEXT, "");
+        DEFAULTS.put(STORE_NOTIFY_CONFIRMED, "false");
+        DEFAULTS.put(STORE_CONFIRMED_TEMPLATE, "pedido_confirmado");
+        DEFAULTS.put(STORE_CONFIRMED_TEMPLATE_TEXT, "");
+        DEFAULTS.put(STORE_EMAIL_CONFIRMED, "false");
         DEFAULTS.put(STORE_EMAIL_ORDER, "false");
         DEFAULTS.put(STORE_EMAIL_GUIDE, "false");
+        DEFAULTS.put(STORE_EMAIL_INVOICE, "false");
         DEFAULTS.put(STORE_SMTP_HOST, "");
         DEFAULTS.put(STORE_SMTP_PORT, "465");
         DEFAULTS.put(STORE_SMTP_USER, "");

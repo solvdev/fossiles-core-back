@@ -26,6 +26,7 @@ public class WaStoreOrderNotifier {
 
     public static final String P_ORDER = "PEDIDO_WEB";
     public static final String P_GUIDE = "GUIA_WEB";
+    public static final String P_CONFIRMED = "CONFIRMADO_WEB";
     static final String SOURCE_ORDER = "STORE_ORDER";
     static final String SOURCE_SALE = "ONLINE_SALE";
     /** Solo se avisa de guías de envíos recientes: al encender el aviso no se escribe a pedidos viejos. */
@@ -74,6 +75,37 @@ public class WaStoreOrderNotifier {
 
     // ─── Va en camino ───────────────────────────────────────────────
 
+    /** Se llama cuando venta en línea confirma el pedido y ya quedó creada la venta. */
+    public void orderConfirmed(OrderRequest req) {
+        try {
+            if (!settings.tablesReady() || !settings.getBool(WaSettingsService.STORE_NOTIFY_CONFIRMED)) {
+                return;
+            }
+            String orderId = req.getStoreOrderId().trim();
+            String phone = WaPhone.normalize(req.getPhone());
+            if (phone == null || alreadySent(P_CONFIRMED, orderId)) {
+                return;
+            }
+            Long contactId = contact(phone, req.getCustomerName());
+            if (contactId == null) {
+                return;
+            }
+            List<String> params = List.of(firstName(req.getCustomerName()), orderId);
+            store.enqueue(WaStore.Draft.builder()
+                    .contactId(contactId).phone(phone)
+                    .channel(WaStore.CH_VENTA_LINEA).purpose(P_CONFIRMED).msgType("TEMPLATE")
+                    .templateName(settings.get(WaSettingsService.STORE_CONFIRMED_TEMPLATE))
+                    .templateLang(settings.get(WaSettingsService.STORE_TEMPLATE_LANG))
+                    .templateParams(mapper.writeValueAsString(params))
+                    .body(WaStoreTemplateService.render(
+                            WaStoreTemplateService.text(settings, WaSettingsService.STORE_CONFIRMED_TEMPLATE_TEXT), params))
+                    .sourceType(SOURCE_ORDER)
+                    .build());
+        } catch (Exception e) {
+            log.warn("Tienda: no se pudo poner en cola el aviso de pedido confirmado: {}", e.getMessage());
+        }
+    }
+
     @Scheduled(fixedDelay = 5 * 60 * 1000L, initialDelay = 4 * 60 * 1000L)
     public void tick() {
         try {
@@ -115,10 +147,10 @@ public class WaStoreOrderNotifier {
                     .channel(WaStore.CH_VENTA_LINEA).purpose(P_GUIDE).msgType("TEMPLATE")
                     .templateName(settings.get(WaSettingsService.STORE_GUIDE_TEMPLATE))
                     .templateLang(settings.get(WaSettingsService.STORE_TEMPLATE_LANG))
-                    .templateParams(mapper.writeValueAsString(List.of(name, orderId, carrier, guide)))
+                    .templateParams(mapper.writeValueAsString(List.of(name, orderId, com.fossiles.fossilescorebackend.application.service.store.StoreEmailService.carrierName(carrier), guide)))
                     .body(WaStoreTemplateService.render(
                             WaStoreTemplateService.text(settings, WaSettingsService.STORE_GUIDE_TEMPLATE_TEXT),
-                            List.of(name, orderId, carrier, guide)))
+                            List.of(name, orderId, com.fossiles.fossilescorebackend.application.service.store.StoreEmailService.carrierName(carrier), guide)))
                     .sourceType(SOURCE_SALE).sourceId(((Number) row.get("id")).longValue())
                     .build());
             queued++;

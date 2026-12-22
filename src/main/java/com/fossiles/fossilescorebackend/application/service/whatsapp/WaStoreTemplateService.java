@@ -34,11 +34,19 @@ public class WaStoreTemplateService {
             + "🔎 Número de guía: *{{4}}*\n\n"
             + "Puedes ver cómo va en fossilescorp.com/seguimiento";
 
+    public static final String DEFAULT_CONFIRMED_TEXT = "¡Hola {{1}}! ✅ Tu pedido *{{2}}* de Fossiles ha sido confirmado 🎉\n\n"
+            + "Ya lo estamos preparando. Te avisaremos por este medio cuando vaya en camino 🚚\n\n"
+            + "¡Gracias por tu compra! 🤎";
+
     private static final List<Def> DEFS = List.of(
             new Def("ORDER", "Recibimos tu pedido", WaSettingsService.STORE_ORDER_TEMPLATE,
                     WaSettingsService.STORE_ORDER_TEMPLATE_TEXT,
                     List.of("nombre", "número de pedido", "forma de pago"),
                     List.of("María", "W261221-C8102C99", "pago contra entrega")),
+            new Def("CONFIRMED", "Tu pedido ha sido confirmado", WaSettingsService.STORE_CONFIRMED_TEMPLATE,
+                    WaSettingsService.STORE_CONFIRMED_TEMPLATE_TEXT,
+                    List.of("nombre", "número de pedido"),
+                    List.of("María", "W261221-C8102C99")),
             new Def("GUIDE", "Tu pedido va en camino", WaSettingsService.STORE_GUIDE_TEMPLATE,
                     WaSettingsService.STORE_GUIDE_TEMPLATE_TEXT,
                     List.of("nombre", "número de pedido", "transporte", "número de guía"),
@@ -66,6 +74,9 @@ public class WaStoreTemplateService {
         String saved = settings.get(textSetting);
         if (saved != null && !saved.isBlank()) {
             return saved.trim();
+        }
+        if (WaSettingsService.STORE_CONFIRMED_TEMPLATE_TEXT.equals(textSetting)) {
+            return DEFAULT_CONFIRMED_TEXT;
         }
         return WaSettingsService.STORE_GUIDE_TEMPLATE_TEXT.equals(textSetting) ? DEFAULT_GUIDE_TEXT : DEFAULT_ORDER_TEXT;
     }

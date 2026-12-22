@@ -100,7 +100,7 @@ class StoreEmailServiceTest {
         service.sendQueued();
         Map<String, Object> failed = service.list(null).get(0);
         assertThat(failed).containsEntry("status", "FALLO");
-        assertThat((String) failed.get("error")).contains("535");
+        assertThat((String) failed.get("error")).contains("contraseña");
 
         service.resend(((Number) failed.get("id")).longValue(), 7L);
         assertThat(service.list(null)).hasSize(2);
