@@ -26,10 +26,13 @@ public class WaStoreTemplateService {
                        List<String> example) {
     }
 
-    public static final String DEFAULT_ORDER_TEXT = "Hola {{1}}, recibimos tu pedido {{2}} en fossilescorp.com ({{3}}). "
-            + "En breve te escribiremos por este medio para confirmarlo. ¡Gracias por tu compra!";
-    public static final String DEFAULT_GUIDE_TEXT = "Hola {{1}}, tu pedido {{2}} de Fossiles ya va en camino con {{3}}. "
-            + "Número de guía: {{4}}. Puedes ver cómo va en fossilescorp.com/seguimiento";
+    public static final String DEFAULT_ORDER_TEXT = "¡Hola {{1}}! 👋 Recibimos tu pedido *{{2}}* en fossilescorp.com 🛍️\n\n"
+            + "💳 Forma de pago: {{3}}\n\n"
+            + "En breve te escribiremos por este medio para confirmarlo. ¡Gracias por tu compra! 🤎";
+    public static final String DEFAULT_GUIDE_TEXT = "¡Hola {{1}}! 📦 Tu pedido *{{2}}* de Fossiles ya va en camino 🚚\n\n"
+            + "🚛 Transporte: {{3}}\n"
+            + "🔎 Número de guía: *{{4}}*\n\n"
+            + "Puedes ver cómo va en fossilescorp.com/seguimiento";
 
     private static final List<Def> DEFS = List.of(
             new Def("ORDER", "Recibimos tu pedido", WaSettingsService.STORE_ORDER_TEMPLATE,

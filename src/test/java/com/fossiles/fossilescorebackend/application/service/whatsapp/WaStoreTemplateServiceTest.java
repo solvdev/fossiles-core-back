@@ -18,6 +18,8 @@ class WaStoreTemplateServiceTest {
 
     @Test
     void elTextoDebeLlevarSusVariablesYNoEmpezarConUna() {
+        assertThat(WaStoreTemplateService.problem(WaStoreTemplateService.DEFAULT_ORDER_TEXT, 3)).isNull();
+        assertThat(WaStoreTemplateService.problem(WaStoreTemplateService.DEFAULT_GUIDE_TEXT, 4)).isNull();
         assertThat(WaStoreTemplateService.problem("¡Hola {{1}}! 🎉 Pedido {{2}} ({{3}}). Gracias 🙌", 3)).isNull();
         assertThat(WaStoreTemplateService.problem("Hola {{1}}, pedido {{2}}.", 3)).contains("{{3}}");
         assertThat(WaStoreTemplateService.problem("Hola {{1}} {{2}} {{3}} {{4}}.", 3)).contains("sobra");
