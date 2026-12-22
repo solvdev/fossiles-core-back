@@ -143,6 +143,15 @@ public class WaSettingsService {
     public static final String STORE_NOTIFY_GUIDE = "STORE_NOTIFY_GUIDE";
     public static final String STORE_GUIDE_TEMPLATE = "STORE_GUIDE_TEMPLATE";
     public static final String STORE_TEMPLATE_LANG = "STORE_TEMPLATE_LANG";
+    /** Correos al cliente de la tienda (salen por el SMTP de Core y quedan en store_email_log). */
+    public static final String STORE_EMAIL_ORDER = "STORE_EMAIL_ORDER";
+    public static final String STORE_EMAIL_GUIDE = "STORE_EMAIL_GUIDE";
+    /** Buzón de salida propio de la tienda (p. ej. pedidos@…), aparte del correo de avisos internos de Core. */
+    public static final String STORE_SMTP_HOST = "STORE_SMTP_HOST";
+    public static final String STORE_SMTP_PORT = "STORE_SMTP_PORT";
+    public static final String STORE_SMTP_USER = "STORE_SMTP_USER";
+    public static final String STORE_SMTP_PASSWORD = "STORE_SMTP_PASSWORD";
+    public static final String STORE_SMTP_FROM_NAME = "STORE_SMTP_FROM_NAME";
 
     // --- Facebook Messenger e Instagram (misma app de Meta y mismo webhook que WhatsApp) -------------------------
     /** Id de la página de Facebook de la tienda (entry.id del webhook «page»). */
@@ -163,7 +172,7 @@ public class WaSettingsService {
     /** JSON de la cuenta de servicio de Firebase para las notificaciones push de la app móvil (WaPushService). */
     public static final String PUSH_FCM_SERVICE_ACCOUNT = "PUSH_FCM_SERVICE_ACCOUNT";
     public static final Set<String> SECRET_KEYS = Set.of(ACCESS_TOKEN, APP_SECRET, AI_API_KEY, FB_PAGE_TOKEN,
-            PUSH_FCM_SERVICE_ACCOUNT);
+            PUSH_FCM_SERVICE_ACCOUNT, STORE_SMTP_PASSWORD);
 
     public static final String DEFAULT_SYSTEM_PROMPT = """
             Eres la asesora de ventas en línea de Fossiles, marca guatemalteca de artículos de cuero (cinchos, \
@@ -289,6 +298,13 @@ public class WaSettingsService {
         DEFAULTS.put(STORE_NOTIFY_GUIDE, "false");
         DEFAULTS.put(STORE_GUIDE_TEMPLATE, "pedido_en_camino");
         DEFAULTS.put(STORE_TEMPLATE_LANG, "es");
+        DEFAULTS.put(STORE_EMAIL_ORDER, "false");
+        DEFAULTS.put(STORE_EMAIL_GUIDE, "false");
+        DEFAULTS.put(STORE_SMTP_HOST, "");
+        DEFAULTS.put(STORE_SMTP_PORT, "465");
+        DEFAULTS.put(STORE_SMTP_USER, "");
+        DEFAULTS.put(STORE_SMTP_PASSWORD, "");
+        DEFAULTS.put(STORE_SMTP_FROM_NAME, "Fossiles");
     }
 
     private final JdbcTemplate jdbc;
