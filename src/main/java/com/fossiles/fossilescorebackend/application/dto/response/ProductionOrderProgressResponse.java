@@ -34,6 +34,10 @@ public class ProductionOrderProgressResponse {
         private Integer units;
         private Integer noTask;
         private Integer pending;
+        /** De las «por iniciar»: ya tienen cuero entregado pero falta troquelar. */
+        private Integer pendingLeather;
+        /** De las «por iniciar»: ya troqueladas, esperando mesa. El resto de «por iniciar» espera cuero. */
+        private Integer pendingDieCut;
         private Integer inProgress;
         private Integer warehouse;
         private Integer done;

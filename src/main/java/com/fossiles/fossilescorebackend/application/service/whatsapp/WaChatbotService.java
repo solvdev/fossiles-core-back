@@ -275,6 +275,12 @@ public class WaChatbotService {
             store.setBotState(contactId, "PROCESANDO", "LIMITE");
             return;
         }
+        if (courtesyAlreadyAnswered(history)) {
+            // «Gracias» otra vez, «igualmente», 👍 después de que el bot ya se despidió: no se contesta de nuevo (una
+            // persona tampoco lo haría) y no se gasta IA. Si luego pregunta algo, se le contesta normal.
+            store.setBotState(contactId, "PROCESANDO", "RESPONDIDO");
+            return;
+        }
         String system = buildSystemPrompt(contactId, recentUserText(history));
         boolean socialContact = WaSocialClient.isSocial(phone);
         // En Messenger / Instagram el «phone» es el id de la red: para pedidos y compras va el celular que dio el cliente.
@@ -339,6 +345,68 @@ public class WaChatbotService {
             store.insertNote(contactId, phone, channel, "PEDIDO", note);
         }
         store.setBotState(contactId, "PROCESANDO", "RESPONDIDO");
+    }
+
+    /** Mensaje que solo es cortesía de cierre: gracias, ok, listo, igualmente, bendiciones, emojis sueltos. */
+    private static final java.util.regex.Pattern COURTESY = java.util.regex.Pattern.compile(
+            "^(?:(?:muchas|muchisimas|mil) gracias|gracias|grax|muy amable|ok|okay|okey|oki|vale|va|dale|listo|perfecto|"
+                    + "excelente|genial|entendido|enterado|de acuerdo|esta bien|bueno|bien|igualmente|igual|bendiciones|"
+                    + "dios (?:le|te|los|lo|la) bendiga|saludos|hasta luego|adios|bye|"
+                    + "(?:feliz|buen|buena|bonito|bonita|lindo|linda|excelente) (?:dia|tarde|noche)|"
+                    + "que (?:tenga|tengas|este|estes) (?:un |una )?(?:buen|buena|bonito|bonita|lindo|linda|feliz|excelente|bien)(?: (?:dia|tarde|noche))?|"
+                    + "muy|usted|tu|a usted|a ti|tambien|pase|para usted|para ti|si|amen|y|\\s)+$");
+
+    /** Cortesías que responden a un buen deseo: nunca piden respuesta. */
+    private static final java.util.regex.Pattern WISH_BACK =
+            java.util.regex.Pattern.compile("\\b(?:igualmente|igual|bendiciones|bendiga|amen)\\b");
+
+    static boolean isCourtesy(String text) {
+        String t = courtesyText(text);
+        // Solo emojis o signos (👍 🙏 ❤️) también es cortesía; vacío de verdad (una foto, un audio) no.
+        return t.isEmpty() ? text != null && !text.isBlank() && !text.contains("[") : t.length() <= 60 && COURTESY.matcher(t).matches();
+    }
+
+    /** Minúsculas, sin tildes, sin signos ni emojis. */
+    private static String courtesyText(String text) {
+        String t = java.text.Normalizer.normalize(text == null ? "" : text, java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}", "").toLowerCase(java.util.Locale.ROOT);
+        return t.replaceAll("[^a-z0-9ñ ]", " ").replaceAll("\\s+", " ").trim();
+    }
+
+    /**
+     * El cliente solo mandó cortesías y ya se le contestó una: «gracias» → «¡Con gusto!» → «gracias» / «igualmente».
+     * La primera cortesía sí se contesta; las seguidas, no. Si lo último del bot fue una pregunta, «ok» o «listo» son
+     * una respuesta y siempre se atienden.
+     */
+    static boolean courtesyAlreadyAnswered(List<AiChatClient.AiMessage> history) {
+        int i = history.size() - 1;
+        boolean wishBack = false;
+        int pending = 0;
+        for (; i >= 0 && "user".equals(history.get(i).role()); i--) {
+            String text = history.get(i).content();
+            if (!isCourtesy(text)) {
+                return false;
+            }
+            wishBack |= WISH_BACK.matcher(courtesyText(text)).find();
+            pending++;
+        }
+        if (pending == 0 || i < 0) {
+            return false;
+        }
+        String lastBot = history.get(i).content();
+        if (lastBot == null || lastBot.contains("?")) {
+            return false;
+        }
+        if (wishBack) {
+            return true;
+        }
+        // ¿Lo anterior del cliente también fue una cortesía? Entonces el bot ya la contestó.
+        for (i--; i >= 0; i--) {
+            if ("user".equals(history.get(i).role())) {
+                return isCourtesy(history.get(i).content());
+            }
+        }
+        return false;
     }
 
     /** «No manejamos…», «no tenemos…»: frases con las que la IA niega un producto. */
@@ -814,7 +882,8 @@ public class WaChatbotService {
                «¿cuánto cuesta la billetera Santiago?» → «La Billetera Santiago está en Q 345 💼 Mira 👇» (y enviar_fotos)
                «busco algo para regalarle a mi mamá» → «¡Qué lindo detalle! 🎁 Mira estas opciones para dama 👇» \
             (y mostrar_catalogo con para DAMA)
-               «gracias» → «¡Con mucho gusto! 😊»
+               «gracias» → «¡Con mucho gusto! 😊» (solo eso: sin «si necesitas algo más», sin «que tengas buen día», \
+            sin volver a ofrecer ayuda)
             - Si la herramienta dice que se enviará el catálogo de WhatsApp, tu texto va dentro: una línea.""";
 
     String buildSystemPrompt(Long contactId, String recentCustomerText) {
