@@ -59,6 +59,7 @@ public class WhatsAppAdminController {
     private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaChatLabelService chatLabels;
     private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaPushService push;
     private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaStoreTemplateService storeTemplates;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaTemplateService templates;
 
     @GetMapping("/overview")
     public ResponseEntity<Map<String, Object>> overview() throws BusinessException {
@@ -96,6 +97,31 @@ public class WhatsAppAdminController {
     public ResponseEntity<java.util.List<Map<String, Object>>> createStoreTemplate(@PathVariable String key) throws BusinessException {
         guard.assertCanEdit();
         return ResponseEntity.ok(storeTemplates.submit(key));
+    }
+
+    // --- plantillas: las de Meta y los borradores de Core
+    @GetMapping("/templates")
+    public ResponseEntity<Map<String, Object>> templates() throws BusinessException {
+        guard.assertCanView();
+        return ResponseEntity.ok(templates.overview());
+    }
+
+    @PutMapping("/templates/drafts")
+    public ResponseEntity<Map<String, Object>> saveTemplateDraft(@RequestBody Map<String, Object> draft) throws BusinessException {
+        guard.assertCanEdit();
+        return ResponseEntity.ok(templates.saveDraft(draft));
+    }
+
+    @DeleteMapping("/templates/drafts/{id}")
+    public ResponseEntity<Map<String, Object>> deleteTemplateDraft(@PathVariable String id) throws BusinessException {
+        guard.assertCanEdit();
+        return ResponseEntity.ok(templates.deleteDraft(id));
+    }
+
+    @PostMapping("/templates/drafts/{id}/submit")
+    public ResponseEntity<Map<String, Object>> submitTemplateDraft(@PathVariable String id) throws BusinessException {
+        guard.assertCanEdit();
+        return ResponseEntity.ok(templates.submit(id));
     }
 
     // --- configuración
