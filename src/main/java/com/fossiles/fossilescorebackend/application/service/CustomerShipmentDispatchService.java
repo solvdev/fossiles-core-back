@@ -100,6 +100,9 @@ public class CustomerShipmentDispatchService {
             throw new BusinessException("Esta venta ya fue despachada. Estado actual: " + sale.getStatus());
         }
 
+        // No se envía lo que producción no ha terminado (caso OPL-1772: se marcó enviada con la tarea pendiente).
+        productionOrderWarehouseUnitService.assertSaleLinesProduced(productionOrderId, onlineSaleId, "enviar");
+
         // Sin validar recepción PT completa: el despacho operativo no debe bloquearse por piezas pendientes.
         onlineSaleShipmentNumberService.assignIfMissing(sale);
         String shipmentNumber = sale.getShipmentNumber();

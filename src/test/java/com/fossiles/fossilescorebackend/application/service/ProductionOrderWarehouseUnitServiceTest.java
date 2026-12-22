@@ -8,6 +8,10 @@ import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.*;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.*;
 import com.fossiles.fossilescorebackend.infrastructure.util.ProductInventorySizesJson;
 import com.fossiles.fossilescorebackend.infrastructure.util.SecurityUtil;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.TaskEntity;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.TaskItemEntity;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.TaskRepository;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.TaskItemRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -307,6 +311,7 @@ class ProductionOrderWarehouseUnitServiceTest {
 
         warehouseUnitService.getWorkspace(po.getId());
 
+        markProduced(po);
         Map<String, Object> result = customerShipmentDispatchService.dispatchCustomerShipment(
                 po.getId(), sale.getId(), Map.of());
 
@@ -355,6 +360,7 @@ class ProductionOrderWarehouseUnitServiceTest {
 
         assertThat(stockAtPt()).isEqualByComparingTo("2");
 
+        markProduced(po);
         Map<String, Object> result = customerShipmentDispatchService.dispatchCustomerShipment(
                 po.getId(), sale.getId(), Map.of());
 
@@ -410,6 +416,7 @@ class ProductionOrderWarehouseUnitServiceTest {
                         .collect(Collectors.toList()))
                 .build());
 
+        markProduced(po);
         customerShipmentDispatchService.dispatchCustomerShipment(po.getId(), sale.getId(), Map.of());
         assertThat(stockAtPt()).isEqualByComparingTo("0");
 
@@ -580,5 +587,64 @@ class ProductionOrderWarehouseUnitServiceTest {
                 .sizesData(sizesData)
                 .warehouseReceivedQty(0)
                 .build());
+    }
+
+    /** Caso OPL-1772: bodega recibió por QR y despachó una venta cuya tarea seguía pendiente. */
+    @Test
+    void ventaEnLineaSinProducir_noSeRecibePorQrNiSeEnvia() throws Exception {
+        OnlineSaleEntity sale = onlineSaleRepository.save(OnlineSaleEntity.builder()
+                .saleNumber("V-TEST-SIN-PRODUCIR")
+                .customerName("Cliente Sin Producir")
+                .status("EN_PRODUCCION")
+                .saleDate(LocalDate.now())
+                .inProductionOrder(true)
+                .build());
+        ProductionOrderEntity po = productionOrderRepository.save(ProductionOrderEntity.builder()
+                .code("OP-WH-SINPROD")
+                .orderType("VENTA_EN_LINEA")
+                .status("IN_PROGRESS")
+                .startDate(LocalDate.now())
+                .build());
+        ProductionOrderItemEntity item = productionOrderItemRepository.save(ProductionOrderItemEntity.builder()
+                .productionOrderId(po.getId())
+                .productId(product.getId())
+                .colorId(color.getId())
+                .onlineSaleId(sale.getId())
+                .quantity(1)
+                .warehouseReceivedQty(0)
+                .build());
+        TaskEntity pending = producedTaskRepository.save(TaskEntity.builder()
+                .code("TK-SINPROD").productionOrderId(po.getId()).status("PENDING").quantity(1).build());
+        producedTaskItemRepository.save(TaskItemEntity.builder()
+                .taskId(pending.getId()).productionOrderItemId(item.getId()).quantity(1).build());
+
+        assertThatThrownBy(() -> warehouseUnitService.receivePendingUnitsForOnlineSale(sale.getId()))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("producción todavía no termina");
+        assertThatThrownBy(() -> customerShipmentDispatchService.dispatchCustomerShipment(
+                po.getId(), sale.getId(), Map.of()))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("No se puede enviar");
+        assertThat(onlineSaleRepository.findById(sale.getId()).orElseThrow().getStatus()).isEqualTo("EN_PRODUCCION");
+        assertThat(stockAtPt()).isEqualByComparingTo("0");
+
+        pending.setStatus("AWAITING_WAREHOUSE");
+        producedTaskRepository.save(pending);
+        customerShipmentDispatchService.dispatchCustomerShipment(po.getId(), sale.getId(), Map.of());
+        assertThat(onlineSaleRepository.findById(sale.getId()).orElseThrow().getStatus()).isEqualTo("ENVIADO");
+    }
+
+    @Autowired private TaskRepository producedTaskRepository;
+    @Autowired private TaskItemRepository producedTaskItemRepository;
+
+    /** Producción ya terminó todas las líneas de la orden: sin esto el envío al cliente se bloquea. */
+    private void markProduced(ProductionOrderEntity po) {
+        for (ProductionOrderItemEntity item : productionOrderItemRepository.findByProductionOrderId(po.getId())) {
+            TaskEntity task = producedTaskRepository.save(TaskEntity.builder()
+                    .code("TK-P-" + item.getId()).productionOrderId(po.getId()).status("COMPLETED")
+                    .quantity(item.getQuantity()).build());
+            producedTaskItemRepository.save(TaskItemEntity.builder()
+                    .taskId(task.getId()).productionOrderItemId(item.getId()).quantity(item.getQuantity()).build());
+        }
     }
 }

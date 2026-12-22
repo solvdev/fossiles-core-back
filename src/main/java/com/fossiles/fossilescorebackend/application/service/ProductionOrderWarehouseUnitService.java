@@ -226,6 +226,51 @@ public class ProductionOrderWarehouseUnitService {
         return Math.min(produced, ordered);
     }
 
+    /**
+     * Guardia: las piezas de la OPL de una venta en línea no se reciben por QR ni se envían mientras
+     * producción no las haya terminado (tarea COMPLETED o esperando a bodega). Sin esto, bodega podía
+     * recibir y despachar una venta cuya tarea seguía pendiente: la venta quedaba ENVIADO, la orden
+     * COMPLETED y la pieza nunca se hacía.
+     *
+     * @param action verbo para el mensaje («enviar», «recibir en bodega»)
+     */
+    @Transactional(readOnly = true)
+    public void assertSaleLinesProduced(Long productionOrderId, Long onlineSaleId, String action)
+            throws BusinessException {
+        if (productionOrderId == null || onlineSaleId == null) {
+            return;
+        }
+        List<String> missing = new ArrayList<>();
+        for (ProductionOrderItemEntity item : productionOrderItemRepository.findByProductionOrderId(productionOrderId)) {
+            if (!Objects.equals(item.getOnlineSaleId(), onlineSaleId)) {
+                continue;
+            }
+            int ordered = item.getQuantity() != null ? Math.max(item.getQuantity(), 0) : 0;
+            if (ordered == 0) {
+                continue;
+            }
+            int produced = producedQuantity(item);
+            if (produced >= ordered) {
+                continue;
+            }
+            ProductEntity product = item.getProductId() != null
+                    ? productRepository.findById(item.getProductId()).orElse(null)
+                    : null;
+            String name = product == null ? "producto"
+                    : ((product.getCode() != null ? product.getCode() + " " : "")
+                            + (product.getName() != null ? product.getName() : "")).trim();
+            missing.add(name + " (producidas " + produced + " de " + ordered + ")");
+        }
+        if (missing.isEmpty()) {
+            return;
+        }
+        String code = productionOrderRepository.findById(productionOrderId)
+                .map(ProductionOrderEntity::getCode).orElse("la orden");
+        throw new BusinessException("No se puede " + action + ": producción todavía no termina "
+                + String.join(", ", missing) + " de " + code
+                + ". Cuando producción termine la tarea ya se podrá " + action + ".");
+    }
+
     /** Cómo va cada línea de OPL de una venta: lo pedido, lo producido y dónde está físicamente. */
     public record SaleProductionLine(
             Long productionOrderItemId,
@@ -594,6 +639,10 @@ public class ProductionOrderWarehouseUnitService {
             if (STATUS_RECEIVED.equals(status)) {
                 alreadyReceived++;
                 continue;
+            }
+            if (pendingBefore == 0) {
+                // Solo al haber algo por recibir: lo ya recibido sigue respondiendo como antes.
+                assertSaleLinesProduced(productionOrderId, onlineSaleId, "recibir en bodega");
             }
             pendingBefore++;
             ProductionOrderItemEntity item = itemsById.get(unit.getProductionOrderItemId());
