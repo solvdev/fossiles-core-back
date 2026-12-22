@@ -122,7 +122,7 @@ class StorePendingOrderServiceTest {
         long id = ((Number) service.list().get(0).get("id")).longValue();
         service.discard(id, "No contestó");
         assertThat(service.list()).isEmpty();
-        assertThat(service.track("W-1", "55551234").getStatus()).isEqualTo("CANCELADO");
+        assertThat(service.track("W-1", "55551234").getStatus()).isEqualTo("DESCARTADO");
         verify(orders, never()).placeOrder(any());
     }
 }
