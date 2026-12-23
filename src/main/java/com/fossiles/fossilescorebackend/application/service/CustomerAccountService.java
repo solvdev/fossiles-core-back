@@ -618,6 +618,7 @@ public class CustomerAccountService {
         Long userId = securityUtil.getCurrentUserId();
         LocalDate date = entryDate != null ? entryDate : LocalDate.now();
         String shipmentNumber = trimToNull(shipment.getShipmentNumber());
+        String documentEnvp = dispatchDocumentEnvp(order, shipment);
         CustomerAccountEntryEntity charge = saveLedgerEntry(CustomerAccountEntryEntity.builder()
                 .customerId(customer.getId())
                 .entryType(TYPE_CHARGE)
@@ -626,12 +627,12 @@ public class CustomerAccountService {
                 .reference(trimToNull(reference))
                 .description(trimToNull(firstNonBlank(description,
                         shipmentNumber != null ? "Despacho " + shipmentNumber : null)))
-                .invoiceNumber(trimToNull(firstNonBlank(invoiceNumber, order.getVendorShipmentNumber(), shipmentNumber)))
+                .invoiceNumber(trimToNull(firstNonBlank(invoiceNumber, documentEnvp, shipmentNumber)))
                 .documentNumber(trimToNull(firstNonBlank(documentNumber, order.getCode())))
                 .productionOrderId(order.getId())
                 .partialReleaseId(shipment.getPartialReleaseId())
                 .productShipmentId(shipment.getId())
-                .vendorShipmentNumber(trimToNull(order.getVendorShipmentNumber()))
+                .vendorShipmentNumber(trimToNull(documentEnvp))
                 .orderKind(resolveOrderKind(order))
                 .status(STATUS_ACTIVE)
                 .createdBy(userId)
@@ -642,6 +643,22 @@ public class CustomerAccountService {
             saveShippingAdjustment(charge, order, shipment, shipping, date, reference, description);
         }
         return charge;
+    }
+
+    /**
+     * Número con el que se cobra un despacho: el del envío que salió, que es el impreso en el documento que recibe el
+     * cliente. El ENVP guardado en la orden es solo el de su primer envío y puede ser otro (número apartado antes del
+     * correlativo por envío, un parcial posterior, un envío vuelto a generar tras anular). Los envíos de cinchos de
+     * Luis Felipe se imprimen con su propio número (OPC-n-ENV-n) y así los busca cobranza; los numerados
+     * ENVP-n-ENV-k (formato anterior) se cobran con el ENVP de la orden.
+     */
+    static String dispatchDocumentEnvp(ProductionOrderEntity order, ProductShipmentEntity shipment) {
+        String shipmentNumber = shipment != null ? trimToNull(shipment.getShipmentNumber()) : null;
+        if (shipmentNumber != null
+                && shipmentNumber.toUpperCase(Locale.ROOT).matches("ENVP-[0-9]+|OPC-[0-9]+-ENV-[0-9]+")) {
+            return shipmentNumber;
+        }
+        return order != null ? trimToNull(order.getVendorShipmentNumber()) : null;
     }
 
     private CustomerAccountEntryEntity saveShippingAdjustment(
@@ -866,7 +883,7 @@ public class CustomerAccountService {
             throw new BusinessException("Ya existe un ajuste de envío activo para este parcial.");
         }
         if (charge.getId() == null || order.getId() == null || shipment.getId() == null) {
-            throw new BusinessException("El ajuste de envío requiere la orden, el envío y el cargo al que aplica.");
+            throw new BusinessException("El ajuste de envío requiere el envío y el cargo al que aplica.");
         }
         return toEntryResponse(saveShippingAdjustment(
                 charge, order, shipment, shipping, request.getEntryDate(), request.getReference(), request.getDescription()));
@@ -1596,8 +1613,10 @@ public class CustomerAccountService {
                 || contains(customer.getLegacyCode(), searchNorm)
                 || contains(customer.getNit(), searchNorm)
                 || contains(customer.getPhone(), searchNorm)
-                || contains(order.getCode(), searchNorm)
-                || contains(order.getVendorShipmentNumber(), searchNorm)
+                // Un envío directo de LF no tiene orden de producción: su cargo llega aquí sin orden.
+                || (order != null && (
+                        contains(order.getCode(), searchNorm)
+                                || contains(order.getVendorShipmentNumber(), searchNorm)))
                 || (release != null && contains(release.getLabel(), searchNorm))
                 || (shipment != null && contains(shipment.getShipmentNumber(), searchNorm))
                 || (charge != null && (
@@ -2162,35 +2181,61 @@ public class CustomerAccountService {
                 .orElse(null);
     }
 
+    /**
+     * Por cobrar de cada cartera (Fossiles / GCF) = suma de los documentos con saldo, uno por uno, igual que el
+     * reporte impreso. Un documento es un cargo con sus ajustes de envío y lo que se le aplicó (pagos, notas,
+     * devoluciones). Un documento saldado o a favor del cliente vale cero: no le resta a otro documento. Sin esto,
+     * los abonos de un cargo que la cartera ya no muestra (su envío quedó sin despachar o anulado) se comían el
+     * saldo de otro documento del mismo cliente y el total quedaba por debajo de lo listado.
+     */
     private KindSplit computeKindSplit(List<CustomerAccountEntryEntity> entries) {
-        BigDecimal opv = BigDecimal.ZERO;
-        BigDecimal opc = BigDecimal.ZERO;
         Map<Long, String> kindByOrderId = new HashMap<>();
+        Map<Long, BigDecimal> balanceByDocument = new LinkedHashMap<>();
+        Map<Long, String> kindByDocument = new HashMap<>();
         for (CustomerAccountEntryEntity entry : entries) {
-            if (!STATUS_ACTIVE.equalsIgnoreCase(entry.getStatus())) {
+            if (!STATUS_ACTIVE.equalsIgnoreCase(entry.getStatus()) || entry.getId() == null) {
                 continue;
             }
             String kind = resolveEntryOrderKind(entry, kindByOrderId);
             if (kind == null) {
                 continue;
             }
-            BigDecimal delta = BigDecimal.ZERO;
-            if (isDebitType(entry.getEntryType())) {
-                delta = entry.getAmount();
-            } else if (isCreditType(entry.getEntryType()) && entry.getAppliedToEntryId() != null) {
-                delta = resolveAppliedCreditAmount(entry).negate();
-            } else if (isCreditType(entry.getEntryType()) && entry.getAppliedToEntryId() == null) {
+            boolean debit = isDebitType(entry.getEntryType());
+            boolean credit = isCreditType(entry.getEntryType());
+            if (!debit && !credit) {
                 continue;
             }
-            if ("OPV".equalsIgnoreCase(kind)) {
-                opv = opv.add(delta);
-            } else if ("OPC".equalsIgnoreCase(kind)) {
-                opc = opc.add(delta);
+            if (credit && entry.getAppliedToEntryId() == null) {
+                continue;
+            }
+            boolean ownDocument = debit && (entry.getAppliedToEntryId() == null
+                    || !TYPE_CHARGE_ADJUSTMENT.equalsIgnoreCase(entry.getEntryType()));
+            Long documentId = ownDocument ? entry.getId() : entry.getAppliedToEntryId();
+            BigDecimal delta = debit
+                    ? (entry.getAmount() != null ? entry.getAmount() : BigDecimal.ZERO)
+                    : resolveAppliedCreditAmount(entry).negate();
+            balanceByDocument.merge(documentId, delta, BigDecimal::add);
+            // La cartera del documento la define su cargo; un abono o ajuste solo la pone si el cargo no está.
+            if (ownDocument) {
+                kindByDocument.put(documentId, kind);
+            } else {
+                kindByDocument.putIfAbsent(documentId, kind);
             }
         }
-        return new KindSplit(
-                opv.compareTo(BigDecimal.ZERO) > 0 ? opv.setScale(2, RoundingMode.HALF_UP) : BigDecimal.ZERO,
-                opc.compareTo(BigDecimal.ZERO) > 0 ? opc.setScale(2, RoundingMode.HALF_UP) : BigDecimal.ZERO);
+        BigDecimal opv = BigDecimal.ZERO;
+        BigDecimal opc = BigDecimal.ZERO;
+        for (Map.Entry<Long, BigDecimal> document : balanceByDocument.entrySet()) {
+            if (document.getValue().compareTo(BigDecimal.ZERO) <= 0) {
+                continue;
+            }
+            String kind = kindByDocument.get(document.getKey());
+            if ("OPV".equalsIgnoreCase(kind)) {
+                opv = opv.add(document.getValue());
+            } else if ("OPC".equalsIgnoreCase(kind)) {
+                opc = opc.add(document.getValue());
+            }
+        }
+        return new KindSplit(opv.setScale(2, RoundingMode.HALF_UP), opc.setScale(2, RoundingMode.HALF_UP));
     }
 
     private String resolveEntryOrderKind(CustomerAccountEntryEntity entry, Map<Long, String> kindByOrderId) {
@@ -2840,6 +2885,189 @@ public class CustomerAccountService {
             BigDecimal total) {
     }
 
+    /**
+     * Movimiento activo de la cartera de un cliente de Luis Felipe, tal como lo muestra Cuentas por cobrar
+     * ({@link #visibleEntries}: cargos de envíos no despachados fuera, cargos por orden completa recortados a lo
+     * despachado).
+     *
+     * @param kind       OPV u OPC; null si el movimiento no es de esas carteras (cuenta solo para el saldo total)
+     * @param documentId documento al que pertenece: el propio cargo, o el cargo al que se aplica un abono/ajuste;
+     *                   null para un abono sin documento
+     */
+    public record LfLedgerEntry(CustomerAccountEntryEntity entry, String kind, Long documentId) {
+    }
+
+    /**
+     * Producto que salió en un cargo por despacho, valorizado con el mismo precio del cargo.
+     *
+     * @param brandName marca de la línea de la OP (OPC de marcas sin producto de catálogo)
+     */
+    public record DispatchedProductLine(Long productId, String brandName, BigDecimal quantity, BigDecimal amount) {
+    }
+
+    /**
+     * Cartera completa de los clientes de Luis Felipe para el dashboard de ventas: mismos clientes y mismos
+     * movimientos visibles que «Cuentas por cobrar LF», en una sola consulta de movimientos.
+     */
+    @Transactional(readOnly = true)
+    public List<LfLedgerEntry> loadLfLedger() {
+        Set<Long> customerIds = new LinkedHashSet<>(entryRepository.findLuisFelipeReceivableCustomerIds());
+        customerIds.addAll(entryRepository.findCustomerIdsWithLfOrderKindEntries());
+        customerIds.remove(null);
+        if (customerIds.isEmpty()) {
+            return List.of();
+        }
+        List<CustomerAccountEntryEntity> visible =
+                visibleEntries(entryRepository.findByCustomerIdInAndStatus(customerIds, STATUS_ACTIVE));
+        Map<Long, String> kindByOrderId = new HashMap<>();
+        Map<Long, String> kindByDocument = new HashMap<>();
+        List<CustomerAccountEntryEntity> kept = new ArrayList<>();
+        List<String> ownKinds = new ArrayList<>();
+        List<Long> documents = new ArrayList<>();
+        for (CustomerAccountEntryEntity entry : visible) {
+            if (entry.getId() == null || !STATUS_ACTIVE.equalsIgnoreCase(entry.getStatus())) {
+                continue;
+            }
+            boolean debit = isDebitType(entry.getEntryType());
+            if (!debit && !isCreditType(entry.getEntryType())) {
+                continue;
+            }
+            String kind = normalizeLfKind(resolveEntryOrderKind(entry, kindByOrderId));
+            // Igual que el saldo por cartera: un ajuste aplicado a un cargo es parte de ese documento.
+            boolean ownDocument = debit && (entry.getAppliedToEntryId() == null
+                    || !TYPE_CHARGE_ADJUSTMENT.equalsIgnoreCase(entry.getEntryType()));
+            Long documentId = ownDocument ? entry.getId() : entry.getAppliedToEntryId();
+            if (ownDocument && kind != null) {
+                kindByDocument.put(documentId, kind);
+            }
+            kept.add(entry);
+            ownKinds.add(kind);
+            documents.add(documentId);
+        }
+        List<LfLedgerEntry> rows = new ArrayList<>(kept.size());
+        for (int i = 0; i < kept.size(); i++) {
+            Long documentId = documents.get(i);
+            // La cartera del documento la define su cargo; el abono o ajuste solo la pone si el cargo no la tiene.
+            String kind = documentId != null && kindByDocument.containsKey(documentId)
+                    ? kindByDocument.get(documentId)
+                    : ownKinds.get(i);
+            rows.add(new LfLedgerEntry(kept.get(i), kind, documentId));
+        }
+        return rows;
+    }
+
+    private static String normalizeLfKind(String kind) {
+        if (kind == null) {
+            return null;
+        }
+        String normalized = kind.trim().toUpperCase(Locale.ROOT);
+        return "OPV".equals(normalized) || "OPC".equals(normalized) ? normalized : null;
+    }
+
+    /**
+     * Productos que salieron en un cargo por despacho, con el mismo precio que usa el cargo: líneas del envío
+     * (precio congelado, o el de la OP), o líneas del parcial, o la orden completa cuando el envío es histórico,
+     * es el documento de toda la orden o el cargo es del modelo anterior (por orden, sin envío).
+     * Un envío solo de empaques no trae productos.
+     */
+    @Transactional(readOnly = true)
+    public List<DispatchedProductLine> dispatchedProductLines(CustomerAccountEntryEntity charge) {
+        if (charge == null || !TYPE_CHARGE.equalsIgnoreCase(charge.getEntryType())) {
+            return List.of();
+        }
+        ProductShipmentEntity shipment = charge.getProductShipmentId() != null
+                ? productShipmentRepository.findById(charge.getProductShipmentId()).orElse(null)
+                : null;
+        Long orderId = charge.getProductionOrderId() != null
+                ? charge.getProductionOrderId()
+                : (shipment != null ? shipment.getProductionOrderId() : null);
+        ProductionOrderEntity order = orderId != null ? productionOrderRepository.findById(orderId).orElse(null) : null;
+        List<ProductionOrderItemEntity> items = orderId != null
+                ? productionOrderItemRepository.findByProductionOrderId(orderId)
+                : List.of();
+        boolean preferSellerPrice = order == null || isLfReceivableOrder(order);
+
+        if (shipment != null) {
+            List<ProductShipmentDetailEntity> details = shipmentDetailRepository.findByShipmentId(shipment.getId());
+            if (!details.isEmpty()) {
+                Map<String, BigDecimal> unitPriceByKey = buildUnitPriceByProductColor(items, preferSellerPrice);
+                List<DispatchedProductLine> lines = new ArrayList<>();
+                for (ProductShipmentDetailEntity detail : details) {
+                    int qty = resolveShipmentDetailQuantity(detail);
+                    if (qty <= 0) {
+                        continue;
+                    }
+                    BigDecimal unitPrice = resolveShipmentLineUnitPrice(detail, unitPriceByKey, items, preferSellerPrice);
+                    ProductionOrderItemEntity matched = findMatchingOrderItem(detail, items);
+                    lines.add(new DispatchedProductLine(
+                            detail.getProductId(),
+                            matched != null ? matched.getBrandName() : null,
+                            BigDecimal.valueOf(qty),
+                            unitPrice.multiply(BigDecimal.valueOf(qty)).setScale(2, RoundingMode.HALF_UP)));
+                }
+                return lines;
+            }
+            if (shipment.getPartialReleaseId() != null) {
+                return partialReleaseProductLines(shipment.getPartialReleaseId(), items, preferSellerPrice);
+            }
+            if (!isHistoricalShipment(shipment) && !carriesWholeOrder(shipment)) {
+                return List.of();
+            }
+        } else if (charge.getPartialReleaseId() != null) {
+            return partialReleaseProductLines(charge.getPartialReleaseId(), items, preferSellerPrice);
+        }
+        List<DispatchedProductLine> lines = new ArrayList<>();
+        for (ProductionOrderItemEntity item : items) {
+            int qty = resolveItemQuantity(item);
+            if (qty <= 0) {
+                continue;
+            }
+            BigDecimal amount = ProductionOrderItemPricing.itemSubtotal(item, productId -> productRepository.findById(productId)
+                    .map(p -> resolveProductUnitPrice(p, preferSellerPrice))
+                    .orElse(BigDecimal.ZERO));
+            lines.add(new DispatchedProductLine(item.getProductId(), item.getBrandName(),
+                    BigDecimal.valueOf(qty), amount.setScale(2, RoundingMode.HALF_UP)));
+        }
+        return lines;
+    }
+
+    private List<DispatchedProductLine> partialReleaseProductLines(
+            Long releaseId, List<ProductionOrderItemEntity> orderItems, boolean preferSellerPrice) {
+        Map<Long, ProductionOrderItemEntity> itemById = orderItems.stream()
+                .collect(Collectors.toMap(ProductionOrderItemEntity::getId, i -> i, (a, b) -> a));
+        List<DispatchedProductLine> lines = new ArrayList<>();
+        for (ProductionOrderPartialReleaseLineEntity line : partialReleaseLineRepository.findByReleaseId(releaseId)) {
+            ProductionOrderItemEntity item = itemById.get(line.getProductionOrderItemId());
+            if (item == null) {
+                continue;
+            }
+            int qty = 0;
+            BigDecimal amount = BigDecimal.ZERO;
+            Map<String, BigDecimal> sizes = ProductInventorySizesJson.parse(line.getSizesData());
+            if (!sizes.isEmpty()) {
+                for (Map.Entry<String, BigDecimal> size : sizes.entrySet()) {
+                    int sizeQty = size.getValue() != null
+                            ? size.getValue().setScale(0, RoundingMode.HALF_UP).intValue()
+                            : 0;
+                    if (sizeQty <= 0) {
+                        continue;
+                    }
+                    qty += sizeQty;
+                    amount = amount.add(resolveUnitPriceForSize(item, size.getKey(), preferSellerPrice)
+                            .multiply(BigDecimal.valueOf(sizeQty)));
+                }
+            } else if (line.getQuantity() != null && line.getQuantity() > 0) {
+                qty = line.getQuantity();
+                amount = resolveUnitPrice(item, preferSellerPrice).multiply(BigDecimal.valueOf(qty));
+            }
+            if (qty > 0) {
+                lines.add(new DispatchedProductLine(item.getProductId(), item.getBrandName(),
+                        BigDecimal.valueOf(qty), amount.setScale(2, RoundingMode.HALF_UP)));
+            }
+        }
+        return lines;
+    }
+
     private boolean isLfReceivableOrder(ProductionOrderEntity order) {
         if (order == null || order.getSellerName() == null) {
             return false;
@@ -2959,7 +3187,7 @@ public class CustomerAccountService {
                 throw new BusinessException("Ya existe un ajuste de envío activo para este parcial.");
             }
             if (detail.contains("chk_customer_account_entry_adjustment_links")) {
-                throw new BusinessException("El ajuste de envío requiere la orden, el envío y el cargo al que aplica.");
+                throw new BusinessException("El ajuste de envío requiere el envío y el cargo al que aplica.");
             }
             throw ex;
         }

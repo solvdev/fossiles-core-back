@@ -122,11 +122,14 @@ class KioskSalesDashboardServiceTest {
     private void stubBaseDataset() {
         KioskSiteEntity zona10 = site(ZONA_10, "Zona 10", 11L);
         zona10.setPosGoLiveOverride(d(9, 12));
+        // "Sin ventas" está CERRADO: un sitio cerrado sin venta en el periodo no se lista (uno abierto sí).
+        KioskSiteEntity sinVentas = site(SIN_VENTAS, "Sin ventas", 14L);
+        sinVentas.setStatus(KioskSiteEntity.STATUS_CLOSED);
         includedSites = List.of(
                 site(MIRAFLORES, "Miraflores", 10L),
                 site(MAJADAS, "Majadas historico", null),
                 zona10,
-                site(SIN_VENTAS, "Sin ventas", 14L));
+                sinVentas);
         // El sitio 4 está excluido de reportes: el repositorio (excludeFromReports = false) no lo devuelve.
         when(kioskSiteRepository.findAllByExcludeFromReportsFalseOrderBySortOrderAscNameAsc()).thenReturn(includedSites);
 
@@ -443,6 +446,27 @@ class KioskSalesDashboardServiceTest {
         assertThat(filtered.getBreakdowns().get("byKiosk")).isEmpty();
         assertThat(filtered.getKioskOptions()).extracting(KioskOption::getKioskName)
                 .containsExactly("Majadas historico", "Miraflores", "Sin ventas", "Zona 10");
+    }
+
+    @Test
+    void openSiteWithoutSalesIsListedWithZeroInTheRankingAndTheOptions() throws Exception {
+        includedSites.get(3).setStatus(KioskSiteEntity.STATUS_ACTIVE);
+
+        SalesSourceDetailResponse unfiltered = service.build(RANGE, null, null);
+
+        // El kiosko abierto sin venta sale al final del ranking, en cero, y no cambia el total ni los porcentajes.
+        List<BreakdownRow> byKiosk = unfiltered.getBreakdowns().get("byKiosk");
+        assertThat(byKiosk).extracting(BreakdownRow::getKey).containsExactly("1", "3", "2", "5");
+        assertThat(byKiosk.get(3).getAmount().toPlainString()).isEqualTo("0.00");
+        assertThat(byKiosk.get(3).getCount()).isZero();
+        assertThat(byKiosk.get(3).getSharePercent()).isEqualByComparingTo("0");
+        assertThat(unfiltered.getKpis().getTotalAmount().toPlainString()).isEqualTo("770.00");
+        assertThat(unfiltered.getKioskOptions()).extracting(KioskOption::getSiteId).contains(SIN_VENTAS);
+
+        // Filtrado a ese kiosko: su fila aparece en cero en vez de dejar el listado vacío.
+        SalesSourceDetailResponse filtered = service.build(RANGE, SIN_VENTAS, null);
+        assertThat(filtered.getBreakdowns().get("byKiosk")).extracting(BreakdownRow::getKey).containsExactly("5");
+        assertThat(filtered.getBreakdowns().get("byKiosk").get(0).getAmount().toPlainString()).isEqualTo("0.00");
     }
 
     // ----------------------------------------------------- sitio histórico (sin POS)

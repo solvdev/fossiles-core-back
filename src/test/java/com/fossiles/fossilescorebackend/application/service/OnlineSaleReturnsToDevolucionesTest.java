@@ -1,7 +1,9 @@
 package com.fossiles.fossilescorebackend.application.service;
 
 import com.fossiles.fossilescorebackend.application.dto.request.OnlineSaleExchangeRequest;
+import com.fossiles.fossilescorebackend.application.dto.request.OnlineSaleReturnReceptionRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.WarehouseUnitReceiptRequest;
+import com.fossiles.fossilescorebackend.application.dto.response.OnlineSalePendingReturnResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.WarehouseWorkspaceResponse;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.*;
@@ -47,6 +49,7 @@ class OnlineSaleReturnsToDevolucionesTest {
     @Autowired private ProductInventoryLocationRepository inventoryLocationRepository;
     @Autowired private OnlineSaleRepository onlineSaleRepository;
     @Autowired private OnlineSaleItemRepository onlineSaleItemRepository;
+    @Autowired private OnlineSaleReturnReceptionService receptionService;
 
     @MockBean private SecurityUtil securityUtil;
 
@@ -82,21 +85,84 @@ class OnlineSaleReturnsToDevolucionesTest {
     }
 
     @Test
+    void cambio_noEntraADevolucionesHastaQueSeRecibe_yPuedeLlegarEnPartes() throws Exception {
+        OnlineSaleEntity sale = saveSale("ENVIADO", false);
+        registerExchange(sale, saveSaleItem(sale, 3), 3, null);
+        assertThat(stockAt(devoluciones)).isEqualByComparingTo("0");
+
+        OnlineSalePendingReturnResponse pending = receptionService.listPending().get(0);
+        Long lineId = pending.getLines().get(0).getLineId();
+        receptionService.receive(pending.getReturnId(), arrival(lineId, 1, 1));
+
+        // La dañada va a Devoluciones no aptas; falta una y el cambio sigue pendiente.
+        assertThat(stockAt(devoluciones)).isEqualByComparingTo("1");
+        assertThat(receptionService.listPending().get(0).getLines().get(0).getPending()).isEqualTo(1);
+        assertThatThrownBy(() -> receptionService.receive(pending.getReturnId(), arrival(lineId, 2, 0)))
+                .isInstanceOf(BusinessException.class);
+
+        receptionService.receive(pending.getReturnId(), arrival(lineId, 1, 0));
+        assertThat(stockAt(devoluciones)).isEqualByComparingTo("2");
+        assertThat(receptionService.listPending()).isEmpty();
+    }
+
+    @Test
+    void cambio_deshacerLaRecepcion_sacaLaPieza_ySePuedeRepetir() throws Exception {
+        OnlineSaleEntity sale = saveSale("ENVIADO", false);
+        registerExchange(sale, saveSaleItem(sale, 1), 1, true);
+        assertThat(stockAt(devoluciones)).isEqualByComparingTo("1");
+        Long returnId = onlineSaleService.getReturnEvents(null, null).get(0).getId();
+
+        for (int round = 0; round < 2; round++) {
+            receptionService.undoReception(returnId, "No ha llegado");
+            assertThat(stockAt(devoluciones)).isEqualByComparingTo("0");
+            Long lineId = receptionService.listPending().get(0).getLines().get(0).getLineId();
+            receptionService.receive(returnId, arrival(lineId, 1, 0));
+            assertThat(stockAt(devoluciones)).isEqualByComparingTo("1");
+        }
+    }
+
+    @Test
+    void cambioCerradoSinRecibir_laPiezaSigueConElCliente() throws Exception {
+        OnlineSaleEntity sale = saveSale("ENVIADO", false);
+        registerExchange(sale, saveSaleItem(sale, 1), 1, null);
+        Long returnId = receptionService.listPending().get(0).getReturnId();
+
+        receptionService.closeNotReceived(returnId, "El cliente se la quedó");
+        assertThat(stockAt(devoluciones)).isEqualByComparingTo("0");
+        onlineSaleService.markAsReturn(sale.getId(), "Al final la devolvió", "BUENO");
+
+        assertThat(stockAt(devoluciones)).isEqualByComparingTo("1");
+        assertThatThrownBy(() -> receptionService.undoReception(returnId, "reabrir"))
+                .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
     void devolucionDeVentaConCambioPrevio_noAcreditaDosVecesLoYaCambiado() throws Exception {
         OnlineSaleEntity sale = saveSale("ENVIADO", false);
-        OnlineSaleItemEntity item = saveSaleItem(sale, 2);
-        OnlineSaleExchangeRequest exchange = new OnlineSaleExchangeRequest();
-        OnlineSaleExchangeRequest.ExchangeItemRequest line = new OnlineSaleExchangeRequest.ExchangeItemRequest();
-        line.setProductId(item.getProductId());
-        line.setColorId(item.getColorId());
-        line.setQuantity(1);
-        exchange.setItems(List.of(line));
-        onlineSaleService.createExchange(sale.getId(), exchange);
-        assertThat(stockAt(devoluciones)).isEqualByComparingTo("1");
+        registerExchange(sale, saveSaleItem(sale, 2), 1, null);
 
         onlineSaleService.markAsReturn(sale.getId(), "Devolvió el resto", "BUENO");
+        assertThat(stockAt(devoluciones)).isEqualByComparingTo("1");
 
+        OnlineSalePendingReturnResponse pending = receptionService.listPending().get(0);
+        receptionService.receive(pending.getReturnId(), arrival(pending.getLines().get(0).getLineId(), 1, 0));
         assertThat(stockAt(devoluciones)).isEqualByComparingTo("2");
+    }
+
+    private void registerExchange(OnlineSaleEntity sale, OnlineSaleItemEntity item, int quantity, Boolean received)
+            throws Exception {
+        onlineSaleService.createExchange(sale.getId(), OnlineSaleExchangeRequest.builder()
+                .productReceived(received)
+                .items(List.of(OnlineSaleExchangeRequest.ExchangeItemRequest.builder()
+                        .productId(item.getProductId()).colorId(item.getColorId()).quantity(quantity).build()))
+                .build());
+    }
+
+    private static OnlineSaleReturnReceptionRequest arrival(Long lineId, int good, int damaged) {
+        return OnlineSaleReturnReceptionRequest.builder()
+                .lines(List.of(OnlineSaleReturnReceptionRequest.Line.builder()
+                        .lineId(lineId).goodQuantity(good).damagedQuantity(damaged).build()))
+                .build();
     }
 
     @Test

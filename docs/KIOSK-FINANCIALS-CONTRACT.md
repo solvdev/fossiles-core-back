@@ -28,7 +28,7 @@ Entradas por sitio-mes: `V` ventas del mes (IVA incl.), tasas `pc` (costo produc
 |---|---|
 | Costo producto | `V × pc` |
 | Comisión de venta | `(V / 1.12) × sc` |
-| Comisión tarjeta | `V × tc` |
+| Comisión tarjeta | `VT × tc`; `VT` = cobrado con tarjeta en días del POS (TARJETA = total, MIXTO = `card_amount`; efectivo y transferencia no) + toda la venta en días del histórico. En el PE, `tc` efectiva = comisión tarjeta / `V` |
 | IVA (carga) | `V × tx` |
 | Total costos variables | suma de los 4 |
 | Total costos fijos | `Σ CF_i` |

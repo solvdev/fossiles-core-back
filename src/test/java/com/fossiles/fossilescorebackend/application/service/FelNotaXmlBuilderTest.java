@@ -160,13 +160,17 @@ class FelNotaXmlBuilderTest {
     }
 
     @Test
-    void lateNoteFraseIsOffByDefault() {
-        // SAT pospuso la validación 9-22 (aviso INFILE nov-2026): XML anterior aunque la factura sea vieja.
-        assertThat(new FelEmissionProperties().isLateNoteFraseEnabled()).isFalse();
+    void lateNoteFraseIsOnByDefault() {
+        // SAT exige la 9-22 desde el 17-nov-2026 (aviso INFILE).
+        assertThat(new FelEmissionProperties().isLateNoteFraseEnabled()).isTrue();
+    }
+
+    @Test
+    void lateNoteFraseCanBeSwitchedOff() {
         TaxInvoiceDocument document = note("NCRE", "2", "Devolución factura origen mayor a dos meses");
         document.getNoteReference().setOriginEmissionDate(LocalDate.of(2026, 7, 15));
 
-        String xml = build(document, "2");
+        String xml = build(document, "2", false);
 
         assertThat(xml).doesNotContain("TipoFrase=\"9\"");
         assertThat(xml).contains("<dte:Frases><dte:Frase CodigoEscenario=\"1\" TipoFrase=\"1\"/></dte:Frases>");
@@ -174,7 +178,7 @@ class FelNotaXmlBuilderTest {
     }
 
     @Test
-    void noteAfterTwoMonthsIncludesFrase9Escenario22WhenEnabled() {
+    void ncreAfterTwoMonthsIncludesFrase9Escenario22() {
         TaxInvoiceDocument document = note("NCRE", "2", "Devolución factura origen mayor a dos meses");
         document.getNoteReference().setOriginEmissionDate(LocalDate.of(2026, 7, 15));
         String xml = build(document, "2", true);
@@ -182,18 +186,28 @@ class FelNotaXmlBuilderTest {
         assertThat(xml).contains("<dte:Frase CodigoEscenario=\"1\" TipoFrase=\"1\"/>"
                 + "<dte:Frase CodigoEscenario=\"22\" TipoFrase=\"9\"/>");
         assertWellFormed(xml);
-
-        TaxInvoiceDocument debit = note("NDEB", "2", "Recargo");
-        debit.getNoteReference().setOriginEmissionDate(LocalDate.of(2026, 7, 15));
-        assertThat(build(debit, "2", true)).contains("<dte:Frase CodigoEscenario=\"22\" TipoFrase=\"9\"/>");
     }
 
     @Test
-    void lateNoteBoundaryIsTwoCalendarMonths() {
-        ZonedDateTime noteDate = ZonedDateTime.of(2026, 11, 2, 9, 15, 0, 0, ZoneId.of("America/Guatemala"));
-        assertThat(FelFactXmlBuilder.isLateNote(LocalDate.of(2026, 9, 2), noteDate)).isFalse();
-        assertThat(FelFactXmlBuilder.isLateNote(LocalDate.of(2026, 9, 1), noteDate)).isTrue();
-        assertThat(FelFactXmlBuilder.isLateNote(null, noteDate)).isFalse();
+    void ndebNeverGetsLateFrase() {
+        // El aviso INFILE/SAT aplica la 9-22 solo a Notas de Crédito.
+        TaxInvoiceDocument debit = note("NDEB", "2", "Recargo");
+        debit.getNoteReference().setOriginEmissionDate(LocalDate.of(2026, 7, 15));
+        assertThat(build(debit, "2", true)).doesNotContain("TipoFrase=\"9\"");
+    }
+
+    @Test
+    void lateNoteCountsCalendarMonthsNotDays() {
+        ZoneId gt = ZoneId.of("America/Guatemala");
+        // Ejemplo INFILE: factura de octubre → noviembre y diciembre sin frase; desde enero con frase.
+        LocalDate octEnd = LocalDate.of(2026, 10, 31);
+        LocalDate octStart = LocalDate.of(2026, 10, 1);
+        assertThat(FelFactXmlBuilder.isLateNote(octStart, ZonedDateTime.of(2026, 11, 30, 9, 0, 0, 0, gt))).isFalse();
+        assertThat(FelFactXmlBuilder.isLateNote(octStart, ZonedDateTime.of(2026, 12, 31, 23, 0, 0, 0, gt))).isFalse();
+        assertThat(FelFactXmlBuilder.isLateNote(octEnd, ZonedDateTime.of(2027, 1, 1, 0, 5, 0, 0, gt))).isTrue();
+        // Por día habría sido tardía (2-dic > 1-oct + 2 meses); por mes todavía no.
+        assertThat(FelFactXmlBuilder.isLateNote(octStart, ZonedDateTime.of(2026, 12, 2, 9, 0, 0, 0, gt))).isFalse();
+        assertThat(FelFactXmlBuilder.isLateNote(null, ZonedDateTime.of(2027, 1, 1, 9, 0, 0, 0, gt))).isFalse();
     }
 
     @Test

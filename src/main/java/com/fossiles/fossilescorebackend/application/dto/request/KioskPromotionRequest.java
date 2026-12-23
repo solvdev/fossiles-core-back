@@ -30,6 +30,10 @@ public class KioskPromotionRequest {
     private LocalDate startDate;
     private LocalDate endDate;
     private Boolean active;
+    /** Kioscos (POS). null = sí. */
+    private Boolean appliesKiosks;
+    /** Venta en línea (Core y página web). null = no. */
+    private Boolean appliesOnline;
     private List<KioskPromotionTierRequest> tiers;
     /** Regla dinámica para discountType = RULES. */
     private PromotionRuleConfig ruleConfig;

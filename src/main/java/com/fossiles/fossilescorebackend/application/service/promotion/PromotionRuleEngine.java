@@ -408,6 +408,19 @@ public final class PromotionRuleEngine {
 
     // ---------------------------------------------------------------- condiciones y filtro
 
+    /** true si la regla está abierta en ese día y hora, sin ver el carrito ni la forma de pago. Sirve para anunciarla. */
+    public static boolean isOpenAt(PromotionRuleConfig config, LocalDate date, LocalTime time) {
+        if (config == null || config.getConditions() == null) {
+            return true;
+        }
+        PromotionRuleConfig.Conditions when = PromotionRuleConfig.Conditions.builder()
+                .daysOfWeek(config.getConditions().getDaysOfWeek())
+                .timeFrom(config.getConditions().getTimeFrom())
+                .timeTo(config.getConditions().getTimeTo())
+                .build();
+        return checkConditions(when, new Context(date, time, null)).isEmpty();
+    }
+
     static List<String> checkConditions(PromotionRuleConfig.Conditions conditions, Context context) {
         List<String> reasons = new ArrayList<>();
         if (conditions == null) {

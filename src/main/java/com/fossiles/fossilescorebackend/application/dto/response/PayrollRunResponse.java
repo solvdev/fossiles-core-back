@@ -18,6 +18,10 @@ import java.util.List;
 public class PayrollRunResponse {
     private Long id;
     private String payGroup;
+    /** La cuenta solo puede consultar las líneas de sus grupos en esta corrida. */
+    private boolean readOnly;
+    @lombok.ToString.Exclude
+    private String draftAccessToken;
     private LocalDate scheduledDate;
     private LocalDate payDate;
     private LocalDate periodStart;
@@ -54,6 +58,7 @@ public class PayrollRunResponse {
         private String position;
         private Long departmentId;
         private String departmentName;
+        private String paySection;
         /** El colaborador es de un kiosco: se ve aparte de Administración aunque cobre en las mismas fechas. */
         private Boolean kiosk;
         private String employmentType;

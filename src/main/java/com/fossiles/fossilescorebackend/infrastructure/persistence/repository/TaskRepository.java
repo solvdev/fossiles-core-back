@@ -187,6 +187,8 @@ public interface TaskRepository extends JpaRepository<TaskEntity, Long> {
      * <p>Es la fuente de la lista por troquelar del Organizador: lo que falta cortar antes de
      * que pueda bajar a mesa.
      *
+     * <p>Van primero las de ventas en linea (OPL) y luego las de cliente kiosko (OPCK).
+     *
      * <p>Excluye cinchos porque el Organizador tambien los excluye -se gestionan en su propia
      * vista-, y son la inmensa mayoria de las tareas pendientes del sistema: sin este filtro
      * la lista saldria ahogada en trabajo que no le corresponde.
@@ -204,9 +206,39 @@ public interface TaskRepository extends JpaRepository<TaskEntity, Long> {
                 WHERE po.id = t.productionOrderId
                   AND UPPER(TRIM(COALESCE(po.orderType, ''))) IN ('CINCHOS', 'CINCHOS_FOSSILES', 'CINCHOS_MARCAS')
               )
-            ORDER BY t.deliveryDate ASC NULLS LAST, t.id ASC
+            ORDER BY CASE WHEN UPPER(COALESCE(t.productionOrderCode, '')) LIKE 'OPL%' THEN 0
+                          WHEN UPPER(COALESCE(t.productionOrderCode, '')) LIKE 'OPCK%' THEN 1
+                          ELSE 2 END,
+                     t.deliveryDate ASC NULLS LAST, t.id ASC
             """)
     List<TaskEntity> findPendingWithUncutItems();
+
+    /**
+     * Cola de «Cuero por entregar» de Materiales: tareas pendientes con algún producto sin cuero.
+     * Igual que la lista por troquelar, sin cinchos (van por su propia vía, incluida su tarea de materiales).
+     * Primero las ventas en línea (OPL) y las de cliente kiosko (OPCK).
+     */
+    @Query("""
+            SELECT t FROM TaskEntity t
+            WHERE t.status = 'PENDING'
+              AND (t.leatherDelivered IS NULL OR t.leatherDelivered = FALSE)
+              AND EXISTS (
+                SELECT 1 FROM TaskItemEntity ti
+                WHERE ti.taskId = t.id
+                  AND (ti.leatherDelivered IS NULL OR ti.leatherDelivered = FALSE)
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM ProductionOrderEntity po
+                WHERE po.id = t.productionOrderId
+                  AND (UPPER(TRIM(COALESCE(po.orderType, ''))) IN ('CINCHOS', 'CINCHOS_FOSSILES', 'CINCHOS_MARCAS')
+                       OR po.status IN ('COMPLETED', 'CANCELLED'))
+              )
+            ORDER BY CASE WHEN UPPER(COALESCE(t.productionOrderCode, '')) LIKE 'OPL%' THEN 0
+                          WHEN UPPER(COALESCE(t.productionOrderCode, '')) LIKE 'OPCK%' THEN 1
+                          ELSE 2 END,
+                     t.scheduledDate ASC NULLS LAST, t.deliveryDate ASC NULLS LAST, t.id ASC
+            """)
+    List<TaskEntity> findPendingWithoutLeather();
 
     /**
      * Tareas del tablero de un día: las activas (ni CANCELLED ni COMPLETED) programadas ese día,

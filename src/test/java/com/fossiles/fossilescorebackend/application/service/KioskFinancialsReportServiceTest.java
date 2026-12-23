@@ -7,6 +7,8 @@ import com.fossiles.fossilescorebackend.application.dto.response.KioskFinancials
 import com.fossiles.fossilescorebackend.application.dto.response.KioskFinancialsSupervisorsResponse;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.service.KioskSalesSourceResolver.SiteSales;
+import com.fossiles.fossilescorebackend.application.service.costing.KioskCostOfSalesService;
+import com.fossiles.fossilescorebackend.application.service.costing.KioskCostOfSalesService.DayCogs;
 import com.fossiles.fossilescorebackend.application.util.KioskEffectiveGoals;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.*;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.KioskCostCategoryRepository;
@@ -57,6 +59,9 @@ class KioskFinancialsReportServiceTest {
 
     @Mock
     private KioskFinancialsSettingsService settingsService;
+
+    @Mock
+    private KioskCostOfSalesService costOfSalesService;
 
     @InjectMocks
     private KioskFinancialsReportService service;
@@ -407,6 +412,33 @@ class KioskFinancialsReportServiceTest {
         assertThat(f1.getBreakEven()).isEqualByComparingTo("20000.00"); // 14600 / 0.73
         assertThat(f1.getDifference()).isEqualByComparingTo(r1.getDifference());
         assertThatThrownBy(() -> service.getPnl(2025, 1, null, "otro")).isInstanceOf(BusinessException.class);
+    }
+
+    /**
+     * Con costos guardados, el costo del producto = costo real de lo vendido en POS + % solo sobre lo no cubierto
+     * (aquí: 1,000 de ventas, 800 cubiertas con costo real 100; 200 × 18 % = 36 estimado).
+     */
+    @Test
+    void pnlUsesRealCostOfSalesAndEstimatesOnlyTheUncoveredPart() throws Exception {
+        LocalDate goLive = LocalDate.parse("2026-10-01");
+        lenient().when(resolver.goLiveEffective(any())).thenReturn(Map.of(1L, goLive));
+        lenient().when(resolver.resolve(any(), eq(LocalDate.of(2026, 10, 1)), eq(LocalDate.of(2026, 10, 31)), any()))
+                .thenReturn(Map.of(1L, sales(1, goLive, true, false, "2026-10-02", "1000.00"),
+                        2L, sales(2, null, false, false)));
+        lenient().when(configRepository.findByPeriodYear(2026)).thenReturn(List.of(
+                config(1, 2026, 10, null, "0.18", "0", "0", "0")));
+        TreeMap<LocalDate, DayCogs> days = new TreeMap<>();
+        days.put(LocalDate.of(2026, 10, 2), new DayCogs(new BigDecimal("100.00"), new BigDecimal("800.00"),
+                new BigDecimal("5"), BigDecimal.ONE));
+        lenient().when(costOfSalesService.daily(any(), any(), any(), any())).thenReturn(Map.of(1L, days));
+
+        KioskFinancialsPnlResponse r = service.getPnl(2026, 10, null);
+
+        KioskFinancialsPnlResponse.Variable v = r.getSites().get(0).getVariable();
+        assertThat(v.getProductCostReal()).isEqualByComparingTo("100.00");
+        assertThat(v.getProductCostEstimated()).isEqualByComparingTo("36.00");
+        assertThat(v.getProductCost()).isEqualByComparingTo("136.00");
+        assertThat(v.getProductCostPct()).isEqualByComparingTo("0.1360");
     }
 
     /** Un sitio externo (p. ej. Entrecueros Pueblito) no sale en ningún reporte aunque tenga ventas. */

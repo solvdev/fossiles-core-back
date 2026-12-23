@@ -1,5 +1,8 @@
 package com.fossiles.fossilescorebackend.application.service;
 
+import com.fossiles.fossilescorebackend.infrastructure.util.PayrollRules;
+import static org.mockito.Mockito.when;
+
 import com.fossiles.fossilescorebackend.application.dto.request.PayrollRunCreateRequest;
 import com.fossiles.fossilescorebackend.application.dto.response.PayrollRunResponse;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.DepartmentEntity;
@@ -61,6 +64,7 @@ class PayrollEndpointQueryCountTest {
 
     @BeforeEach
     void fixture() throws Exception {
+        when(guard.requireRunSections()).thenReturn(PayrollRules.PAY_GROUPS);
         LocalDate from = LocalDate.of(2026, 1, 1);
         parameters.saveAll(List.of(
                 param(PayrollParameters.IGSS_LABORAL_PCT, "4.83", from), param(PayrollParameters.IGSS_PATRONAL_PCT, "10.67", from),

@@ -85,6 +85,8 @@ public class KioskPosController {
     private final KioskPosHeldCartService kioskPosHeldCartService;
     private final KioscoInternalCountService kioscoInternalCountService;
     private final KioskSalesByProductColorReportService kioskSalesByProductColorReportService;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaCustomerCodeService customerCodes;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaWarrantyClaimService warrantyClaims;
 
     @GetMapping("/context")
     public ResponseEntity<KioskPosContextResponse> getContext(
@@ -196,11 +198,52 @@ public class KioskPosController {
         return ResponseEntity.ok(kioskPosService.getPromotions(activeOnly, kioskLocationId));
     }
 
+    /** Promociones que ya terminaron, para facturar ventas atrasadas. Solo administradores. */
+    @GetMapping("/promotions/past")
+    public ResponseEntity<List<KioskPromotionResponse>> getPastPromotions(
+            @RequestParam(required = false) Long kioskLocationId
+    ) throws BusinessException {
+        return ResponseEntity.ok(kioskPosService.getPastPromotions(kioskLocationId));
+    }
+
     @PostMapping("/promotions/estimate")
     public ResponseEntity<KioskPosPromotionEstimateResponse> estimatePromotionDiscount(
             @Valid @RequestBody KioskPosPromotionEstimateRequest request
     ) throws BusinessException, ResourceNotFoundException {
         return ResponseEntity.ok(kioskPosService.estimatePromotionDiscount(request));
+    }
+
+    /**
+     * Garantía por código de cliente, celular o número de venta/factura (kiosco o Marketing). Muestra la venta, el estado
+     * de la garantía y si el código aún sirve como descuento.
+     */
+    @GetMapping("/customer-codes/search")
+    public ResponseEntity<java.util.List<java.util.Map<String, Object>>> searchCustomerCodes(@RequestParam String q) {
+        return ResponseEntity.ok(customerCodes.search(q));
+    }
+
+    /** Registra el reclamo de una garantía (cualquier kiosco puede atender la de otro) y devuelve su historial. */
+    @PostMapping("/customer-codes/{warrantyId}/claims")
+    public ResponseEntity<java.util.List<java.util.Map<String, Object>>> registerWarrantyClaim(
+            @PathVariable Long warrantyId, @RequestBody java.util.Map<String, Object> body) throws BusinessException {
+        return ResponseEntity.ok(warrantyClaims.register(warrantyId, body));
+    }
+
+    /**
+     * Cliente que ya compró con ese celular: su código único y sus datos, para que el cobro se llene solo.
+     * POST para que el celular no viaje en la URL.
+     */
+    @PostMapping("/customer-codes/by-phone")
+    public ResponseEntity<java.util.Map<String, Object>> customerByPhone(@RequestBody java.util.Map<String, Object> body) {
+        Object phone = body == null ? null : body.get("phone");
+        return ResponseEntity.ok(customerCodes.customerByPhone(phone == null ? null : phone.toString()));
+    }
+
+    /** Reglas vigentes del descuento con código (para mostrarlas en el POS). */
+    @GetMapping("/customer-codes/rules")
+    public ResponseEntity<java.util.Map<String, Object>> customerCodeRules(
+            @RequestParam(required = false) Long kioskLocationId) {
+        return ResponseEntity.ok(kioskLocationId == null ? customerCodes.rules() : customerCodes.rules(kioskLocationId));
     }
 
     /** Simulador: calcula una promoción (guardada, borrador o sin guardar) sin vender nada. */

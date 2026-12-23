@@ -69,6 +69,14 @@ public class OnlineSaleReturnLineEntity {
     @Column(name = "sent_size", length = 50)
     private String sentSize;
 
+    /** Unidades buenas recibidas (a Devoluciones). NULL = documento sin recepción física: entró completo. */
+    @Column(name = "received_quantity")
+    private Integer receivedQuantity;
+
+    /** Unidades dañadas o usadas recibidas (a Devoluciones no aptas). */
+    @Column(name = "received_damaged_quantity")
+    private Integer receivedDamagedQuantity;
+
     @PrePersist
     protected void onCreate() {
         if (subtotal == null && unitPrice != null && quantity != null) {
