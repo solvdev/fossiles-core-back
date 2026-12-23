@@ -652,7 +652,7 @@ public class ProductDistributionService {
             throws BusinessException, ResourceNotFoundException {
         String recipient = recipientName == null ? "" : recipientName.trim();
         if (recipient.isBlank()) {
-            throw new BusinessException("El nombre del colaborador es obligatorio.");
+            throw new BusinessException("El nombre de quien recibe es obligatorio.");
         }
         List<ProductShipmentRequest.ProductShipmentDetailRequest> normalizedProducts =
                 normalizeShipmentProducts(products);
@@ -1223,9 +1223,12 @@ public class ProductDistributionService {
             String requestType,
             ResolvedInternalDiscount discount) {
         StringBuilder sb = new StringBuilder();
+        String normalizedType = normalizeInternalRequestType(requestType);
         sb.append(INTERNAL_ENVI_TAG).append("\n");
-        sb.append(REQUEST_TYPE_TAG).append(normalizeInternalRequestType(requestType)).append("\n");
-        sb.append(DESTINO_PREFIX).append(" Personal interno — ").append(recipient).append("\n");
+        sb.append(REQUEST_TYPE_TAG).append(normalizedType).append("\n");
+        sb.append(DESTINO_PREFIX)
+                .append("EXTERNO".equals(normalizedType) ? " Externo — " : " Personal interno — ")
+                .append(recipient).append("\n");
         if (recipientPhone != null && !recipientPhone.isBlank()) {
             sb.append(COLABORADOR_PHONE_TAG).append(" ").append(recipientPhone.trim()).append("\n");
         }
@@ -1260,6 +1263,9 @@ public class ProductDistributionService {
         String normalized = requestType.trim().toUpperCase(Locale.ROOT);
         if ("DEFECTOS".equals(normalized)) {
             return "DEFECTOS";
+        }
+        if ("EXTERNO".equals(normalized)) {
+            return "EXTERNO";
         }
         if ("OPI".equals(normalized) || "PRODUCCION_INTERNA".equals(normalized)) {
             return "OPI";
@@ -1298,6 +1304,9 @@ public class ProductDistributionService {
         if ("PLANILLA".equals(normalized)) {
             return new ResolvedInternalDiscount(BigDecimal.valueOf(50), null, true);
         }
+        if ("EXTERNO".equals(normalized)) {
+            return resolveExternalDiscount(discountPercent, discountAmount);
+        }
         validateDefectosDiscount(normalized, discountPercent, discountAmount);
         if (discountAmount != null && discountAmount.compareTo(BigDecimal.ZERO) > 0) {
             return new ResolvedInternalDiscount(null, discountAmount.setScale(2, java.math.RoundingMode.HALF_UP), false);
@@ -1305,6 +1314,30 @@ public class ProductDistributionService {
         BigDecimal percent = discountPercent.setScale(2, java.math.RoundingMode.HALF_UP);
         boolean legacyHalf = percent.compareTo(BigDecimal.valueOf(50)) == 0;
         return new ResolvedInternalDiscount(percent, null, legacyHalf);
+    }
+
+    /**
+     * Persona externa: paga precio de lista salvo que se indique el porcentaje del precio que se cobra o un precio
+     * unitario fijo. Sin descuento devuelve porcentaje y monto en null.
+     */
+    private static ResolvedInternalDiscount resolveExternalDiscount(BigDecimal percent, BigDecimal amount)
+            throws BusinessException {
+        boolean hasPercent = percent != null && percent.compareTo(BigDecimal.ZERO) > 0
+                && percent.compareTo(BigDecimal.valueOf(100)) != 0;
+        boolean hasAmount = amount != null && amount.compareTo(BigDecimal.ZERO) > 0;
+        if (hasPercent && hasAmount) {
+            throw new BusinessException("Indique descuento por porcentaje o precio fijo, no ambos.");
+        }
+        if (hasPercent && percent.compareTo(BigDecimal.valueOf(100)) > 0) {
+            throw new BusinessException("El porcentaje no puede ser mayor a 100.");
+        }
+        if (hasAmount) {
+            return new ResolvedInternalDiscount(null, amount.setScale(2, java.math.RoundingMode.HALF_UP), false);
+        }
+        if (hasPercent) {
+            return new ResolvedInternalDiscount(percent.setScale(2, java.math.RoundingMode.HALF_UP), null, false);
+        }
+        return new ResolvedInternalDiscount(null, null, false);
     }
 
     record ResolvedInternalDiscount(BigDecimal discountPercent, BigDecimal discountAmount, boolean legacyHalfPrice) {}
