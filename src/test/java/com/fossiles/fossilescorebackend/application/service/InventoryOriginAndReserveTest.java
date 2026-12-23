@@ -5,6 +5,10 @@ import com.fossiles.fossilescorebackend.application.dto.response.WarehouseWorksp
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.*;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.*;
 import com.fossiles.fossilescorebackend.infrastructure.util.SecurityUtil;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.TaskEntity;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.TaskItemEntity;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.TaskRepository;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.TaskItemRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -271,6 +275,7 @@ class InventoryOriginAndReserveTest {
         receiveAll(po);
         assertThat(stockAt(bodegaPt)).isEqualByComparingTo("1");
 
+        markProduced(po);
         customerShipmentDispatchService.dispatchCustomerShipment(po.getId(), sale.getId(), Map.of());
 
         assertThat(stockAt(bodegaPt)).isEqualByComparingTo("0");
@@ -326,6 +331,7 @@ class InventoryOriginAndReserveTest {
         receiveAll(po);
         assertThat(stockAt(bodegaPt)).isEqualByComparingTo("4");
 
+        markProduced(po);
         customerShipmentDispatchService.dispatchCustomerShipment(po.getId(), sale.getId(), Map.of());
 
         assertThat(stockAt(bodegaPt)).isEqualByComparingTo("3");
@@ -433,5 +439,19 @@ class InventoryOriginAndReserveTest {
                 .findByProductIdAndLocationIdAndColorId(product.getId(), location.getId(), color.getId())
                 .map(ProductInventoryLocation::getQuantity)
                 .orElse(BigDecimal.ZERO);
+    }
+
+    @Autowired private TaskRepository producedTaskRepository;
+    @Autowired private TaskItemRepository producedTaskItemRepository;
+
+    /** Producción ya terminó todas las líneas de la orden: sin esto el envío al cliente se bloquea. */
+    private void markProduced(ProductionOrderEntity po) {
+        for (ProductionOrderItemEntity item : productionOrderItemRepository.findByProductionOrderId(po.getId())) {
+            TaskEntity task = producedTaskRepository.save(TaskEntity.builder()
+                    .code("TK-P-" + item.getId()).productionOrderId(po.getId()).status("COMPLETED")
+                    .quantity(item.getQuantity()).build());
+            producedTaskItemRepository.save(TaskItemEntity.builder()
+                    .taskId(task.getId()).productionOrderItemId(item.getId()).quantity(item.getQuantity()).build());
+        }
     }
 }
