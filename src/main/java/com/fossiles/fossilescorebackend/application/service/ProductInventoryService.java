@@ -878,6 +878,36 @@ public class ProductInventoryService {
     }
 
     /**
+     * Entrada a una bodega con su movimiento de kardex del tipo indicado. No es idempotente: quien llama
+     * controla cuánto falta por ingresar (p. ej. el regreso de una salida especial).
+     */
+    public void creditWithMovement(
+            Long productId,
+            Long locationId,
+            Long colorId,
+            BigDecimal quantity,
+            String sizeLabel,
+            String movementType,
+            String referenceType,
+            Long referenceId,
+            String referenceNumber,
+            String description) throws BusinessException {
+        if (productId == null || locationId == null || quantity == null || quantity.signum() <= 0) {
+            throw new BusinessException("La cantidad a ingresar debe ser mayor que cero.");
+        }
+        try {
+            BigDecimal before = readQuantity(productId, locationId, colorId);
+            incrementInventory(productId, locationId, colorId, quantity, null, referenceType, referenceId,
+                    referenceNumber, description, sizeLabel);
+            BigDecimal after = readQuantity(productId, locationId, colorId);
+            recordMovement(productId, locationId, colorId, movementType, quantity, before, after, null,
+                    referenceType, referenceId, referenceNumber, description, sizeLabel, null);
+        } catch (ResourceNotFoundException e) {
+            throw new BusinessException("No se pudo ingresar la existencia: " + e.getMessage());
+        }
+    }
+
+    /**
      * Saca de bodega lo que un documento ingresó con {@link #creditReturnsWithReturnMovement} (se recibió por
      * error). Deja el neto del documento en cero, así que puede volver a recibirse. Devuelve lo revertido.
      */
