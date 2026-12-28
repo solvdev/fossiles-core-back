@@ -4648,7 +4648,11 @@ public class KioscoInventoryService {
         }
 
         if (entity.getReferenceId() != null) {
-            Optional<ProductShipmentEntity> shipmentOpt = productShipmentRepository.findById(entity.getReferenceId());
+            // reference_id solo es un envío en algunos tipos; en ventas, cambios, devoluciones del/al cliente
+            // y traslados es otra cosa (factura, traslado) y su id puede coincidir con el de un envío ajeno.
+            Optional<ProductShipmentEntity> shipmentOpt = referenceCanBeShipment(entity)
+                    ? productShipmentRepository.findById(entity.getReferenceId())
+                    : Optional.empty();
             if (shipmentOpt.isPresent()) {
                 ProductShipmentEntity shipment = shipmentOpt.get();
                 refType = "SHIPMENT";
@@ -4693,6 +4697,22 @@ public class KioscoInventoryService {
         }
 
         return new RouteContext(originId, destId, refType, refNumber);
+    }
+
+    /** Indica si el reference_id del movimiento puede ser el id de un envío (y no una factura o un traslado). */
+    private boolean referenceCanBeShipment(KioscoMovementEntity entity) {
+        KioscoMovementType type = entity.getMovementType();
+        if (type == null) {
+            return true;
+        }
+        return switch (type) {
+            case VENTA, ANULACION, CAMBIO, DEVOLUCION_CLIENTE, DEVOLUCION_A_CLIENTE,
+                 TRASLADO_ENTRADA, TRASLADO_SALIDA -> false;
+            // La merma solo apunta a un envío cuando es el cuadre de una recepción; si no, es la factura original.
+            case MERMA -> entity.getReason() != null
+                    && entity.getReason().toLowerCase(Locale.ROOT).contains("recepción envío");
+            default -> true;
+        };
     }
 
     private Long resolveShipmentOriginLocationId(ProductShipmentEntity shipment, Long productId, Long colorId) {
