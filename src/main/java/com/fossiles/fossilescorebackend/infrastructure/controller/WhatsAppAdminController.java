@@ -336,8 +336,15 @@ public class WhatsAppAdminController {
             @RequestParam(required = false) String search,
             @RequestParam(required = false) String tag,
             @RequestParam(required = false) Boolean needsAdvisor,
-            @RequestParam(required = false) Boolean unanswered) throws BusinessException {
-        return ResponseEntity.ok(admin.conversations(search, tag, needsAdvisor, unanswered));
+            @RequestParam(required = false) Boolean unanswered,
+            @RequestParam(required = false) String status) throws BusinessException {
+        return ResponseEntity.ok(admin.conversations(search, tag, needsAdvisor, unanswered, status));
+    }
+
+    /** Contadores de las pestañas de la bandeja: { pending, bot, advisor }. */
+    @GetMapping("/conversations/counts")
+    public ResponseEntity<Map<String, Object>> conversationCounts() throws BusinessException {
+        return ResponseEntity.ok(admin.conversationCounts());
     }
 
     /** «Que conteste el bot» en uno o varios chats: { contactIds: [..], on: true|false }. */
