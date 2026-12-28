@@ -61,6 +61,12 @@ public class KioskExchangeSlipResponse {
     private String authorizedByName;
     private LocalDateTime authorizedAt;
     private String rejectionReason;
+    private LocalDateTime voidedAt;
+    private Long voidedByUserId;
+    private String voidedByName;
+    private String voidReason;
+    /** true si el usuario actual (administrador) puede anular esta boleta. */
+    private Boolean canVoid;
     private Long returnMovementId;
     private Long givenMovementId;
 }
