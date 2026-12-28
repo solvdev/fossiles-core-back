@@ -82,6 +82,15 @@ public class WaBotTools {
         NativeCatalog nativeCatalog;
         /** Enlace de la última foto que mandó el cliente (para identificar_producto_de_foto); null si no hay. */
         String customerPhoto;
+        /**
+         * Si el último mensaje del bot fue la pregunta «el NIT … está a nombre de …» y el cliente contestó que sí: ese
+         * mensaje del bot. Así el pedido se registra aunque la IA olvide mandar nit_confirmado.
+         */
+        String nitQuestionAnswered;
+
+        public void nitQuestionAnswered(String botQuestion) {
+            this.nitQuestionAnswered = botQuestion;
+        }
 
         public void customerPhoto(String url) {
             this.customerPhoto = url;
@@ -2091,7 +2100,10 @@ public class WaBotTools {
         if (nit.problem() != null) {
             return nit.problem();
         }
-        if ("VERIFICADO".equals(nit.status()) && !args.path("nit_confirmado").asBoolean(false)) {
+        boolean saidYes = session.nitQuestionAnswered != null && nit.nit() != null
+                && session.nitQuestionAnswered.replaceAll("[^0-9Kk]", "").toUpperCase(Locale.ROOT)
+                .contains(nit.nit().replaceAll("[^0-9Kk]", "").toUpperCase(Locale.ROOT));
+        if ("VERIFICADO".equals(nit.status()) && !saidYes && !args.path("nit_confirmado").asBoolean(false)) {
             return "El NIT " + nit.nit() + " está a nombre de " + nit.name() + ". Antes de registrar, pregúntale al cliente "
                     + "en una línea si la factura va a ese nombre. Si dice que sí, vuelve a usar registrar_pedido con los "
                     + "mismos datos y nit_confirmado=true. Si dice que no, pídele el NIT correcto o que sea CF.";
