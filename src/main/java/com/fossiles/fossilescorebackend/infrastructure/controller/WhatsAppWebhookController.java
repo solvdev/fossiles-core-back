@@ -97,6 +97,11 @@ public class WhatsAppWebhookController {
         String phoneNumberId = value.path("metadata").path("phone_number_id").asText(null);
         String profileName = value.path("contacts").path(0).path("profile").path("name").asText(null);
         for (JsonNode msg : value.path("messages")) {
+            if ("reaction".equals(msg.path("type").asText(""))) {
+                chatbot.handleReaction(phoneNumberId, msg.path("from").asText(), profileName,
+                        msg.path("reaction").path("emoji").asText(""), msg.path("id").asText(null));
+                continue;
+            }
             String text = messageText(msg, "El cliente envió");
             // Escribió desde una tarjeta del catálogo de WhatsApp («Enviar mensaje» sobre un producto).
             String referred = msg.path("context").path("referred_product").path("product_retailer_id").asText("");

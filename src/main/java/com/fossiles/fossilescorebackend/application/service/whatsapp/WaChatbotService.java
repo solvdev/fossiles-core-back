@@ -87,6 +87,20 @@ public class WaChatbotService {
     }
 
     /**
+     * Reacción del cliente a un mensaje (👍 ❤️). Se guarda para que el asesor la vea, pero no es un mensaje: el bot no
+     * la contesta ni se avisa a los asesores.
+     */
+    public void handleReaction(String phoneNumberId, String from, String profileName, String emoji, String metaId) {
+        String phone = WaPhone.normalize(from);
+        if (phone == null || emoji == null || emoji.isBlank() || (metaId != null && store.inboundExists(metaId))) {
+            return; // emoji vacío = quitó la reacción
+        }
+        String channel = channelFor(phoneNumberId);
+        long contactId = store.upsertContact(phone, profileName, List.of(channel), null, null);
+        store.insertInbound(contactId, phone, channel, REACTION_MARK + emoji.trim() + "]", metaId, null);
+    }
+
+    /**
      * Mensaje de un cliente de Facebook Messenger o Instagram Direct. El contacto se guarda con «fb:<PSID>» /
      * «ig:<IGSID>» como dirección (no hay celular) y desde ahí todo sigue igual que en WhatsApp: bitácora,
      * conversaciones, bot, pausa por asesora y aviso con sonido.
@@ -290,6 +304,10 @@ public class WaChatbotService {
             store.setBotState(contactId, "PROCESANDO", "LIMITE");
             return;
         }
+        if (nothingToAnswer(history)) {
+            store.setBotState(contactId, "PROCESANDO", "RESPONDIDO");
+            return;
+        }
         if (courtesyAlreadyAnswered(history)) {
             // «Gracias» otra vez, «igualmente», 👍 después de que el bot ya se despidió: no se contesta de nuevo (una
             // persona tampoco lo haría) y no se gasta IA. Si luego pregunta algo, se le contesta normal.
@@ -423,6 +441,45 @@ public class WaChatbotService {
             }
         }
         return false;
+    }
+
+    /** Con esto se guarda la reacción a un mensaje (👍 ❤️ sobre un mensaje del chat). */
+    public static final String REACTION_MARK = "[Reaccionó con ";
+    private static final String STICKER = "[El cliente envió un sticker]";
+
+    /** Sticker, reacción o solo emojis: el cliente no dijo nada con palabras. */
+    static boolean wordless(String text) {
+        String t = text == null ? "" : text.trim();
+        return t.equals(STICKER) || t.startsWith(REACTION_MARK) || (!t.isEmpty() && !t.contains("[") && courtesyText(t).isEmpty());
+    }
+
+    /**
+     * Lo último del cliente fueron solo stickers, reacciones o emojis y ya hay conversación: no se contesta (una persona
+     * tampoco contestaría un sticker con «¿en qué te ayudo?»). Un emoji suelto sí se atiende si el bot acababa de
+     * preguntar algo (👍 a «¿Confirmo tu pedido?» es un sí). Si es lo primero que manda, se le saluda normal.
+     */
+    static boolean nothingToAnswer(List<AiChatClient.AiMessage> history) {
+        int i = history.size() - 1;
+        boolean emoji = false;
+        int pending = 0;
+        for (; i >= 0 && "user".equals(history.get(i).role()); i--) {
+            // Varios mensajes seguidos del cliente pueden venir juntos, uno por línea.
+            for (String line : String.valueOf(history.get(i).content()).split("\n")) {
+                if (line.isBlank()) {
+                    continue;
+                }
+                if (!wordless(line)) {
+                    return false;
+                }
+                emoji |= !line.trim().startsWith("[");
+                pending++;
+            }
+        }
+        if (pending == 0 || i < 0) {
+            return false;
+        }
+        String lastBot = history.get(i).content();
+        return !(emoji && lastBot != null && lastBot.contains("?"));
     }
 
     /** «No manejamos…», «no tenemos…»: frases con las que la IA niega un producto. */
