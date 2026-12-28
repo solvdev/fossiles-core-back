@@ -120,6 +120,10 @@ public class StorePendingOrderService {
             Map<String, Object> m = new LinkedHashMap<>();
             row.forEach((k, v) -> m.put(k.toLowerCase(), v));
             m.remove("data");
+            // La hora se guarda en hora de Guatemala: se manda sin zona para que la pantalla no le reste 6 horas.
+            if (m.get("created_at") instanceof Timestamp created) {
+                m.put("created_at", created.toLocalDateTime().toString());
+            }
             try {
                 OrderRequest req = mapper.readValue(String.valueOf(row.get("data")), OrderRequest.class);
                 m.put("paid", !StoreOrderService.isCashOnDelivery(req));
