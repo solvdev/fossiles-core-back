@@ -226,6 +226,115 @@ public class ProductionOrderWarehouseUnitService {
         return Math.min(produced, ordered);
     }
 
+    /** Línea de la OPL de una venta que producción todavía no termina. */
+    public record UnproducedLine(ProductionOrderItemEntity item, String label, int ordered, int produced) {
+        public int missing() {
+            return Math.max(0, ordered - produced);
+        }
+    }
+
+    /**
+     * Líneas de la OPL de una venta en línea que producción no ha terminado (tarea COMPLETED o esperando
+     * a bodega). Vacío = todo producido.
+     */
+    @Transactional(readOnly = true)
+    public List<UnproducedLine> unproducedSaleLines(Long productionOrderId, Long onlineSaleId) {
+        List<UnproducedLine> out = new ArrayList<>();
+        if (productionOrderId == null || onlineSaleId == null) {
+            return out;
+        }
+        for (ProductionOrderItemEntity item : productionOrderItemRepository.findByProductionOrderId(productionOrderId)) {
+            if (!Objects.equals(item.getOnlineSaleId(), onlineSaleId)) {
+                continue;
+            }
+            int ordered = item.getQuantity() != null ? Math.max(item.getQuantity(), 0) : 0;
+            if (ordered == 0) {
+                continue;
+            }
+            int produced = producedQuantity(item);
+            if (produced >= ordered) {
+                continue;
+            }
+            ProductEntity product = item.getProductId() != null
+                    ? productRepository.findById(item.getProductId()).orElse(null)
+                    : null;
+            String name = product == null ? "producto"
+                    : ((product.getCode() != null ? product.getCode() + " " : "")
+                            + (product.getName() != null ? product.getName() : "")).trim();
+            out.add(new UnproducedLine(item, name, ordered, produced));
+        }
+        return out;
+    }
+
+    /** «producción todavía no termina X (producidas 0 de 1) de OPL-1»: base de los mensajes del guardia. */
+    public String notProducedText(Long productionOrderId, List<UnproducedLine> lines) {
+        String code = productionOrderRepository.findById(productionOrderId)
+                .map(ProductionOrderEntity::getCode).orElse("la orden");
+        return "producción todavía no termina " + lines.stream()
+                .map(l -> l.label() + " (producidas " + l.produced() + " de " + l.ordered() + ")")
+                .collect(Collectors.joining(", ")) + " de " + code;
+    }
+
+    /**
+     * Guardia de la recepción por QR: no entra a Bodega PT una pieza que producción no ha terminado.
+     * Sin esto, bodega recibía y despachaba una venta con la tarea pendiente (caso OPL-1772).
+     */
+    @Transactional(readOnly = true)
+    public void assertSaleLinesProduced(Long productionOrderId, Long onlineSaleId, String action)
+            throws BusinessException {
+        List<UnproducedLine> lines = unproducedSaleLines(productionOrderId, onlineSaleId);
+        if (!lines.isEmpty()) {
+            throw new BusinessException("No se puede " + action + ": "
+                    + notProducedText(productionOrderId, lines) + ".");
+        }
+    }
+
+    /**
+     * Bodega surtió de stock estas líneas, así que ya no se producen: cierra sus tareas abiertas (sin
+     * comisión, nadie las hizo). Una tarea que además lleva piezas de otra línea no se toca.
+     *
+     * @return tareas cerradas
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int closeTasksFilledFromStock(Collection<Long> productionOrderItemIds, String saleRef) {
+        if (productionOrderItemIds == null || productionOrderItemIds.isEmpty()) {
+            return 0;
+        }
+        Set<Long> filled = new HashSet<>(productionOrderItemIds);
+        List<Long> taskIds = taskItemRepository.findDistinctTaskIdsByProductionOrderItemIdIn(new ArrayList<>(filled));
+        if (taskIds == null || taskIds.isEmpty()) {
+            return 0;
+        }
+        Map<Long, List<TaskItemEntity>> itemsByTask = taskItemRepository.findByTaskIdIn(new ArrayList<>(taskIds)).stream()
+                .collect(Collectors.groupingBy(TaskItemEntity::getTaskId));
+        int closed = 0;
+        LocalDateTime now = LocalDateTime.now();
+        for (TaskEntity task : taskRepository.findAllById(taskIds)) {
+            String status = task.getStatus() == null ? "" : task.getStatus().trim();
+            if ("COMPLETED".equals(status) || "CANCELLED".equals(status)
+                    || ProductionTaskLifecycleService.STATUS_AWAITING_WAREHOUSE.equals(status)) {
+                continue;
+            }
+            boolean onlyFilledLines = itemsByTask.getOrDefault(task.getId(), List.of()).stream()
+                    .allMatch(ti -> ti.getProductionOrderItemId() != null && filled.contains(ti.getProductionOrderItemId()));
+            if (!onlyFilledLines) {
+                continue;
+            }
+            String note = "Cerrada sin producir: bodega surtió de stock la venta " + saleRef;
+            String obs = task.getObservations() == null || task.getObservations().isBlank()
+                    ? note : task.getObservations().trim() + " | " + note;
+            task.setObservations(obs.length() > 500 ? obs.substring(0, 500) : obs);
+            task.setStatus("COMPLETED");
+            if (task.getCompletedAt() == null) {
+                task.setCompletedAt(now);
+            }
+            task.setCommissionEligible(false);
+            taskRepository.save(task);
+            closed++;
+        }
+        return closed;
+    }
+
     /** Cómo va cada línea de OPL de una venta: lo pedido, lo producido y dónde está físicamente. */
     public record SaleProductionLine(
             Long productionOrderItemId,
@@ -594,6 +703,10 @@ public class ProductionOrderWarehouseUnitService {
             if (STATUS_RECEIVED.equals(status)) {
                 alreadyReceived++;
                 continue;
+            }
+            if (pendingBefore == 0) {
+                // Solo al haber algo por recibir: lo ya recibido sigue respondiendo como antes.
+                assertSaleLinesProduced(productionOrderId, onlineSaleId, "recibir en bodega");
             }
             pendingBefore++;
             ProductionOrderItemEntity item = itemsById.get(unit.getProductionOrderItemId());
