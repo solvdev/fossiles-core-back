@@ -187,12 +187,21 @@ public class WaOriginResultsService {
                          COALESCE(o.quantity, 0), COALESCE(o.net_amount, 0)
                     FROM online_sale o WHERE COALESCE(o.status, '') NOT IN ('ANULADA', 'CANCELADO')
                 )
-                SELECT c.origin, COALESCE(pc.name, 'Sin categoría') AS category, SUM(l.units) AS units,
-                       COALESCE(SUM(l.amount), 0) AS amount, COUNT(DISTINCT c.sale_key) AS sales
-                  FROM classified c JOIN lines l ON l.channel = c.channel AND l.sale_key = c.sale_key
-                  LEFT JOIN product p ON p.id = l.product_id
+                , parts AS (
+                  -- El total de la venta (con descuentos y envío) se reparte entre sus líneas, para que las categorías
+                  -- sumen lo mismo que las ventas.
+                  SELECT c.origin, c.sale_key, c.channel, l.product_id, l.units,
+                         CASE WHEN SUM(l.amount) OVER (PARTITION BY c.channel, c.sale_key) > 0
+                              THEN c.amount * l.amount / SUM(l.amount) OVER (PARTITION BY c.channel, c.sale_key)
+                              ELSE c.amount / COUNT(*) OVER (PARTITION BY c.channel, c.sale_key) END AS amount
+                    FROM classified c JOIN lines l ON l.channel = c.channel AND l.sale_key = c.sale_key
+                   WHERE c.origin <> 'NINGUNO'
+                )
+                SELECT x.origin, COALESCE(pc.name, 'Sin categoría') AS category, SUM(x.units) AS units,
+                       COALESCE(SUM(x.amount), 0) AS amount, COUNT(DISTINCT x.channel || x.sale_key) AS sales
+                  FROM parts x
+                  LEFT JOIN product p ON p.id = x.product_id
                   LEFT JOIN product_category pc ON pc.id = p.category_id
-                 WHERE c.origin <> 'NINGUNO'
                  GROUP BY 1, 2 ORDER BY 1, amount DESC
                 """, p)));
 
