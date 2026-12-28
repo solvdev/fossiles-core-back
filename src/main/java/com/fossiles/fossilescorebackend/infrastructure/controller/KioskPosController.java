@@ -5,6 +5,7 @@ import com.fossiles.fossilescorebackend.application.dto.request.KioskCashExpense
 import com.fossiles.fossilescorebackend.application.dto.request.KioskCashSessionCloseRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.KioskCashSessionOpenRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.KioskExchangeRejectRequest;
+import com.fossiles.fossilescorebackend.application.dto.request.KioskExchangeVoidRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.KioskPosExtraRequestCreateRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.KioskPosHeldCartRequest;
 import com.fossiles.fossilescorebackend.application.dto.response.KioskPosExtraRequestResponse;
@@ -537,6 +538,16 @@ public class KioskPosController {
             @Valid @RequestBody KioskExchangeRejectRequest request
     ) throws BusinessException, ResourceNotFoundException {
         return ResponseEntity.ok(kioskExchangeService.rejectExchange(id, kioskLocationId, request));
+    }
+
+    /** Anula un cambio completado (solo administradores): revierte inventario y libera el número. */
+    @PostMapping("/exchanges/{id}/void")
+    public ResponseEntity<KioskExchangeSlipResponse> voidExchange(
+            @PathVariable Long id,
+            @RequestParam(required = false) Long kioskLocationId,
+            @Valid @RequestBody KioskExchangeVoidRequest request
+    ) throws BusinessException, ResourceNotFoundException {
+        return ResponseEntity.ok(kioskExchangeService.voidExchange(id, kioskLocationId, request));
     }
 
     // --- Complemento extra (solicitud + autorización) ---
