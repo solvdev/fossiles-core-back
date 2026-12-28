@@ -96,6 +96,53 @@ public class WaStoreOrderNotifier {
         }
     }
 
+    /**
+     * Venta en línea le pide al bot que escriba (o vuelva a escribir) al cliente lo que falta para confirmar el pedido:
+     * el número de autorización o que confirme su dirección. Lo manda una persona con el botón de la tarjeta, así que
+     * los problemas sí se dicen: devuelve por qué no se pudo, o null si quedó en cola.
+     */
+    public String askNow(OrderRequest req) throws Exception {
+        if (!settings.tablesReady() || "OFF".equals(settings.sendMode())) {
+            return "El envío de WhatsApp está apagado (Marketing > WhatsApp > Configuración).";
+        }
+        String orderId = req.getStoreOrderId().trim();
+        String phone = WaPhone.normalize(req.getPhone());
+        if (phone == null) {
+            return "El teléfono del cliente no es un número válido para WhatsApp.";
+        }
+        Long contactId = contact(phone, req.getCustomerName());
+        if (contactId == null) {
+            return "Este cliente pidió no recibir mensajes o está bloqueado.";
+        }
+        Integer queued = jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE purpose = ? AND source_type = ? "
+                + "AND status = 'EN_COLA' AND STRPOS(COALESCE(body, ''), ?) > 0", Integer.class, P_ORDER, SOURCE_ORDER, orderId);
+        if (queued != null && queued > 0) {
+            return "Ya hay un mensaje por salir para este pedido. Espera un momento.";
+        }
+        boolean cashOnDelivery = "CONTRA_ENTREGA".equals(req.getPaymentMethod());
+        String name = firstName(req.getCustomerName());
+        String templateSetting = WaSettingsService.STORE_ASK_CARD_TEMPLATE;
+        String textSetting = WaSettingsService.STORE_ASK_CARD_TEMPLATE_TEXT;
+        List<String> params = List.of(name, orderId, WaKioskRemarketingService.money(total(req)));
+        if (cashOnDelivery) {
+            templateSetting = WaSettingsService.STORE_ASK_COD_TEMPLATE;
+            textSetting = WaSettingsService.STORE_ASK_COD_TEMPLATE_TEXT;
+            String address = (req.getAddress() == null ? "" : req.getAddress()) + (req.getDepartment() == null ? "" : ", " + req.getDepartment());
+            params = List.of(name, orderId, WaKioskRemarketingService.money(total(req)),
+                    oneLine(address.replaceFirst("^, ", ""), "la dirección que escribiste en tu pedido"));
+        }
+        store.enqueue(WaStore.Draft.builder()
+                .contactId(contactId).phone(phone)
+                .channel(WaStore.CH_VENTA_LINEA).purpose(P_ORDER).msgType("TEMPLATE")
+                .templateName(settings.get(templateSetting))
+                .templateLang(settings.get(WaSettingsService.STORE_TEMPLATE_LANG))
+                .templateParams(mapper.writeValueAsString(params))
+                .body(WaStoreTemplateService.render(WaStoreTemplateService.text(settings, textSetting), params))
+                .sourceType(SOURCE_ORDER)
+                .build());
+        return null;
+    }
+
     /** Productos más envío: lo mismo que ve venta en línea en el pedido por confirmar. */
     static BigDecimal total(OrderRequest req) {
         BigDecimal total = req.getShippingCost() == null ? BigDecimal.ZERO : req.getShippingCost();
@@ -123,12 +170,14 @@ public class WaStoreOrderNotifier {
                 return out;
             }
             List<Map<String, Object>> sent = jdbc.queryForList("SELECT id, contact_id, status, template_name FROM wa_message "
-                    + "WHERE purpose = ? AND source_type = ? AND STRPOS(COALESCE(body, ''), ?) > 0 ORDER BY id DESC LIMIT 1",
+                    + "WHERE purpose = ? AND source_type = ? AND STRPOS(COALESCE(body, ''), ?) > 0 ORDER BY id DESC LIMIT 10",
                     P_ORDER, SOURCE_ORDER, orderId);
             if (sent.isEmpty() || sent.get(0).get("contact_id") == null) {
                 return out;
             }
+            // El estado es el del último mensaje; las respuestas cuentan desde el primero (pudo volver a pedirse).
             Map<String, Object> message = sent.get(0);
+            Object firstId = sent.get(sent.size() - 1).get("id");
             String template = String.valueOf(message.get("template_name"));
             out.put("waStatus", String.valueOf(message.get("status")));
             out.put("waAsked", template.equals(settings.get(WaSettingsService.STORE_ASK_CARD_TEMPLATE))
@@ -136,7 +185,7 @@ public class WaStoreOrderNotifier {
             out.put("waContactId", message.get("contact_id"));
             List<String> replies = jdbc.queryForList("SELECT COALESCE(body, '') FROM wa_message WHERE contact_id = ? "
                     + "AND direction = 'IN' AND id > ? ORDER BY id LIMIT 30", String.class,
-                    message.get("contact_id"), message.get("id"));
+                    message.get("contact_id"), firstId);
             replies.removeIf(String::isBlank);
             List<String> shown = new ArrayList<>();
             for (String r : replies.subList(Math.max(0, replies.size() - 3), replies.size())) {
