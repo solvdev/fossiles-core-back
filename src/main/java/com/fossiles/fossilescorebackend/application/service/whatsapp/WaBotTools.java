@@ -57,6 +57,8 @@ public class WaBotTools {
     private final WaProductPhotoService productPhotos;
     private final FelReceptorLookupService felReceptor;
     private final WaBotRuleService botRules;
+    private final AiChatClient ai;
+    private final WaAiUsageService aiUsage;
     /** Diferido: KioskPosService ya depende de servicios de WhatsApp. */
     private final ObjectProvider<KioskPosService> kioskPos;
 
@@ -78,6 +80,12 @@ public class WaBotTools {
         BotOrder orderDraft;
         /** Catálogo nativo de WhatsApp (productos ya sincronizados al catálogo de Meta); va antes que el menú. */
         NativeCatalog nativeCatalog;
+        /** Enlace de la última foto que mandó el cliente (para identificar_producto_de_foto); null si no hay. */
+        String customerPhoto;
+
+        public void customerPhoto(String url) {
+            this.customerPhoto = url;
+        }
 
         public NativeCatalog nativeCatalog() {
             return nativeCatalog;
@@ -149,6 +157,23 @@ public class WaBotTools {
     // ------------------------------------------------------------------ definiciones
 
     public List<AiChatClient.ToolDef> definitions() {
+        if (!settings.getBool(WaSettingsService.AI_VISION_ENABLED)) {
+            return baseDefinitions();
+        }
+        List<AiChatClient.ToolDef> all = new ArrayList<>(baseDefinitions());
+        all.add(new AiChatClient.ToolDef("identificar_producto_de_foto",
+                "Compara la ÚLTIMA foto que mandó el cliente con las fotos del catálogo y dice qué producto es o cuáles se "
+                        + "le parecen más. Úsala cuando el cliente manda la foto o captura de un producto y quiere ese, su "
+                        + "precio o saber si lo tienen. Mira tú primero la foto y pasa la categoría que ves.",
+                schema(Map.of(
+                        "categoria", prop("string", "Categoría que se ve en la foto: CINCHOS, BILLETERAS, BOLSOS, MANOS LIBRES, MARICONERAS, LLAVEROS…"),
+                        "para", prop("string", "CABALLERO, DAMA, UNISEX, NIÑO o NIÑA, solo si se nota en la foto."),
+                        "texto", prop("string", "Solo si en la foto se LEE el nombre o el código del producto.")),
+                        List.of("categoria"))));
+        return all;
+    }
+
+    private List<AiChatClient.ToolDef> baseDefinitions() {
         return List.of(
                 new AiChatClient.ToolDef("buscar_productos",
                         "Busca en el catálogo de Fossiles (productos activos con precio). Agrupa por nombre: cada línea trae "
@@ -309,6 +334,8 @@ public class WaBotTools {
                 case "mas_vendidos" -> bestSellers(text(args, "categoria"), text(args, "para"));
                 case "registrar_pedido" -> registerOrder(session, args);
                 case "info_tienda" -> storeTopic(session, firstText(args, "tema", "titulo", "nombre"));
+                case "identificar_producto_de_foto" -> identifyFromPhoto(session, text(args, "texto"), text(args, "categoria"),
+                        text(args, "para"));
                 case "pasar_a_asesor" -> {
                     session.handoff = true;
                     session.handoffReason = text(args, "motivo");
@@ -796,6 +823,131 @@ public class WaBotTools {
             sb.append("\n(Hay ").append(total - rows.size()).append(" productos más; filtra por categoría, para quién o precio.)");
         }
         return sb.toString();
+    }
+
+    // ------------------------------------------------------------------ foto del cliente
+
+    /** Fotos del catálogo contra las que se compara la del cliente en una sola consulta. */
+    static final int PHOTO_CANDIDATES = 24;
+    /** Claude pide imágenes pequeñas cuando van más de 20 en una consulta: con él se comparan menos. */
+    static final int PHOTO_CANDIDATES_CLAUDE = 19;
+
+    /**
+     * identificar_producto_de_foto: busca los productos de la categoría que la IA vio en la foto y le pide a la IA, en
+     * una consulta aparte, que compare la foto del cliente con las del catálogo. Así el bot nombra el producto por lo
+     * que hay en el sistema y no por lo que le parece.
+     */
+    String identifyFromPhoto(Session session, String text, String category, String audience) {
+        String photo = session.customerPhoto;
+        if (photo == null || !settings.getBool(WaSettingsService.AI_VISION_ENABLED)) {
+            return "No hay ninguna foto reciente del cliente para comparar. Pídele que la mande otra vez o que te diga "
+                    + "qué busca.";
+        }
+        List<Map<String, Object>> found = searchRows(text, category, audience, null, null, 60);
+        if (found.stream().noneMatch(r -> r.get("image_url") != null) && !isBlank(text)) {
+            found = searchRows(null, category, audience, null, null, 60);
+        }
+        if (found.stream().noneMatch(r -> r.get("image_url") != null) && audience != null) {
+            found = searchRows(null, category, null, null, null, 60);
+        }
+        boolean claude = "ANTHROPIC".equalsIgnoreCase(settings.get(WaSettingsService.AI_PROVIDER).trim());
+        int max = claude ? PHOTO_CANDIDATES_CLAUDE : PHOTO_CANDIDATES;
+        List<Map<String, Object>> candidates = new ArrayList<>();
+        List<String> urls = new ArrayList<>(List.of(photo));
+        for (Map<String, Object> r : found) {
+            String url = (String) r.get("image_url");
+            if (url == null || urls.contains(url) || candidates.size() >= max) {
+                continue;
+            }
+            urls.add(url);
+            candidates.add(r);
+        }
+        if (candidates.isEmpty()) {
+            return "No hay productos con foto en esa categoría para comparar. No digas que no lo tienen: descríbele lo "
+                    + "que ves y ofrece lo más parecido con mostrar_catalogo.";
+        }
+        StringBuilder question = new StringBuilder("La imagen 1 es la foto que mandó un cliente. Las demás son fotos del "
+                + "catálogo de la tienda, en este orden:");
+        for (int i = 0; i < candidates.size(); i++) {
+            question.append("\nImagen ").append(i + 2).append(": ").append(titleCase(candidates.get(i).get("name")));
+        }
+        question.append("\n\n¿Cuál imagen del catálogo es el MISMO modelo que el producto de la foto del cliente (misma forma, "
+                + "costuras, herraje y detalles; el color puede ser otro)? Responde SOLO con JSON, sin nada más: "
+                + "{\"igual\": número de imagen o 0, \"parecidos\": [hasta 3 números de imagen, del más al menos parecido], "
+                + "\"color\": \"color del producto del cliente\", \"se_ve\": \"qué hay en la foto del cliente, en pocas "
+                + "palabras\"}. Pon «igual» solo si estás segura de que es el mismo modelo; si dudas, pon 0 y llena "
+                + "«parecidos». Si la foto del cliente no es un producto (una boleta, una persona, otra cosa), pon igual 0 y "
+                + "parecidos [].");
+        AiChatClient.AiResult result = ai.look("Comparas fotos de artículos de cuero (cinchos, billeteras, bolsos). Eres "
+                + "estricta: dos productos parecidos no son el mismo modelo.", question.toString(), urls);
+        aiUsage.record("FOTO", session.contactId, result);
+        JsonNode json = result.ok() ? jsonIn(result.text()) : null;
+        if (json == null) {
+            log.warn("Chatbot: no se pudo comparar la foto del cliente: {}", result.ok() ? result.text() : result.error());
+            return "No se pudo comparar la foto con el catálogo. Guíate por lo que ves: muestra lo más parecido con "
+                    + "mostrar_catalogo y pregúntale cuál es. No asegures qué modelo es.";
+        }
+        String seen = json.path("se_ve").asText("").trim();
+        String color = json.path("color").asText("").trim();
+        Map<String, Object> same = candidateAt(candidates, json.path("igual").asInt(0));
+        List<String> similar = new ArrayList<>();
+        for (JsonNode n : json.path("parecidos")) {
+            Map<String, Object> r = candidateAt(candidates, n.asInt(0));
+            if (r != null && r != same && similar.size() < 3) {
+                similar.add(candidateLine(r));
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        if (!seen.isEmpty()) {
+            sb.append("En la foto del cliente se ve: ").append(seen).append(color.isEmpty() ? "" : " (color " + color + ")").append(".\n");
+        }
+        if (same != null) {
+            sb.append("Coincide con: ").append(candidateLine(same)).append(". Dile cuál es, manda su foto con enviar_fotos")
+                    .append(color.isEmpty() ? "" : " (color «" + color + "» si existe; revísalo con ver_colores)")
+                    .append(" y pregúntale si es ese. El precio y los colores salen de ver_producto, no de la foto.");
+            if (!similar.isEmpty()) {
+                sb.append("\nOtros parecidos: ").append(String.join("; ", similar)).append('.');
+            }
+            return sb.toString();
+        }
+        if (!similar.isEmpty()) {
+            return sb.append("No hay uno que sea idéntico con seguridad. Los más parecidos del catálogo: ")
+                    .append(String.join("; ", similar)).append(". No asegures que es el mismo: dile que estos son los más "
+                            + "parecidos, manda sus fotos con enviar_fotos y pregúntale cuál le gusta.").toString();
+        }
+        return sb.append("No se parece a ningún producto con foto de esa categoría (se compararon ").append(candidates.size())
+                .append("). Si viste mal la categoría, vuelve a llamar con otra. Si no es un producto (boleta de pago, "
+                        + "producto dañado, otra cosa), sigue las reglas de FOTOS DEL CLIENTE. Si sí es un producto, no "
+                        + "digas que no lo tienen: ofrece lo más parecido con mostrar_catalogo.").toString();
+    }
+
+    /** La imagen 1 es la del cliente: la imagen n del catálogo es el candidato n - 2. */
+    private static Map<String, Object> candidateAt(List<Map<String, Object>> candidates, int image) {
+        int i = image - 2;
+        return i >= 0 && i < candidates.size() ? candidates.get(i) : null;
+    }
+
+    private String candidateLine(Map<String, Object> r) {
+        BigDecimal min = (BigDecimal) r.get("min_price");
+        return "«" + titleCase(r.get("name")) + "» (" + captionPrice(r.get("min_id"), money(min)) + ")";
+    }
+
+    /** JSON que viene dentro de la respuesta de la IA (a veces entre ```), o null si no hay. */
+    private JsonNode jsonIn(String text) {
+        if (text == null) {
+            return null;
+        }
+        int from = text.indexOf('{');
+        int to = text.lastIndexOf('}');
+        if (from < 0 || to <= from) {
+            return null;
+        }
+        try {
+            JsonNode n = objectMapper.readTree(text.substring(from, to + 1));
+            return n.isObject() ? n : null;
+        } catch (Exception ex) {
+            return null;
+        }
     }
 
     /** Categorías que el bot ofrece hoy, para el prompt: «cinchos, billeteras para caballero y dama, manos libres…». */

@@ -41,6 +41,8 @@ public class WaStore {
     public static final String P_CHATBOT = "CHATBOT";
     /** Foto enviada por el bot: el enlace público va en template_params (no hay columna aparte) y el pie en body. */
     public static final String T_IMAGE = "IMAGE";
+    /** Nota de voz del cliente: el enlace guardado va en template_params y la transcripción (si hubo) en body. */
+    public static final String T_AUDIO = "AUDIO";
     /** Menú con fotos del chatbot: una imagen generada; template_params guarda su receta (JSON) y body la leyenda. */
     public static final String T_MENU = "MENU";
     /** Catálogo nativo de WhatsApp (product_list); template_params guarda sus productos como receta de menú. */
@@ -507,17 +509,24 @@ public class WaStore {
     /** Igual, con la foto del cliente (enlace ya guardado): queda como msg_type IMAGE con el enlace en template_params. */
     public long insertInbound(long contactId, String phone, String channel, String body, String metaId, String botState,
                               String mediaUrl) {
+        return insertInbound(contactId, phone, channel, body, metaId, botState, mediaUrl, T_IMAGE);
+    }
+
+    /** Igual; mediaType dice qué es el adjunto: {@link #T_IMAGE} o {@link #T_AUDIO}. */
+    public long insertInbound(long contactId, String phone, String channel, String body, String metaId, String botState,
+                              String mediaUrl, String mediaType) {
+        String type = mediaUrl == null ? "TEXT" : T_AUDIO.equals(mediaType) ? T_AUDIO : T_IMAGE;
         try {
-            return insertInbound(contactId, phone, channel, body, metaId, botState, mediaUrl,
+            return insertInbound(contactId, phone, channel, body, metaId, botState, mediaUrl, type,
                     " ON CONFLICT (meta_message_id) WHERE direction = 'IN' DO NOTHING");
         } catch (org.springframework.jdbc.BadSqlGrammarException ex) {
             // Base sin el índice único (script 01 viejo): se guarda como antes, con la revisión previa por COUNT.
-            return insertInbound(contactId, phone, channel, body, metaId, botState, mediaUrl, "");
+            return insertInbound(contactId, phone, channel, body, metaId, botState, mediaUrl, type, "");
         }
     }
 
     private long insertInbound(long contactId, String phone, String channel, String body, String metaId, String botState,
-                               String mediaUrl, String onConflict) {
+                               String mediaUrl, String msgType, String onConflict) {
         KeyHolder kh = new GeneratedKeyHolder();
         int rows = jdbc.update(con -> {
             PreparedStatement ps = con.prepareStatement(
@@ -529,7 +538,7 @@ public class WaStore {
             ps.setString(2, phone);
             ps.setString(3, channel);
             ps.setString(4, P_INBOUND);
-            ps.setString(5, mediaUrl == null ? "TEXT" : T_IMAGE);
+            ps.setString(5, msgType);
             ps.setString(6, mediaUrl);
             ps.setString(7, body);
             ps.setString(8, metaId);
