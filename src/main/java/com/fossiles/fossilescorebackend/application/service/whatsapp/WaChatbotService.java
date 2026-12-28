@@ -59,6 +59,7 @@ public class WaChatbotService {
     private final WaBotRuleService botRules;
     private final WaSocialClient social;
     private final WaPushService push;
+    private final WaAdService ads;
 
     // ------------------------------------------------------------------ entrada (webhook)
 
@@ -84,6 +85,39 @@ public class WaChatbotService {
         long contactId = store.upsertContact(phone, profileName, List.of(channel), null, null);
         store.touchInbound(contactId, channel);
         afterInbound(contactId, phone, channel, text, metaId, true, mediaUrl, mediaType);
+    }
+
+    /**
+     * El cliente llegó desde un anuncio o publicación de Meta (clic a WhatsApp). Se llama ANTES de guardar su mensaje:
+     * deja la tarjeta del anuncio en la conversación y lo etiqueta; el bot contesta al mensaje que viene después.
+     */
+    public void handleReferral(String phoneNumberId, String from, String profileName, WaAdService.Referral referral) {
+        String phone = WaPhone.normalize(from);
+        if (phone == null || referral == null) {
+            return;
+        }
+        String channel = channelFor(phoneNumberId);
+        long contactId = store.upsertContact(phone, profileName, List.of(channel), null, null);
+        saveReferral(contactId, phone, channel, "WHATSAPP", referral);
+    }
+
+    /** Igual, para Facebook Messenger e Instagram. */
+    public void handleSocialReferral(String platform, String userId, WaAdService.Referral referral) {
+        if (userId == null || userId.isBlank() || referral == null) {
+            return;
+        }
+        String address = WaSocialClient.address(platform, userId);
+        boolean isNew = jdbc.queryForList("SELECT id FROM wa_contact WHERE phone = ?", Long.class, address).isEmpty();
+        String tag = WaStore.CH_INSTAGRAM.equals(platform) ? "INSTAGRAM" : "FACEBOOK";
+        long contactId = store.upsertContact(address, isNew ? social.profileName(address) : null, List.of(tag), null, null);
+        store.setPlatform(contactId, platform, userId.trim());
+        saveReferral(contactId, address, platform, tag, referral);
+    }
+
+    private void saveReferral(long contactId, String address, String channel, String platform, WaAdService.Referral referral) {
+        String card = ads.register(contactId, platform, referral);
+        store.insertInboundAd(contactId, address, channel, WaAdService.describe(referral), card);
+        store.addTags(contactId, List.of("ANUNCIO"));
     }
 
     /**
@@ -784,6 +818,15 @@ public class WaChatbotService {
         return null;
     }
 
+    /** Imagen que llegó del lado del cliente en ese mensaje: su foto, o la miniatura del anuncio del que vino. */
+    private String customerImage(Map<String, Object> row) {
+        if (WaStore.T_IMAGE.equals(row.get("msg_type"))) {
+            String url = String.valueOf(row.get("template_params"));
+            return url.startsWith("https://") ? url : null;
+        }
+        return WaStore.T_AD.equals(row.get("msg_type")) ? ads.imageOf(row.get("template_params")) : null;
+    }
+
     private List<AiChatClient.AiMessage> historyFor(long contactId) {
         int max = Math.max(2, Math.min(40, settings.getInt(WaSettingsService.AI_MAX_HISTORY, 12)));
         List<AiChatClient.AiMessage> history = new ArrayList<>();
@@ -793,8 +836,7 @@ public class WaChatbotService {
         if (settings.getBool(WaSettingsService.AI_VISION_ENABLED)) {
             for (int i = thread.size() - 1; i >= 0 && visible.size() < MAX_CUSTOMER_PHOTOS; i--) {
                 Map<String, Object> row = thread.get(i);
-                if (WaStore.T_IMAGE.equals(row.get("msg_type")) && "IN".equals(row.get("direction"))
-                        && String.valueOf(row.get("template_params")).startsWith("https://")) {
+                if ("IN".equals(row.get("direction")) && customerImage(row) != null) {
                     visible.add(row);
                 }
             }
@@ -829,7 +871,7 @@ public class WaChatbotService {
             String body = String.valueOf(row.get("body"));
             String prefix = "NOTE".equals(row.get("msg_type")) ? "[Nota interna, el cliente no la vio] " : "";
             history.add(new AiChatClient.AiMessage(role, prefix + body,
-                    visible.contains(row) ? List.of(String.valueOf(row.get("template_params"))) : List.of()));
+                    visible.contains(row) ? List.of(customerImage(row)) : List.of()));
         }
         flushPhotos(history, photoNames);
         return history;
@@ -1120,6 +1162,10 @@ public class WaChatbotService {
             String orderState = orders.botContext(contactId);
             if (orderState != null) {
                 sb.append("\n\nPEDIDOS DE ESTE CLIENTE (estado real en el sistema):\n").append(orderState);
+            }
+            String ad = ads.contextFor(contactId, settings.getBool(WaSettingsService.AI_VISION_ENABLED));
+            if (ad != null) {
+                sb.append("\n\nPUBLICACIÓN DE LA QUE LLEGÓ ESTE CLIENTE:\n").append(ad);
             }
             String codes = customerCodeContext(contactId);
             if (codes != null) {

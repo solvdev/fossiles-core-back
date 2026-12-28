@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /** Operaciones de las pantallas del módulo WhatsApp / Chatbot. Cada método valida permisos. */
 @Service
@@ -219,23 +220,72 @@ public class WaAdminService {
             + "SELECT 1 FROM wa_message o WHERE o.contact_id = c.id AND o.direction = 'OUT' AND o.status IN " + SENT
             + " AND COALESCE(o.sent_at, o.created_at) >= c.last_inbound_at))";
 
+    /** Quién mandó lo último que le llegó al cliente (CHATBOT, MANUAL, ASESORA_APP, una plantilla…); las notas no cuentan. */
+    private static final String LAST_OUT = "(SELECT o.purpose FROM wa_message o WHERE o.contact_id = c.id AND o.direction = 'OUT' "
+            + "AND o.msg_type <> 'NOTE' AND o.status IN " + SENT + " ORDER BY o.created_at DESC, o.id DESC LIMIT 1)";
+
+    /**
+     * Quién tiene el chat (lleva un «?»: la hora de ahora, para la pausa del bot):
+     * POR_ATENDER = pidió asesor o nadie le ha contestado; ASESOR = lo lleva una persona (contestó ella o el bot está
+     * en pausa); BOT = lo último se lo contestó el asistente; OTRO = bloqueados y chats que solo recibieron plantillas.
+     */
+    private static final String STATUS = "(CASE WHEN c.blocked_at IS NOT NULL THEN 'OTRO' "
+            + "WHEN COALESCE(c.tags, '') LIKE '%,REQUIERE_ASESOR,%' OR " + UNANSWERED + " THEN 'POR_ATENDER' "
+            + "WHEN COALESCE(c.bot_paused, FALSE) OR c.bot_paused_until > ? OR " + LAST_OUT + " IN ('"
+            + WaStore.P_MANUAL + "','" + WaStore.P_ADVISOR_APP + "') THEN 'ASESOR' "
+            + "WHEN " + LAST_OUT + " = '" + WaStore.P_CHATBOT + "' THEN 'BOT' ELSE 'OTRO' END)";
+
+    private static final Set<String> STATUSES = Set.of("POR_ATENDER", "BOT", "ASESOR", "OTRO");
+
+    /**
+     * Qué trajo al cliente: lo último que recibió antes de escribir por última vez. Un anuncio de Meta (mensaje
+     * ANUNCIO), la factura de un kiosco, una campaña u oferta, o un aviso de su pedido de la tienda web.
+     */
+    private static final String SOURCE_JOIN = "LEFT JOIN LATERAL (SELECT t.msg_type, t.purpose, t.template_params FROM wa_message t "
+            + "WHERE t.contact_id = c.id AND t.created_at <= c.last_inbound_at AND ((t.direction = 'IN' AND t.msg_type = '"
+            + WaStore.T_AD + "') OR (t.direction = 'OUT' AND t.status IN " + SENT + " AND t.purpose IN ('" + WaStore.P_INVOICE + "','"
+            + WaStore.P_CROSS_SELL + "','" + WaStore.P_CAMPAIGN + "','" + WaStore.P_BIRTHDAY + "',"
+            + "'PEDIDO_WEB','GUIA_WEB','CONFIRMADO_WEB','CANCELADO_WEB','SIN_TERMINAR_WEB'))) "
+            + "ORDER BY t.created_at DESC, t.id DESC LIMIT 1) src ON TRUE ";
+
+    private static final String SOURCE = "(CASE WHEN src.msg_type = '" + WaStore.T_AD + "' THEN 'ANUNCIO' "
+            + "WHEN src.purpose = '" + WaStore.P_INVOICE + "' THEN 'KIOSCO' "
+            + "WHEN src.purpose IN ('" + WaStore.P_CROSS_SELL + "','" + WaStore.P_CAMPAIGN + "','" + WaStore.P_BIRTHDAY + "') THEN 'CAMPANA' "
+            + "WHEN src.purpose IS NOT NULL THEN 'TIENDA' ELSE 'DIRECTO' END)";
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+
     public List<Map<String, Object>> conversations(String search, String tag, Boolean needsAdvisor) throws BusinessException {
         return conversations(search, tag, needsAdvisor, null);
     }
 
     public List<Map<String, Object>> conversations(String search, String tag, Boolean needsAdvisor, Boolean unanswered)
             throws BusinessException {
+        return conversations(search, tag, needsAdvisor, unanswered, null);
+    }
+
+    /**
+     * Bandeja de conversaciones. Cada chat trae «status» (quién lo tiene), «source» (qué lo trajo: ANUNCIO, KIOSCO,
+     * CAMPANA, TIENDA o DIRECTO) y «source_detail» (el título del anuncio). «status» filtra por quién lo tiene, para
+     * que «Por atender» no se corte por el tope de 300 chats.
+     */
+    public List<Map<String, Object>> conversations(String search, String tag, Boolean needsAdvisor, Boolean unanswered,
+                                                   String status) throws BusinessException {
         guard.assertCanView();
+        Timestamp now = Timestamp.valueOf(LocalDateTime.now());
         StringBuilder sql = new StringBuilder("SELECT c.id, c.phone, c.name, c.tags, c.opt_in, c.bot_paused, c.bot_paused_until, c.last_channel, "
                 + "c.platform, c.customer_phone, c.blocked_at, " + UNANSWERED + " AS unanswered, "
                 + "(c.last_inbound_at > ?) AS window_open, "
                 + "c.last_inbound_at, lm.body AS last_body, lm.direction AS last_direction, lm.created_at AS last_at, "
-                + "lm.msg_type AS last_type "
+                + "lm.msg_type AS last_type, " + STATUS + " AS status, " + SOURCE + " AS source, "
+                + "(CASE WHEN src.msg_type = '" + WaStore.T_AD + "' THEN src.template_params END) AS source_card "
                 + "FROM wa_contact c JOIN LATERAL (SELECT body, direction, created_at, msg_type FROM wa_message m "
                 + "WHERE m.contact_id = c.id AND m.status NOT IN ('CANCELADO') ORDER BY m.created_at DESC, m.id DESC LIMIT 1) lm ON TRUE "
+                + SOURCE_JOIN
                 + "WHERE EXISTS (SELECT 1 FROM wa_message i WHERE i.contact_id = c.id AND i.direction = 'IN')");
         List<Object> args = new ArrayList<>();
         args.add(Timestamp.valueOf(LocalDateTime.now().minusHours(24)));
+        args.add(now);
         appendContactFilters(sql, args, search, tag);
         if (Boolean.TRUE.equals(needsAdvisor)) {
             sql.append(" AND c.tags LIKE '%,REQUIERE_ASESOR,%'");
@@ -243,8 +293,55 @@ public class WaAdminService {
         if (Boolean.TRUE.equals(unanswered)) {
             sql.append(" AND ").append(UNANSWERED);
         }
+        String wanted = status == null ? "" : status.trim().toUpperCase();
+        if (STATUSES.contains(wanted)) {
+            sql.append(" AND ").append(STATUS).append(" = ?");
+            args.add(now);
+            args.add(wanted);
+        }
         sql.append(" ORDER BY lm.created_at DESC LIMIT 300");
-        return jdbc.queryForList(sql.toString(), args.toArray());
+        List<Map<String, Object>> rows = jdbc.queryForList(sql.toString(), args.toArray());
+        for (Map<String, Object> row : rows) {
+            Object card = row.remove("source_card");
+            String detail = null;
+            if (card != null) {
+                try {
+                    com.fasterxml.jackson.databind.JsonNode json = JSON.readTree(card.toString());
+                    detail = json.path("headline").asText("").trim();
+                    if (detail.isEmpty()) {
+                        detail = json.path("body").asText("").trim();
+                    }
+                    detail = detail.isEmpty() ? null : detail.length() > 60 ? detail.substring(0, 60) + "…" : detail;
+                } catch (Exception ignored) {
+                    // tarjeta ilegible: el chat igual sale como «Anuncio», sin título
+                }
+            }
+            row.put("source_detail", detail);
+        }
+        return rows;
+    }
+
+    /** Cuántos chats hay en cada pestaña de la bandeja: por atender, con el bot y con asesor. */
+    public Map<String, Object> conversationCounts() throws BusinessException {
+        guard.assertCanView();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("pending", 0L);
+        out.put("bot", 0L);
+        out.put("advisor", 0L);
+        jdbc.query("SELECT x.status, COUNT(*) AS n FROM (SELECT " + STATUS + " AS status FROM wa_contact c "
+                + "WHERE EXISTS (SELECT 1 FROM wa_message i WHERE i.contact_id = c.id AND i.direction = 'IN')) x GROUP BY x.status",
+                rs -> {
+                    String key = switch (rs.getString("status")) {
+                        case "POR_ATENDER" -> "pending";
+                        case "BOT" -> "bot";
+                        case "ASESOR" -> "advisor";
+                        default -> null;
+                    };
+                    if (key != null) {
+                        out.put(key, rs.getLong("n"));
+                    }
+                }, Timestamp.valueOf(LocalDateTime.now()));
+        return out;
     }
 
     /**

@@ -99,6 +99,12 @@ public class WaSocialInboundService {
                 return;
             }
             boolean known = mid != null && store.inboundExists(mid);
+            if (!known) {
+                // Llegó desde un anuncio: Meta lo dice en el mensaje (o en el evento) con «referral».
+                WaAdService.Referral referral = WaAdService.fromSocial(
+                        message.has("referral") ? message.path("referral") : event.path("referral"));
+                chatbot.handleSocialReferral(platform, sender, referral);
+            }
             String text = messageText(message, "El cliente envió");
             String voiceUrl = known ? null : attachmentUrl(message, "audio");
             if (voiceUrl != null && message.path("text").asText("").isBlank()) {
@@ -112,6 +118,11 @@ public class WaSocialInboundService {
             return;
         }
         JsonNode postback = event.path("postback");
+        if (postback.isMissingNode() && event.has("referral")) {
+            // Cliente que ya tenía chat y volvió a entrar desde un anuncio: Meta manda solo el «referral».
+            chatbot.handleSocialReferral(platform, sender, WaAdService.fromSocial(event.path("referral")));
+            return;
+        }
         if (!postback.isMissingNode()) {
             String title = postback.path("title").asText("");
             chatbot.handleSocialInbound(platform, sender, title.isBlank() ? postback.path("payload").asText("") : title,
