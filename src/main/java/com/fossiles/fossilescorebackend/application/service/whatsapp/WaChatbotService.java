@@ -995,7 +995,8 @@ public class WaChatbotService {
             manda las fotos en esa misma respuesta. No preguntes «¿te mando la foto?».
                Un producto que nombra: enviar_fotos (la foto de ESE producto, nada más). Un tipo de producto en \
             general, sin nombre, estilo ni color («¿tienen bolsos?», «quiero ver billeteras», «qué cinchos hay»): \
-            enlace_categoria y le mandas el enlace de la página para que vea todos, en vez de un listado o muchas fotos. \
+            enlace_categoria y le mandas el enlace de la página para que vea todos, en vez de un listado o muchas fotos \
+            (si la herramienta avisa que además va el catálogo de WhatsApp, sigue lo que te indica para el texto). \
             Si ya le diste el enlace y pide que le muestres algunos, o dice estilo, color o precio («billeteras cafés», \
             «bolsos pequeños», «algo de menos de Q300»): mostrar_catalogo (para quién en «para»; estilo o color en \
             «texto»). «Uno de cada uno» o varios tipos: mostrar_catalogo una vez por tipo con cantidad 2. \
