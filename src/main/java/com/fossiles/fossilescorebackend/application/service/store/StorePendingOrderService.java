@@ -196,6 +196,37 @@ public class StorePendingOrderService {
         }
     }
 
+    /** true si el pedido (todavía por confirmar) ya está pagado con tarjeta; de eso depende qué mensaje se le manda. */
+    public boolean paidPending(long id) throws BusinessException {
+        return !StoreOrderService.isCashOnDelivery(pendingRequest(id));
+    }
+
+    /** El bot le escribe al cliente pidiendo el número de autorización (tarjeta) o que confirme su dirección. */
+    public void ask(long id) throws BusinessException {
+        OrderRequest req = pendingRequest(id);
+        String problem;
+        try {
+            problem = notifier.askNow(req);
+        } catch (Exception e) {
+            throw new BusinessException("No se pudo mandar el mensaje: " + e.getMessage());
+        }
+        if (problem != null) {
+            throw new BusinessException(problem);
+        }
+    }
+
+    private OrderRequest pendingRequest(long id) throws BusinessException {
+        Map<String, Object> row = row(id);
+        if (!PENDING.equals(String.valueOf(row.get("status")))) {
+            throw new BusinessException("Este pedido ya fue confirmado o descartado. Actualiza la lista.");
+        }
+        try {
+            return mapper.readValue(String.valueOf(row.get("data")), OrderRequest.class);
+        } catch (Exception e) {
+            throw new BusinessException("No se pudo leer el pedido: " + e.getMessage());
+        }
+    }
+
     public void discard(long id, String reason) throws BusinessException {
         Map<String, Object> row = row(id);
         int n = jdbc.update("UPDATE store_pending_order SET status = 'DESCARTADO', note = :note, resolved_at = :now, "
