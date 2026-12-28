@@ -24,6 +24,7 @@ import java.util.Map;
 public class OnlineSaleStoreOrderController {
 
     private final StorePendingOrderService orders;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaStoreTemplateService templates;
 
     @GetMapping
     public ResponseEntity<List<Map<String, Object>>> list() {
@@ -35,6 +36,17 @@ public class OnlineSaleStoreOrderController {
     public ResponseEntity<Map<String, Object>> confirm(@PathVariable long id, @RequestBody(required = false) Map<String, String> body)
             throws BusinessException {
         return ResponseEntity.ok(orders.confirm(id, body == null ? null : body.get("authorization")));
+    }
+
+    /** El bot le escribe al cliente pidiendo la autorización (tarjeta) o que confirme su dirección (contra entrega). */
+    @PostMapping("/{id}/ask")
+    public ResponseEntity<Void> ask(@PathVariable long id) throws BusinessException {
+        String notReady = templates.notReady(orders.paidPending(id) ? "ASK_CARD" : "ASK_COD");
+        if (notReady != null) {
+            throw new BusinessException(notReady);
+        }
+        orders.ask(id);
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping("/{id}/discard")
