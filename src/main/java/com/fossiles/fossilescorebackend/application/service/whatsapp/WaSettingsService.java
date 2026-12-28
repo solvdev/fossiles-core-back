@@ -76,6 +76,12 @@ public class WaSettingsService {
      * real sin que le conteste a los clientes); sus pedidos quedan como borrador de prueba.
      */
     public static final String AI_TEST_ONLY = "AI_TEST_ONLY";
+    /** true = las notas de voz del cliente se transcriben y el bot las contesta como si las hubiera escrito. */
+    public static final String AI_AUDIO_ENABLED = "AI_AUDIO_ENABLED";
+    /** Llave de OpenAI para transcribir audios; vacía = la misma del bot (solo sirve si el bot usa OpenAI). */
+    public static final String AI_AUDIO_API_KEY = "AI_AUDIO_API_KEY";
+    /** true = el bot ve las fotos que manda el cliente (el modelo debe aceptar imágenes). */
+    public static final String AI_VISION_ENABLED = "AI_VISION_ENABLED";
     /** OPENAI, ANTHROPIC u OPENAI_COMPATIBLE (cualquier API con el formato /chat/completions de OpenAI). */
     public static final String AI_PROVIDER = "AI_PROVIDER";
     public static final String AI_API_KEY = "AI_API_KEY";
@@ -190,7 +196,7 @@ public class WaSettingsService {
 
     /** JSON de la cuenta de servicio de Firebase para las notificaciones push de la app móvil (WaPushService). */
     public static final String PUSH_FCM_SERVICE_ACCOUNT = "PUSH_FCM_SERVICE_ACCOUNT";
-    public static final Set<String> SECRET_KEYS = Set.of(ACCESS_TOKEN, APP_SECRET, AI_API_KEY, FB_PAGE_TOKEN,
+    public static final Set<String> SECRET_KEYS = Set.of(ACCESS_TOKEN, APP_SECRET, AI_API_KEY, AI_AUDIO_API_KEY, FB_PAGE_TOKEN,
             PUSH_FCM_SERVICE_ACCOUNT, STORE_SMTP_PASSWORD);
 
     public static final String DEFAULT_SYSTEM_PROMPT = """
@@ -276,6 +282,9 @@ public class WaSettingsService {
         DEFAULTS.put(CROSS_SELL_TEMPLATE_LANG, "es");
         DEFAULTS.put(AI_ENABLED, "false");
         DEFAULTS.put(AI_TEST_ONLY, "true");
+        DEFAULTS.put(AI_AUDIO_ENABLED, "false");
+        DEFAULTS.put(AI_AUDIO_API_KEY, "");
+        DEFAULTS.put(AI_VISION_ENABLED, "false");
         DEFAULTS.put(AI_PROVIDER, "OPENAI");
         DEFAULTS.put(AI_API_KEY, "");
         DEFAULTS.put(PUSH_FCM_SERVICE_ACCOUNT, "");

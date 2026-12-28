@@ -52,8 +52,15 @@ public class AiChatClient {
         this.http = RestClient.builder().requestFactory(factory).build();
     }
 
-    /** role: "user" o "assistant". */
-    public record AiMessage(String role, String content) {
+    /** role: "user" o "assistant". images = enlaces públicos de las fotos que van con el mensaje (solo del cliente). */
+    public record AiMessage(String role, String content, List<String> images) {
+        public AiMessage(String role, String content) {
+            this(role, content, List.of());
+        }
+
+        public AiMessage {
+            images = images == null ? List.of() : List.copyOf(images);
+        }
     }
 
     /** inputTokens / outputTokens suman todas las vueltas de herramientas de esta respuesta. */
@@ -116,13 +123,23 @@ public class AiChatClient {
             return new AiResult(false, null, "No hay mensaje del cliente para responder.", provider, model);
         }
         try {
-            if ("ANTHROPIC".equals(provider)) {
-                return callAnthropic(apiKey, model.isEmpty() ? DEFAULT_CLAUDE_MODEL : model,
-                        baseUrl.isEmpty() ? ANTHROPIC_BASE : stripSlash(baseUrl), systemPrompt, messages, toolList, runner);
-            }
-            return callOpenAi(apiKey, model.isEmpty() ? DEFAULT_OPENAI_MODEL : model,
-                    baseUrl.isEmpty() ? OPENAI_BASE : stripSlash(baseUrl), systemPrompt, messages, provider, toolList, runner);
+            return call(provider, apiKey, model, baseUrl, systemPrompt, messages, toolList, runner, false);
         } catch (RestClientResponseException ex) {
+            if (ex.getStatusCode().value() == 400 && messages.stream().anyMatch(m -> !m.images().isEmpty())) {
+                // El modelo no acepta imágenes o no pudo bajar la foto: se contesta sin verla en vez de dejar al cliente
+                // sin respuesta.
+                log.warn("IA: {} rechazó la foto del cliente ({}); se contesta sin ella", provider,
+                        errorMessage(ex.getResponseBodyAsString()));
+                List<AiMessage> plain = messages.stream().map(m -> new AiMessage(m.role(), m.content())).toList();
+                try {
+                    return call(provider, apiKey, model, baseUrl, systemPrompt, plain, toolList, runner, false);
+                } catch (RestClientResponseException again) {
+                    return new AiResult(false, null, "IA " + again.getStatusCode().value() + ": "
+                            + errorMessage(again.getResponseBodyAsString()), provider, model);
+                } catch (Exception again) {
+                    return new AiResult(false, null, "Error de conexión con la IA: " + again.getMessage(), provider, model);
+                }
+            }
             return new AiResult(false, null, "IA " + ex.getStatusCode().value() + ": " + errorMessage(ex.getResponseBodyAsString()),
                     provider, model);
         } catch (Exception ex) {
@@ -131,14 +148,81 @@ public class AiChatClient {
         }
     }
 
+    /** lowDetail = todas las imágenes en detalle bajo (solo OpenAI lo distingue). */
+    private AiResult call(String provider, String apiKey, String model, String baseUrl, String systemPrompt,
+                          List<AiMessage> messages, List<ToolDef> toolList, ToolRunner runner, boolean lowDetail) throws Exception {
+        if ("ANTHROPIC".equals(provider)) {
+            return callAnthropic(apiKey, model.isEmpty() ? DEFAULT_CLAUDE_MODEL : model,
+                    baseUrl.isEmpty() ? ANTHROPIC_BASE : stripSlash(baseUrl), systemPrompt, messages, toolList, runner);
+        }
+        return callOpenAi(apiKey, model.isEmpty() ? DEFAULT_OPENAI_MODEL : model,
+                baseUrl.isEmpty() ? OPENAI_BASE : stripSlash(baseUrl), systemPrompt, messages, provider, toolList, runner,
+                lowDetail);
+    }
+
+    /**
+     * Pregunta suelta sobre varias imágenes (sin herramientas ni historial): la usa el bot para comparar la foto del
+     * cliente con las del catálogo. Las imágenes van en detalle bajo: para reconocer un producto alcanza y cuesta poco.
+     * La respuesta no pasa por {@link #normalize}: es un solo mensaje.
+     */
+    public AiResult look(String systemPrompt, String question, List<String> imageUrls) {
+        String provider = settings.get(WaSettingsService.AI_PROVIDER).trim().toUpperCase(Locale.ROOT);
+        String apiKey = settings.get(WaSettingsService.AI_API_KEY).trim();
+        String model = settings.get(WaSettingsService.AI_MODEL).trim();
+        String baseUrl = settings.get(WaSettingsService.AI_BASE_URL).trim();
+        if (apiKey.isEmpty()) {
+            return new AiResult(false, null, "Falta el API token de IA (Configuración > Chatbot).", provider, model);
+        }
+        try {
+            return call(provider, apiKey, model, baseUrl, systemPrompt,
+                    List.of(new AiMessage("user", question, imageUrls)), List.of(), null, true);
+        } catch (RestClientResponseException ex) {
+            return new AiResult(false, null, "IA " + ex.getStatusCode().value() + ": " + errorMessage(ex.getResponseBodyAsString()),
+                    provider, model);
+        } catch (Exception ex) {
+            log.warn("IA: error comparando fotos con {}: {}", provider, ex.getMessage());
+            return new AiResult(false, null, "Error de conexión con la IA: " + ex.getMessage(), provider, model);
+        }
+    }
+
+    /** Contenido de un mensaje para OpenAI: texto solo, o texto + imágenes. */
+    private void putOpenAiContent(ObjectNode node, AiMessage m, boolean low) {
+        if (m.images().isEmpty() || !"user".equals(m.role())) {
+            node.put("content", m.content());
+            return;
+        }
+        ArrayNode parts = node.putArray("content");
+        parts.addObject().put("type", "text").put("text", m.content());
+        for (String url : m.images()) {
+            // La foto del mensaje que se está contestando va con detalle automático (se leen textos y capturas); las
+            // de mensajes anteriores solo dan contexto y van en detalle bajo para no gastar de más.
+            parts.addObject().put("type", "image_url").putObject("image_url").put("url", url)
+                    .put("detail", low ? "low" : "auto");
+        }
+    }
+
+    /** Contenido de un mensaje para Claude: texto solo, o imágenes + texto. */
+    private void putAnthropicContent(ObjectNode node, AiMessage m) {
+        if (m.images().isEmpty() || !"user".equals(m.role())) {
+            node.put("content", m.content());
+            return;
+        }
+        ArrayNode parts = node.putArray("content");
+        for (String url : m.images()) {
+            parts.addObject().put("type", "image").putObject("source").put("type", "url").put("url", url);
+        }
+        parts.addObject().put("type", "text").put("text", m.content());
+    }
+
     private AiResult callOpenAi(String apiKey, String model, String baseUrl, String system, List<AiMessage> messages,
-                                String provider, List<ToolDef> tools, ToolRunner runner) throws Exception {
+                                String provider, List<ToolDef> tools, ToolRunner runner, boolean lowDetail) throws Exception {
         ArrayNode payloadMessages = objectMapper.createArrayNode();
         if (system != null && !system.isBlank()) {
             payloadMessages.addObject().put("role", "system").put("content", system);
         }
-        for (AiMessage m : messages) {
-            payloadMessages.addObject().put("role", m.role()).put("content", m.content());
+        for (int i = 0; i < messages.size(); i++) {
+            AiMessage m = messages.get(i);
+            putOpenAiContent(payloadMessages.addObject().put("role", m.role()), m, lowDetail || i < messages.size() - 1);
         }
         ArrayNode toolsJson = objectMapper.createArrayNode();
         for (ToolDef t : tools) {
@@ -193,7 +277,7 @@ public class AiChatClient {
                                    List<ToolDef> tools, ToolRunner runner) throws Exception {
         ArrayNode payloadMessages = objectMapper.createArrayNode();
         for (AiMessage m : messages) {
-            payloadMessages.addObject().put("role", m.role()).put("content", m.content());
+            putAnthropicContent(payloadMessages.addObject().put("role", m.role()), m);
         }
         ArrayNode toolsJson = objectMapper.createArrayNode();
         for (ToolDef t : tools) {
@@ -311,9 +395,11 @@ public class AiChatClient {
             }
             if (!out.isEmpty() && out.get(out.size() - 1).role().equals(role)) {
                 AiMessage last = out.remove(out.size() - 1);
-                out.add(new AiMessage(role, last.content() + "\n" + m.content()));
+                List<String> images = new ArrayList<>(last.images());
+                images.addAll(m.images());
+                out.add(new AiMessage(role, last.content() + "\n" + m.content(), images));
             } else {
-                out.add(new AiMessage(role, m.content()));
+                out.add(new AiMessage(role, m.content(), m.images()));
             }
         }
         while (!out.isEmpty() && "assistant".equals(out.get(out.size() - 1).role())) {
