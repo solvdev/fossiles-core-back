@@ -335,8 +335,9 @@ public class WaOrderService {
                 .build();
         OnlineSaleResponse sale = onlineSales.create(req);
         jdbc.update("UPDATE wa_order SET status = 'VENTA_CREADA', payment_method = ?, online_sale_id = ?, reference = ?, "
-                        + "error = NULL, resolved_at = NOW(), resolved_by = ? WHERE id = ?",
-                method, sale.getId(), reference, securityUtil.getCurrentUserId(), orderId);
+                        + "error = NULL, resolved_at = ?, resolved_by = ? WHERE id = ?",
+                method, sale.getId(), reference, java.sql.Timestamp.valueOf(java.time.LocalDateTime.now()),
+                securityUtil.getCurrentUserId(), orderId);
         return sale;
     }
 
