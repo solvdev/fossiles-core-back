@@ -354,6 +354,7 @@ public class WaChatbotService {
         String sessionPhone = socialContact ? WaPhone.normalize((String) contact.get("customer_phone")) : phone;
         WaBotTools.Session session = new WaBotTools.Session(contactId, sessionPhone);
         session.customerPhoto(lastCustomerPhoto(history));
+        session.nitQuestionAnswered(nitQuestionAnswered(history));
         AiChatClient.AiResult result = chatChecked(system, history, session, WaAiUsageService.BOT);
         if (!result.ok()) {
             usage.record(WaAiUsageService.BOT, contactId, result);
@@ -772,6 +773,7 @@ public class WaChatbotService {
         }
         String system = buildSystemPrompt(contactId, recentUserText(history));
         WaBotTools.Session session = new WaBotTools.Session(contactId, normalizedPhone);
+        session.nitQuestionAnswered(nitQuestionAnswered(history));
         AiChatClient.AiResult result = chatChecked(system, history, session, WaAiUsageService.TEST);
         usage.record(WaAiUsageService.TEST, contactId, result);
         Map<String, Object> out = new LinkedHashMap<>();
@@ -1335,6 +1337,32 @@ public class WaChatbotService {
             return codes;
         }
         return String.join(", ", java.util.Arrays.copyOf(parts, 4)) + " y " + (parts.length - 4) + " más";
+    }
+
+    private static final java.util.regex.Pattern YES = java.util.regex.Pattern.compile(
+            "^(si+|sip|simon|claro|correcto|exacto|asi es|confirmo|confirmado|ok|okay|esta bien|esta correcto|dale|de acuerdo|"
+                    + "afirmativo|va|cheque)\\b.*");
+
+    /**
+     * Si lo último que dijo el bot fue la pregunta del nombre del NIT y el cliente contestó que sí, devuelve esa
+     * pregunta; si no, null. Evita que el bot la repita cuando la IA no marca nit_confirmado.
+     */
+    static String nitQuestionAnswered(List<AiChatClient.AiMessage> history) {
+        if (history == null || history.size() < 2) {
+            return null;
+        }
+        AiChatClient.AiMessage last = history.get(history.size() - 1);
+        AiChatClient.AiMessage before = history.get(history.size() - 2);
+        if (!"user".equals(last.role()) || !"assistant".equals(before.role()) || last.content() == null
+                || before.content() == null) {
+            return null;
+        }
+        String question = plain(before.content());
+        if (!question.contains("nit") || !question.contains("a nombre de")) {
+            return null;
+        }
+        String answer = plain(last.content()).replaceAll("[^a-z0-9 ]", " ").trim().replaceAll("\\s+", " ");
+        return YES.matcher(answer).matches() && !answer.matches(".*\\bno\\b.*") ? before.content() : null;
     }
 
     static String plain(String text) {
