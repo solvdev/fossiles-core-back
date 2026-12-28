@@ -248,6 +248,30 @@ public class WhatsAppCloudClient {
         return graph("POST", path, body);
     }
 
+    /**
+     * POST de formulario a la Graph API: cada parámetro va como campo (los que son lista u objeto, como texto JSON).
+     * Es el formato que documenta Meta para «{catalog_id}/items_batch»; con cuerpo JSON no encuentra «requests».
+     */
+    public GraphResult graphPostForm(String path, Map<String, String> fields) {
+        String token = settings.get(WaSettingsService.ACCESS_TOKEN);
+        if (token == null || token.isBlank()) {
+            return new GraphResult(null, "Falta el token de acceso de Meta (Configuración).");
+        }
+        String url = GRAPH + settings.get(WaSettingsService.GRAPH_VERSION).trim() + "/" + path;
+        org.springframework.util.MultiValueMap<String, String> form = new org.springframework.util.LinkedMultiValueMap<>();
+        fields.forEach(form::add);
+        try {
+            String response = http.post().uri(url).header("Authorization", "Bearer " + token.trim())
+                    .contentType(MediaType.APPLICATION_FORM_URLENCODED).body(form).retrieve().body(String.class);
+            return new GraphResult(objectMapper.readTree(response == null ? "{}" : response), null);
+        } catch (RestClientResponseException ex) {
+            return new GraphResult(null, metaError(ex.getResponseBodyAsString(), ex.getStatusCode().value()));
+        } catch (Exception ex) {
+            log.warn("WhatsApp: error con la Graph API ({}): {}", path, ex.getMessage());
+            return new GraphResult(null, "No se pudo conectar con Meta: " + ex.getMessage());
+        }
+    }
+
     /** GET a la Graph API, p. ej. «{catalog_id}/check_batch_request_status?handle=…». */
     public GraphResult graphGet(String path) {
         return graph("GET", path, null);

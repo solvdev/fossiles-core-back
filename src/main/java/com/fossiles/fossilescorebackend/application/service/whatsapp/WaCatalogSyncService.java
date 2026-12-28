@@ -82,13 +82,22 @@ public class WaCatalogSyncService {
             requests.add(Map.of("method", "DELETE", "data", Map.of("id", code)));
         }
 
+        if (requests.isEmpty()) {
+            state.put("error", "No hay productos para subir: ninguno activo tiene foto y código.");
+            return saveState(state);
+        }
         List<String> handles = new ArrayList<>();
         for (int from = 0; from < requests.size(); from += BATCH) {
-            Map<String, Object> body = new LinkedHashMap<>();
+            Map<String, String> body = new LinkedHashMap<>();
             body.put("item_type", "PRODUCT_ITEM");
-            body.put("allow_upsert", true);
-            body.put("requests", requests.subList(from, Math.min(requests.size(), from + BATCH)));
-            WhatsAppCloudClient.GraphResult r = client.graphPost(catalogId + "/items_batch", body);
+            body.put("allow_upsert", "true");
+            try {
+                body.put("requests", objectMapper.writeValueAsString(requests.subList(from, Math.min(requests.size(), from + BATCH))));
+            } catch (Exception ex) {
+                state.put("error", "No se pudo armar la lista de productos: " + ex.getMessage());
+                return saveState(state);
+            }
+            WhatsAppCloudClient.GraphResult r = client.graphPostForm(catalogId + "/items_batch", body);
             if (!r.ok()) {
                 state.put("error", r.error());
                 state.put("handles", handles);
