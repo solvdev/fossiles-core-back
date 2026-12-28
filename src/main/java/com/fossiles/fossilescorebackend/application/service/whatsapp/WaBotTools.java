@@ -222,6 +222,15 @@ public class WaBotTools {
                                 "omitir", Map.of("type", "array", "items", Map.of("type", "string"), "description",
                                         "Nombres que ya le mostraste en esta conversación, para mandarle otros cuando pide más.")),
                                 List.of())),
+                new AiChatClient.ToolDef("enlace_categoria",
+                        "Enlace de la página web (fossilescorp.com) donde el cliente ve TODOS los productos de una categoría "
+                                + "con foto y precio. Úsala cuando pida un tipo de producto en general («¿tienen bolsos?», "
+                                + "«quiero ver billeteras», «qué cinchos hay») sin nombrar un producto ni un estilo o color "
+                                + "concreto: mandas el enlace en vez de un listado. No manda fotos.",
+                        schema(Map.of(
+                                "categoria", prop("string", "Categoría, p. ej. BOLSOS, BILLETERAS, CINCHOS, MALETINES."),
+                                "para", prop("string", "CABALLERO, DAMA, NIÑO o NIÑA, si lo dijo.")),
+                                List.of("categoria"))),
                 new AiChatClient.ToolDef("ver_colores",
                         "Colores de un producto: manda la foto de cada color que ya esté cargada, cada una en su propio "
                                 + "mensaje (si ninguno tiene, la foto de referencia). Úsala cuando pregunten «¿en qué colores "
@@ -271,9 +280,10 @@ public class WaBotTools {
                                 "categoria", prop("string", "Categoría, p. ej. CINCHOS o BILLETERAS."),
                                 "para", prop("string", "CABALLERO, DAMA, UNISEX, NIÑO o NIÑA.")), List.of())),
                 new AiChatClient.ToolDef("registrar_pedido",
-                        "Registra el pedido cuando el cliente ya decidió y te dio sus datos. Contra entrega queda como venta "
-                                + "confirmada; depósito y VisaLink quedan para que un asesor confirme el pago. Si falta un dato, "
-                                + "color o talla, te dice qué preguntar. Lo que le digas al cliente sale del resultado.",
+                        "Registra el pedido cuando el cliente ya decidió y te dio sus datos. El pedido queda REGISTRADO, "
+                                + "no confirmado: lo confirma un asesor (en depósito y VisaLink, cuando valida el número del "
+                                + "pago) y el sistema le avisa al cliente. Si falta un dato, color o talla, te dice qué "
+                                + "preguntar. Lo que le digas al cliente sale del resultado.",
                         schema(Map.ofEntries(
                                 Map.entry("nombre", prop("string", "Nombre completo de quien recibe.")),
                                 Map.entry("productos", Map.of("type", "array", "description",
@@ -324,6 +334,7 @@ public class WaBotTools {
                         text(args, "color"), text(args, "lado"));
                 case "mostrar_catalogo" -> showCatalog(session, text(args, "texto"), text(args, "categoria"), text(args, "para"),
                         number(args, "precio_min"), number(args, "precio_max"), number(args, "cantidad"), args.get("omitir"));
+                case "enlace_categoria" -> categoryLink(firstText(args, "categoria", "texto"), text(args, "para"));
                 case "ver_colores" -> showColors(session, firstText(args, "producto", "codigo", "nombre"));
                 case "formas_pago_y_envio" -> paymentAndShipping();
                 case "buscar_kioscos" -> kiosks(text(args, "lugar"), firstText(args, "producto", "codigo"));
@@ -996,6 +1007,83 @@ public class WaBotTools {
         } catch (Exception ex) {
             return "";
         }
+    }
+
+    static final String STORE_URL = "https://fossilescorp.com";
+
+    /**
+     * Enlace de la tienda en línea para una categoría: /damas/bolsos, /caballeros/billeteras… Sale de lo publicado en la
+     * página (product_web), buscando la palabra en la categoría del sistema o en la sección de la página.
+     */
+    String categoryLink(String category, String audience) {
+        Set<String> words = nameWords(category);
+        if (words.isEmpty()) {
+            return "Dime la categoría (bolsos, billeteras, cinchos…) para darte el enlace.";
+        }
+        String department = storeDepartment(audience);
+        List<Object> args = new ArrayList<>();
+        StringBuilder where = new StringBuilder("w.published = TRUE AND w.department IS NOT NULL AND w.section IS NOT NULL AND ")
+                .append(active());
+        for (String w : words) {
+            where.append(" AND (").append(String.format(NORM, "COALESCE(c.name, '')")).append(" LIKE ? OR ")
+                    .append(String.format(NORM, "w.section")).append(" LIKE ?)");
+            args.add("%" + w + "%");
+            args.add("%" + w + "%");
+        }
+        if (department != null) {
+            where.append(" AND LOWER(w.department) = ?");
+            args.add(department);
+        }
+        List<Map<String, Object>> rows;
+        try {
+            rows = jdbc.queryForList("SELECT LOWER(w.department) AS department, w.section, COUNT(*) AS n FROM product_web w "
+                    + "JOIN product p ON p.id = w.product_id LEFT JOIN product_category c ON c.id = p.category_id WHERE " + where
+                    + " GROUP BY LOWER(w.department), w.section ORDER BY COUNT(*) DESC", args.toArray());
+        } catch (Exception ex) {
+            log.warn("Bot: no se pudo armar el enlace de categoría: {}", ex.getMessage());
+            rows = List.of();
+        }
+        // Una página por departamento: la sección con más productos de lo que pidió.
+        Map<String, String> links = new LinkedHashMap<>();
+        for (Map<String, Object> r : rows) {
+            String dept = String.valueOf(r.get("department"));
+            String section = slug(String.valueOf(r.get("section")));
+            if (!STORE_DEPARTMENTS.containsKey(dept) || section.isEmpty() || links.containsKey(dept)) {
+                continue;
+            }
+            links.put(dept, titleCase(section.replace('-', ' ')) + " de " + STORE_DEPARTMENTS.get(dept) + ": " + STORE_URL + "/"
+                    + dept + "/" + section);
+        }
+        if (links.isEmpty()) {
+            return "Esa categoría no tiene página propia en la tienda en línea. Usa mostrar_catalogo con esa categoría y "
+                    + "cantidad 3 para mandarle unas fotos.";
+        }
+        return "Página de la tienda con todos los estilos, fotos y precios:\n- " + String.join("\n- ", links.values())
+                + "\nMándale " + (links.size() == 1 ? "el enlace" : "los enlaces (o pregúntale para quién es y manda solo ese)")
+                + " en tu respuesta, copiado tal cual, en una línea aparte, y pregúntale si busca algún estilo o color en "
+                + "especial. No escribas listado de productos ni precios. No se mandaron fotos.";
+    }
+
+    private static final Map<String, String> STORE_DEPARTMENTS = Map.of("damas", "dama", "caballeros", "caballero", "ninos", "niño");
+
+    private static String storeDepartment(String audience) {
+        if (audience == null) {
+            return null;
+        }
+        String a = WaChatbotService.plain(audience);
+        if (a.startsWith("nin") || a.contains("kid") || a.contains("infantil")) {
+            return "ninos";
+        }
+        if (a.startsWith("caballero") || a.startsWith("hombre")) {
+            return "caballeros";
+        }
+        return a.startsWith("dama") || a.startsWith("mujer") ? "damas" : null;
+    }
+
+    /** Igual que slugify de la tienda: sin tildes, minúsculas y guiones. */
+    private static String slug(String value) {
+        return java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD).replaceAll("\\p{M}", "")
+                .toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", "");
     }
 
     private String categorySummary() {
@@ -2038,9 +2126,10 @@ public class WaBotTools {
         String total = money(net.add(shipping));
         StringBuilder out;
         if (confirmedNow) {
-            // Contra entrega: queda como venta en línea de una vez; el bot sigue atendiendo.
-            out = new StringBuilder("Pedido confirmado contra entrega. Total " + total + " (envío incluido), se paga en "
-                    + "efectivo al recibir. Díselo al cliente en una o dos líneas con lo que pidió y agradécele. No lo pases "
+            // Contra entrega: tampoco se confirma solo; un asesor lo revisa en Ventas en línea o en el chat.
+            out = new StringBuilder("Pedido REGISTRADO contra entrega, TODAVÍA NO CONFIRMADO. Total " + total + " (envío "
+                    + "incluido), se paga en efectivo al recibir. Dile en una o dos líneas que ya quedó registrado con lo "
+                    + "que pidió y que un asesor lo revisa y le confirma por este chat. NO digas «confirmado». No lo pases "
                     + "a asesor.");
         } else {
             session.handoff = true;
@@ -2050,8 +2139,11 @@ public class WaBotTools {
                 case "VISALINK" -> "le manda el enlace de VisaLink para pagar con tarjeta";
                 default -> "lo confirma";
             };
-            out = new StringBuilder("Pedido registrado por " + total + " (envío incluido). Un asesor " + how + " por este "
-                    + "chat y, cuando pague, confirma el pedido. Díselo al cliente en una o dos líneas y agradécele.");
+            String proof = "VISALINK".equals(payment) ? "el comprobante del pago" : "el número de boleta o de transferencia";
+            out = new StringBuilder("Pedido REGISTRADO por " + total + " (envío incluido), TODAVÍA NO CONFIRMADO. Un asesor "
+                    + how + " por este chat. Cuando pague, que mande aquí " + proof + ": el asesor lo valida y hasta "
+                    + "entonces el pedido queda confirmado. Díselo al cliente en una o dos líneas y agradécele. NO digas "
+                    + "«confirmado» ni «pago recibido».");
         }
         if (promo != null) {
             out.append(" El total ya lleva la promoción «").append(promo.name()).append("» (−")

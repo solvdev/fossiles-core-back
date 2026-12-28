@@ -8,6 +8,7 @@ import com.fossiles.fossilescorebackend.application.service.OnlineSaleService;
 import com.fossiles.fossilescorebackend.infrastructure.util.SecurityUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -44,6 +45,9 @@ public class WaOrderService {
     private final WaSettingsService settings;
     private final OnlineSaleService onlineSales;
     private final SecurityUtil securityUtil;
+    private final WaStore store;
+    /** Diferido: el bot ya depende de este servicio para guardar sus pedidos. */
+    private final ObjectProvider<WaChatbotService> chatbot;
 
     /** Resultado de guardar un pedido del bot: id en wa_order y, si se creó, la venta. */
     public record Saved(long orderId, Long saleId, String saleNumber, String error) {
@@ -135,10 +139,125 @@ public class WaOrderService {
             out.put("orderId", id);
             out.put("saleId", sale.getId());
             out.put("saleNumber", sale.getSaleNumber());
+            out.put("customerTold", tellConfirmed(row, order, chosen));
             return out;
         } catch (Exception ex) {
             jdbc.update("UPDATE wa_order SET status = 'BORRADOR', error = ? WHERE id = ?", ex.getMessage(), id);
             throw new BusinessException("No se pudo crear la venta: " + ex.getMessage());
+        }
+    }
+
+    /**
+     * Le avisa al cliente por el chat que su pedido quedó confirmado: es el único momento en que se le dice
+     * «confirmado». false si no se le pudo escribir (pasaron las 24 h, modo de prueba, sin contacto).
+     */
+    private boolean tellConfirmed(Map<String, Object> row, WaBotTools.BotOrder order, String method) {
+        try {
+            if (!(row.get("contact_id") instanceof Number contactId)) {
+                return false;
+            }
+            Map<String, Object> contact = store.contact(contactId.longValue());
+            if (contact == null || contact.get("phone") == null) {
+                return false;
+            }
+            String phone = String.valueOf(contact.get("phone"));
+            String channel = contact.get("last_channel") == null ? WaStore.CH_VENTA_LINEA : String.valueOf(contact.get("last_channel"));
+            if (contact.get("blocked_at") != null) {
+                return false;
+            }
+            chatbot.getObject().replyNow(contactId.longValue(), phone, channel, confirmedText(order, method));
+            return true;
+        } catch (Exception ex) {
+            log.warn("Pedido del bot {}: no se pudo avisar al cliente que quedó confirmado: {}", row.get("id"), ex.getMessage());
+            return false;
+        }
+    }
+
+    static String confirmedText(WaBotTools.BotOrder order, String method) {
+        String name = order.customerName() == null ? "" : order.customerName().trim().split("\\s+")[0];
+        String hello = name.isEmpty() ? "¡Listo!" : "¡Listo, " + name + "!";
+        String total = WaKioskRemarketingService.money(order.total());
+        if ("CONTRA_ENTREGA".equals(method)) {
+            return hello + " ✅ Tu pedido quedó confirmado. Pagas " + total + " en efectivo cuando lo recibas. "
+                    + "Te avisamos por aquí cuando vaya en camino 📦";
+        }
+        return hello + " ✅ Ya validamos tu pago y tu pedido quedó confirmado por " + total + ". "
+                + "Te avisamos por aquí cuando vaya en camino 📦";
+    }
+
+    /** Pedidos del bot de este chat que siguen por confirmar (para confirmarlos desde la conversación). */
+    public List<Map<String, Object>> pendingFor(long contactId) {
+        try {
+            if (!tableExists()) {
+                return List.of();
+            }
+            List<Map<String, Object>> rows = jdbc.queryForList("SELECT id, payment_method, customer_name, data, total, test_mode, "
+                    + "error, created_at FROM wa_order WHERE contact_id = ? AND status = 'BORRADOR' ORDER BY id DESC LIMIT 5", contactId);
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (Map<String, Object> r : rows) {
+                Map<String, Object> m = new LinkedHashMap<>(r);
+                m.remove("data");
+                List<String> items = new ArrayList<>();
+                try {
+                    WaBotTools.BotOrder order = JSON.readValue(String.valueOf(r.get("data")), WaBotTools.BotOrder.class);
+                    for (WaBotTools.BotOrderItem it : order.items()) {
+                        items.add(it.quantity() + " × " + it.name() + (it.colorName() == null ? "" : " " + it.colorName())
+                                + (it.size() == null || it.size().isBlank() ? "" : " talla " + it.size()));
+                    }
+                } catch (Exception ignored) {
+                    // pedido viejo con otro formato: se muestra sin el detalle
+                }
+                m.put("items", items);
+                out.add(m);
+            }
+            return out;
+        } catch (Exception ex) {
+            log.warn("No se pudieron leer los pedidos por confirmar del contacto {}: {}", contactId, ex.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * Para el prompt del bot: en qué va cada pedido reciente de este cliente. Mientras un asesor no lo confirme, el bot
+     * no puede decir «confirmado» ni «pago recibido». null si no tiene pedidos recientes.
+     */
+    public String botContext(long contactId) {
+        try {
+            if (!tableExists()) {
+                return null;
+            }
+            List<Map<String, Object>> rows = jdbc.queryForList("SELECT o.status, o.payment_method, o.total, o.created_at, "
+                    + "s.sale_number FROM wa_order o LEFT JOIN online_sale s ON s.id = o.online_sale_id "
+                    + "WHERE o.contact_id = ? AND o.created_at > NOW() - INTERVAL '10 days' ORDER BY o.id DESC LIMIT 3", contactId);
+            if (rows.isEmpty()) {
+                return null;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (Map<String, Object> r : rows) {
+                String method = switch (String.valueOf(r.get("payment_method"))) {
+                    case "DEPOSITO" -> "depósito o transferencia";
+                    case "VISALINK" -> "tarjeta por VisaLink";
+                    default -> "contra entrega";
+                };
+                sb.append("- Pedido del ").append(String.valueOf(r.get("created_at")).substring(0, 10)).append(" por ")
+                        .append(WaKioskRemarketingService.money((java.math.BigDecimal) r.get("total"))).append(" (").append(method)
+                        .append("): ");
+                switch (String.valueOf(r.get("status"))) {
+                    case "VENTA_CREADA" -> sb.append("CONFIRMADO por un asesor")
+                            .append(r.get("sale_number") == null ? "" : " (venta " + r.get("sale_number") + ")").append('.');
+                    case "DESCARTADO" -> sb.append("no se concretó.");
+                    default -> sb.append("REGISTRADO, TODAVÍA SIN CONFIRMAR. ").append("CONTRA_ENTREGA".equals(r.get("payment_method"))
+                            ? "Falta que un asesor lo revise." : "Falta que un asesor valide el número del pago.");
+                }
+                sb.append('\n');
+            }
+            sb.append("Mientras un pedido diga SIN CONFIRMAR nunca digas «confirmado», «pago recibido» ni «ya está en proceso»: "
+                    + "di que está registrado y que un asesor le confirma por aquí. Si manda el número de boleta, de "
+                    + "transferencia o de autorización, o la foto del comprobante, agradécele y dile que un asesor lo valida "
+                    + "y le confirma; tú no puedes validarlo.");
+            return sb.toString();
+        } catch (Exception ex) {
+            return null;
         }
     }
 
