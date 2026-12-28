@@ -417,6 +417,7 @@ public class WaResultsService {
                     SELECT (SELECT COUNT(*) FROM wa_warranty w WHERE w.code IS NOT NULL
                               AND w.created_at >= :from AND w.created_at < :to) AS issued,
                            COUNT(*) AS used,
+                           COUNT(*) FILTER (WHERE COALESCE(r.reason, '') = 'REGISTRO') AS tracked,
                            COUNT(DISTINCT r.warranty_id) AS customers,
                            COALESCE(SUM(r.sale_total), 0) AS sales_amount,
                            COALESCE(SUM(r.discount_amount), 0) AS discount_amount,
@@ -456,7 +457,7 @@ public class WaResultsService {
                      GROUP BY src ORDER BY used DESC
                     """, p));
             c.put("recent", named.queryForList("""
-                    SELECT r.code, r.sale_number, r.sale_total, r.discount_amount, r.created_at, r.reverted_at,
+                    SELECT r.code, r.sale_number, r.sale_total, r.discount_amount, r.created_at, r.reverted_at, r.reason,
                            w.customer_name, w.sale_number AS original_sale
                       FROM wa_code_redemption r JOIN wa_warranty w ON w.id = r.warranty_id
                      WHERE r.created_at >= :from AND r.created_at < :to
