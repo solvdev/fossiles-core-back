@@ -261,6 +261,44 @@ public class WaOrderService {
         }
     }
 
+    /**
+     * Pedidos de la página de este cliente que venta en línea todavía no confirma (se le escribió por este chat al
+     * entrar el pedido). Va al contexto del bot para que sepa qué contestar si manda su autorización o un «sí».
+     */
+    public String storeOrderContext(long contactId) {
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList("SELECT p.store_order_id, p.total, "
+                    + "(p.data LIKE '%\"paymentMethod\":\"CONTRA_ENTREGA\"%') AS cod FROM store_pending_order p "
+                    + "WHERE p.status IN ('PENDIENTE', 'CREANDO') AND EXISTS (SELECT 1 FROM wa_message m WHERE m.contact_id = ? "
+                    + "AND m.purpose = 'PEDIDO_WEB' AND STRPOS(COALESCE(m.body, ''), p.store_order_id) > 0) "
+                    + "ORDER BY p.id DESC LIMIT 3", contactId);
+            if (rows.isEmpty()) {
+                return null;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (Map<String, Object> r : rows) {
+                sb.append("- Pedido ").append(r.get("store_order_id")).append(" hecho en fossilescorp.com por ")
+                        .append(WaKioskRemarketingService.money((java.math.BigDecimal) r.get("total")));
+                if (Boolean.TRUE.equals(r.get("cod"))) {
+                    sb.append(" (contra entrega): RECIBIDO, TODAVÍA SIN CONFIRMAR. Por este chat se le pidió confirmar que "
+                            + "sus datos y dirección están bien.\n");
+                } else {
+                    sb.append(" (ya pagado con tarjeta): RECIBIDO, TODAVÍA SIN CONFIRMAR. Por este chat se le pidió el número "
+                            + "de autorización que aparece en su comprobante de pago.\n");
+                }
+            }
+            sb.append("Si manda el número de autorización, la foto del comprobante o confirma con un «sí», agradécele y dile "
+                    + "que un asesor lo valida y le confirma por aquí en breve; tú no puedes validarlo, así que no digas "
+                    + "«confirmado» ni «ya va en camino». No le vuelvas a pedir lo que ya mandó. Si no encuentra el número, "
+                    + "dile que viene en el comprobante que le llegó al pagar y que también puede mandar una foto. Si quiere "
+                    + "cambiar la dirección, un producto o cancelar, toma nota de lo que pide y dile que un asesor lo atiende "
+                    + "por aquí. No le ofrezcas otros productos en esta respuesta.");
+            return sb.toString();
+        } catch (Exception ex) {
+            return null; // sin la tabla de pedidos por confirmar no hay nada que decir
+        }
+    }
+
     public void discard(long id, String reason) throws BusinessException {
         row(id);
         int n = jdbc.update("UPDATE wa_order SET status = 'DESCARTADO', note = ?, resolved_at = NOW(), resolved_by = ? "
@@ -335,8 +373,9 @@ public class WaOrderService {
                 .build();
         OnlineSaleResponse sale = onlineSales.create(req);
         jdbc.update("UPDATE wa_order SET status = 'VENTA_CREADA', payment_method = ?, online_sale_id = ?, reference = ?, "
-                        + "error = NULL, resolved_at = NOW(), resolved_by = ? WHERE id = ?",
-                method, sale.getId(), reference, securityUtil.getCurrentUserId(), orderId);
+                        + "error = NULL, resolved_at = ?, resolved_by = ? WHERE id = ?",
+                method, sale.getId(), reference, java.sql.Timestamp.valueOf(java.time.LocalDateTime.now()),
+                securityUtil.getCurrentUserId(), orderId);
         return sale;
     }
 

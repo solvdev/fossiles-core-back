@@ -96,7 +96,7 @@ public class StoreOrderService {
                 .customerName(req.getCustomerName().trim())
                 .email(trimToNull(req.getEmail()))
                 .phone(req.getPhone().trim())
-                .address(truncate(req.getAddress().trim() + ", " + req.getDepartment().trim(), MAX_ADDRESS))
+                .address(deliveryAddress(req))
                 .paymentMethod(cashOnDelivery ? CASH_ON_DELIVERY : PAYMENT_METHOD)
                 .socialNetwork(SOCIAL_NETWORK)
                 .paymentAuthorization(cashOnDelivery ? null : trimToNull(req.getPaymentAuthorization()))
@@ -164,12 +164,19 @@ public class StoreOrderService {
         return items;
     }
 
+    /**
+     * Dirección de entrega con las indicaciones que escribió el cliente («avisar en garita», «tocar la puerta»). Van aquí
+     * y no en observaciones porque son para quien entrega: las observaciones las lee producción.
+     */
+    static String deliveryAddress(OrderRequest req) {
+        String notes = trimToNull(req.getNotes());
+        String hint = notes == null ? "" : " (Indicaciones: " + notes.replaceAll("\\s+", " ") + ")";
+        hint = truncate(hint, MAX_ADDRESS / 2);
+        return truncate(req.getAddress().trim() + ", " + req.getDepartment().trim(), MAX_ADDRESS - hint.length()) + hint;
+    }
+
     private static String buildObservations(OrderRequest req, String storeOrderId) {
         List<String> parts = new ArrayList<>();
-        String notes = trimToNull(req.getNotes());
-        if (notes != null) {
-            parts.add(notes);
-        }
         if (isCashOnDelivery(req)) {
             parts.add("Pago contra entrega");
         }

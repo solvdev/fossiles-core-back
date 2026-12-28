@@ -40,6 +40,7 @@ public class WaResultsService {
     private final WaSettingsService settings;
     private final WaAccessGuard guard;
     private final WaAiUsageService aiUsage;
+    private final WaOriginResultsService originResults;
 
     /** Mensajes a clientes que salieron por WhatsApp en el período, con el primer envío de cada tipo por contacto. */
     private static final String TOUCHES = """
@@ -193,6 +194,8 @@ public class WaResultsService {
             previous.put("to", start.minusDays(1).toString());
         }
         out.put("previous", previous);
+        // Cada venta una sola vez y con un solo origen (remarketing, chat, página, anuncio, recompra).
+        out.put("byOrigin", safe("por origen", () -> originResults.build(named, p, prev)));
 
         out.put("baseline", safe("línea base", () -> named.queryForMap("""
                 WITH launch AS (

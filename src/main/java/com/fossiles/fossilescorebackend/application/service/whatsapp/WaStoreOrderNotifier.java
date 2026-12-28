@@ -8,13 +8,17 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * Avisos por WhatsApp al cliente de la tienda en línea: «recibimos tu pedido» al entrar el pedido y «va en camino» al
+ * Avisos por WhatsApp al cliente de la tienda en línea: «recibimos tu pedido» al entrar el pedido (o, si está encendido,
+ * el mensaje que de una vez le pide el número de autorización o que confirme su dirección) y «va en camino» al
  * asignarle guía. Son plantillas aprobadas en Meta (el cliente no ha escrito antes) y salen por la cola normal, con el
  * modo de envío de WhatsApp (OFF / TEST / LIVE). Cada aviso se enciende con su ajuste; apagados no hacen nada.
  * Un fallo aquí nunca detiene el pedido.
@@ -45,7 +49,13 @@ public class WaStoreOrderNotifier {
     /** Se llama al entrar un pedido de la página (quede por confirmar o entre directo). */
     public void orderReceived(OrderRequest req) {
         try {
-            if (!settings.tablesReady() || !settings.getBool(WaSettingsService.STORE_NOTIFY_ORDER)) {
+            if (!settings.tablesReady()) {
+                return;
+            }
+            boolean cashOnDelivery = "CONTRA_ENTREGA".equals(req.getPaymentMethod());
+            // Encendido, el bot pide de una vez lo que falta para confirmar y ese mensaje sale en lugar del aviso simple.
+            boolean ask = settings.getBool(cashOnDelivery ? WaSettingsService.STORE_NOTIFY_ASK_COD : WaSettingsService.STORE_NOTIFY_ASK_CARD);
+            if (!ask && !settings.getBool(WaSettingsService.STORE_NOTIFY_ORDER)) {
                 return;
             }
             String orderId = req.getStoreOrderId().trim();
@@ -58,22 +68,118 @@ public class WaStoreOrderNotifier {
                 return;
             }
             String name = firstName(req.getCustomerName());
-            boolean cashOnDelivery = "CONTRA_ENTREGA".equals(req.getPaymentMethod());
-            String payment = cashOnDelivery ? "pago contra entrega" : "pago con tarjeta";
+            String templateSetting = WaSettingsService.STORE_ORDER_TEMPLATE;
+            String textSetting = WaSettingsService.STORE_ORDER_TEMPLATE_TEXT;
+            List<String> params = List.of(name, orderId, cashOnDelivery ? "pago contra entrega" : "pago con tarjeta");
+            if (ask && cashOnDelivery) {
+                templateSetting = WaSettingsService.STORE_ASK_COD_TEMPLATE;
+                textSetting = WaSettingsService.STORE_ASK_COD_TEMPLATE_TEXT;
+                String address = (req.getAddress() == null ? "" : req.getAddress()) + (req.getDepartment() == null ? "" : ", " + req.getDepartment());
+                params = List.of(name, orderId, WaKioskRemarketingService.money(total(req)),
+                        oneLine(address.replaceFirst("^, ", ""), "la dirección que escribiste en tu pedido"));
+            } else if (ask) {
+                templateSetting = WaSettingsService.STORE_ASK_CARD_TEMPLATE;
+                textSetting = WaSettingsService.STORE_ASK_CARD_TEMPLATE_TEXT;
+                params = List.of(name, orderId, WaKioskRemarketingService.money(total(req)));
+            }
             store.enqueue(WaStore.Draft.builder()
                     .contactId(contactId).phone(phone)
                     .channel(WaStore.CH_VENTA_LINEA).purpose(P_ORDER).msgType("TEMPLATE")
-                    .templateName(settings.get(WaSettingsService.STORE_ORDER_TEMPLATE))
+                    .templateName(settings.get(templateSetting))
                     .templateLang(settings.get(WaSettingsService.STORE_TEMPLATE_LANG))
-                    .templateParams(mapper.writeValueAsString(List.of(name, orderId, payment)))
-                    .body(WaStoreTemplateService.render(
-                            WaStoreTemplateService.text(settings, WaSettingsService.STORE_ORDER_TEMPLATE_TEXT),
-                            List.of(name, orderId, payment)))
+                    .templateParams(mapper.writeValueAsString(params))
+                    .body(WaStoreTemplateService.render(WaStoreTemplateService.text(settings, textSetting), params))
                     .sourceType(SOURCE_ORDER)
                     .build());
         } catch (Exception e) {
             log.warn("Tienda: no se pudo poner en cola el aviso de pedido recibido: {}", e.getMessage());
         }
+    }
+
+    /** Productos más envío: lo mismo que ve venta en línea en el pedido por confirmar. */
+    static BigDecimal total(OrderRequest req) {
+        BigDecimal total = req.getShippingCost() == null ? BigDecimal.ZERO : req.getShippingCost();
+        if (req.getItems() != null) {
+            for (var item : req.getItems()) {
+                if (item.getUnitPrice() != null && item.getQuantity() != null) {
+                    total = total.add(item.getUnitPrice().multiply(BigDecimal.valueOf(item.getQuantity())));
+                }
+            }
+        }
+        return total;
+    }
+
+    // ─── Lo que contestó el cliente ─────────────────────────────────
+
+    /**
+     * Para la tarjeta del pedido por confirmar: si ya se le escribió al cliente por WhatsApp, cómo va ese mensaje y qué
+     * ha contestado desde entonces. Con tarjeta, busca en sus respuestas el número de autorización y dice si es el del
+     * cobro ({@code chargedAuthorization}, que nunca se devuelve). Sin WhatsApp o sin mensaje: mapa vacío.
+     */
+    public Map<String, Object> customerReply(String orderId, boolean paid, String chargedAuthorization) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        try {
+            if (!settings.tablesReady()) {
+                return out;
+            }
+            List<Map<String, Object>> sent = jdbc.queryForList("SELECT id, contact_id, status, template_name FROM wa_message "
+                    + "WHERE purpose = ? AND source_type = ? AND STRPOS(COALESCE(body, ''), ?) > 0 ORDER BY id DESC LIMIT 1",
+                    P_ORDER, SOURCE_ORDER, orderId);
+            if (sent.isEmpty() || sent.get(0).get("contact_id") == null) {
+                return out;
+            }
+            Map<String, Object> message = sent.get(0);
+            String template = String.valueOf(message.get("template_name"));
+            out.put("waStatus", String.valueOf(message.get("status")));
+            out.put("waAsked", template.equals(settings.get(WaSettingsService.STORE_ASK_CARD_TEMPLATE))
+                    || template.equals(settings.get(WaSettingsService.STORE_ASK_COD_TEMPLATE)));
+            out.put("waContactId", message.get("contact_id"));
+            List<String> replies = jdbc.queryForList("SELECT COALESCE(body, '') FROM wa_message WHERE contact_id = ? "
+                    + "AND direction = 'IN' AND id > ? ORDER BY id LIMIT 30", String.class,
+                    message.get("contact_id"), message.get("id"));
+            replies.removeIf(String::isBlank);
+            List<String> shown = new ArrayList<>();
+            for (String r : replies.subList(Math.max(0, replies.size() - 3), replies.size())) {
+                shown.add(r.length() > 300 ? r.substring(0, 300) + "…" : r);
+            }
+            out.put("waReplies", shown);
+            if (paid) {
+                String found = findAuthorization(replies, chargedAuthorization, orderId);
+                if (found != null) {
+                    out.put("waAuthorization", found);
+                    out.put("waMatches", !plain(chargedAuthorization).isEmpty() && plain(found).equals(plain(chargedAuthorization)));
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Tienda: no se pudo leer la respuesta del cliente del pedido {}: {}", orderId, e.getMessage());
+        }
+        return out;
+    }
+
+    /**
+     * El número de autorización que escribió el cliente. Si en alguna respuesta viene el del cobro (aunque lo separe con
+     * espacios o guiones) es ese; si no, el último dato con números que mandó (sin contar el número de pedido).
+     */
+    static String findAuthorization(List<String> replies, String chargedAuthorization, String orderId) {
+        String charged = plain(chargedAuthorization);
+        String order = plain(orderId);
+        String last = null;
+        for (String reply : replies) {
+            if (charged.length() >= 4 && plain(reply).contains(charged)) {
+                return charged;
+            }
+            for (String token : reply.split("[^A-Za-z0-9]+")) {
+                String t = token.toUpperCase();
+                if (t.length() >= 4 && t.length() <= 20 && t.matches(".*\\d.*") && !order.contains(t)) {
+                    last = t;
+                }
+            }
+        }
+        return last;
+    }
+
+    private static String plain(String value) {
+        return value == null ? "" : value.replaceAll("[^A-Za-z0-9]", "").toUpperCase();
     }
 
     // ─── Va en camino ───────────────────────────────────────────────

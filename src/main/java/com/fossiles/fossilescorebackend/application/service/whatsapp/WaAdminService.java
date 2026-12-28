@@ -225,17 +225,25 @@ public class WaAdminService {
             + "AND o.msg_type <> 'NOTE' AND o.status IN " + SENT + " ORDER BY o.created_at DESC, o.id DESC LIMIT 1)";
 
     /**
+     * Ya se le vendió: hay una venta creada desde este chat (pedido del bot confirmado o venta que registró el asesor)
+     * y el cliente no ha vuelto a escribir después. Si escribe de nuevo, el chat regresa a su estado normal.
+     */
+    private static final String SOLD = "EXISTS (SELECT 1 FROM wa_order s WHERE s.contact_id = c.id AND s.status = 'VENTA_CREADA' "
+            + "AND s.resolved_at IS NOT NULL AND (c.last_inbound_at IS NULL OR s.resolved_at >= c.last_inbound_at))";
+
+    /**
      * Quién tiene el chat (lleva un «?»: la hora de ahora, para la pausa del bot):
      * POR_ATENDER = pidió asesor o nadie le ha contestado; ASESOR = lo lleva una persona (contestó ella o el bot está
      * en pausa); BOT = lo último se lo contestó el asistente; OTRO = bloqueados y chats que solo recibieron plantillas.
      */
     private static final String STATUS = "(CASE WHEN c.blocked_at IS NOT NULL THEN 'OTRO' "
+            + "WHEN " + SOLD + " THEN 'VENDIDO' "
             + "WHEN COALESCE(c.tags, '') LIKE '%,REQUIERE_ASESOR,%' OR " + UNANSWERED + " THEN 'POR_ATENDER' "
             + "WHEN COALESCE(c.bot_paused, FALSE) OR c.bot_paused_until > ? OR " + LAST_OUT + " IN ('"
             + WaStore.P_MANUAL + "','" + WaStore.P_ADVISOR_APP + "') THEN 'ASESOR' "
             + "WHEN " + LAST_OUT + " = '" + WaStore.P_CHATBOT + "' THEN 'BOT' ELSE 'OTRO' END)";
 
-    private static final Set<String> STATUSES = Set.of("POR_ATENDER", "BOT", "ASESOR", "OTRO");
+    private static final Set<String> STATUSES = Set.of("POR_ATENDER", "BOT", "ASESOR", "VENDIDO", "OTRO");
 
     /**
      * Qué trajo al cliente: lo último que recibió antes de escribir por última vez. Un anuncio de Meta (mensaje
@@ -328,6 +336,7 @@ public class WaAdminService {
         out.put("pending", 0L);
         out.put("bot", 0L);
         out.put("advisor", 0L);
+        out.put("sold", 0L);
         jdbc.query("SELECT x.status, COUNT(*) AS n FROM (SELECT " + STATUS + " AS status FROM wa_contact c "
                 + "WHERE EXISTS (SELECT 1 FROM wa_message i WHERE i.contact_id = c.id AND i.direction = 'IN')) x GROUP BY x.status",
                 rs -> {
@@ -335,6 +344,7 @@ public class WaAdminService {
                         case "POR_ATENDER" -> "pending";
                         case "BOT" -> "bot";
                         case "ASESOR" -> "advisor";
+                        case "VENDIDO" -> "sold";
                         default -> null;
                     };
                     if (key != null) {

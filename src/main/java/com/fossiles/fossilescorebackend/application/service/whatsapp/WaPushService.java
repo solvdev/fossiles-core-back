@@ -83,7 +83,9 @@ public class WaPushService {
         if (token.length() < 20 || token.length() > 4096) {
             throw new BusinessException("El teléfono no entregó un identificador válido para notificaciones.");
         }
-        String platform = "IOS".equalsIgnoreCase(String.valueOf(body.get("platform"))) ? "IOS" : "ANDROID";
+        // ANDROID2 = app que ya trae el canal de avisos con el sonido propio (notif.mp3).
+        String asked = String.valueOf(body.get("platform")).toUpperCase();
+        String platform = "IOS".equals(asked) ? "IOS" : "ANDROID2".equals(asked) ? "ANDROID2" : "ANDROID";
         Timestamp now = Timestamp.valueOf(LocalDateTime.now());
         jdbc.update("INSERT INTO wa_push_device (token, platform, user_id, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?) "
                         + "ON CONFLICT (token) DO UPDATE SET platform = EXCLUDED.platform, user_id = EXCLUDED.user_id, "
@@ -222,13 +224,17 @@ public class WaPushService {
             throw ex;
         }
         String url = "https://fcm.googleapis.com/v1/projects/" + credential.projectId() + "/messages:send";
+        // Las apps viejas solo tienen el canal «chat»: si se les manda el nuevo, el aviso cae en uno sin prioridad.
+        java.util.Set<String> withSound = new java.util.HashSet<>(
+                jdbc.queryForList("SELECT token FROM wa_push_device WHERE platform = 'ANDROID2'", String.class));
         for (String token : tokens) {
             Map<String, Object> message = new LinkedHashMap<>();
             message.put("token", token);
             message.put("notification", Map.of("title", title, "body", text));
             message.put("data", Map.of("type", "chat", "contactId", String.valueOf(contactId)));
             message.put("android", Map.of("priority", "HIGH", "notification",
-                    Map.of("channel_id", "chat", "sound", "default", "tag", "chat-" + contactId)));
+                    Map.of("channel_id", withSound.contains(token) ? "chat_v2" : "chat",
+                            "sound", withSound.contains(token) ? "notif" : "default", "tag", "chat-" + contactId)));
             message.put("apns", Map.of("payload", Map.of("aps", Map.of("sound", "default"))));
             HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(15))

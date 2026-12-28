@@ -110,6 +110,16 @@ public class KioskExchangeSlipEntity {
     @Column(name = "rejection_reason", length = 1000)
     private String rejectionReason;
 
+    /** Anulación por administración: revierte el inventario y libera el número de boleta. */
+    @Column(name = "voided_at")
+    private LocalDateTime voidedAt;
+
+    @Column(name = "voided_by")
+    private Long voidedBy;
+
+    @Column(name = "void_reason", length = 1000)
+    private String voidReason;
+
     @Column(name = "apto")
     private Boolean apto;
 
