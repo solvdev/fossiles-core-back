@@ -39,6 +39,7 @@ public class WaResultsService {
     private final JdbcTemplate jdbc;
     private final WaSettingsService settings;
     private final WaAccessGuard guard;
+    private final WaAiUsageService aiUsage;
 
     /** Mensajes a clientes que salieron por WhatsApp en el período, con el primer envío de cada tipo por contacto. */
     private static final String TOUCHES = """
@@ -467,8 +468,8 @@ public class WaResultsService {
 
     private Map<String, Object> aiUsage(NamedParameterJdbcTemplate named, MapSqlParameterSource p) {
         Map<String, Object> ai = new LinkedHashMap<>();
-        ai.put("pricesSet", !settings.get(WaSettingsService.AI_PRICE_INPUT_PER_M).isBlank()
-                && !settings.get(WaSettingsService.AI_PRICE_OUTPUT_PER_M).isBlank());
+        ai.put("pricesSet", aiUsage.priced(settings.get(WaSettingsService.AI_MODEL)));
+        aiUsage.fillMissingCosts();
         ai.put("model", settings.get(WaSettingsService.AI_MODEL));
         try {
             ai.put("totals", named.queryForMap("""
