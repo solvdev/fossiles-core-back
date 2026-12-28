@@ -20,6 +20,8 @@ import java.util.function.Supplier;
  * <p>«Confirmado» = hay un dato que lo prueba (código canjeado, venta creada desde el chat, pedido de la web, chat que
  * llegó de un anuncio). Lo demás es «probable»: solo coincide el celular y el plazo.</p>
  * <p>En venta en línea cada fila es una venta (el número de venta se repite entre fechas, por eso se usa el id).</p>
+ * <p>Una venta entra al periodo por su fecha de venta ({@code sale_date}), para que cuadre con Ventas en línea y el
+ * POS; si se registró otro día (pedido de la página confirmado después), su hora se toma como el mediodía de esa fecha.</p>
  * <p>Las tablas de WhatsApp guardan la hora del servidor y las ventas la de Guatemala: {@code :tz} las iguala.</p>
  */
 @Slf4j
@@ -57,21 +59,24 @@ public class WaOriginResultsService {
             WITH sales AS (
               SELECT 'KIOSCO' AS channel, CAST(s.id AS VARCHAR) AS sale_key, s.id AS sale_id,
                      COALESCE(s.sale_number, CAST(s.id AS VARCHAR)) AS sale_ref,
-                     COALESCE(s.sold_at, s.created_at, CAST(s.sale_date AS TIMESTAMP)) AS at, COALESCE(s.total_amount, 0) AS amount,
+                     CASE WHEN CAST(COALESCE(s.sold_at, s.created_at) AS DATE) = s.sale_date THEN COALESCE(s.sold_at, s.created_at)
+                          ELSE CAST(s.sale_date AS TIMESTAMP) + INTERVAL '12 hours' END AS at, COALESCE(s.total_amount, 0) AS amount,
                      RIGHT(REGEXP_REPLACE(COALESCE(s.phone, ''), '\\D', '', 'g'), 8) AS p8, CAST(NULL AS VARCHAR) AS network,
                      s.customer_name
                 FROM kiosk_sale s
                WHERE COALESCE(s.status, '') <> 'VOID' AND (:includeTest OR NOT COALESCE(s.test_sale, FALSE))
-                 AND s.sale_date >= CAST(:from AS DATE) - 1 AND s.sale_date <= CAST(:to AS DATE)
+                 AND s.sale_date >= CAST(:from AS DATE) AND s.sale_date < CAST(:to AS DATE)
               UNION ALL
               SELECT 'EN_LINEA', CAST(o.id AS VARCHAR), o.id, COALESCE(o.sale_number, CAST(o.id AS VARCHAR)),
-                     COALESCE(o.created_at, CAST(o.sale_date AS TIMESTAMP)), COALESCE(o.total_amount, 0),
+                     CASE WHEN CAST(o.created_at AS DATE) = o.sale_date THEN o.created_at
+                          ELSE CAST(o.sale_date AS TIMESTAMP) + INTERVAL '12 hours' END, COALESCE(o.total_amount, 0),
                      RIGHT(REGEXP_REPLACE(COALESCE(o.phone, ''), '\\D', '', 'g'), 8), o.social_network, o.customer_name
                 FROM online_sale o
                WHERE COALESCE(o.status, '') NOT IN ('ANULADA', 'CANCELADO')
-                 AND o.sale_date >= CAST(:from AS DATE) - 1 AND o.sale_date <= CAST(:to AS DATE)
+                 AND o.sale_date >= CAST(:from AS DATE) AND o.sale_date < CAST(:to AS DATE)
             ), period AS (
-              SELECT * FROM sales WHERE at >= :from AND at < :to
+              -- El periodo va por la fecha de la venta, igual que Ventas en línea y el POS; «at» solo ordena contra los mensajes.
+              SELECT * FROM sales
             ), msgs AS (
               SELECT %1$s AS p8,
                      CASE WHEN m.direction = 'IN' THEN 'IN' WHEN m.purpose = 'FACTURA' THEN 'FAC' ELSE 'RMK' END AS kind,
