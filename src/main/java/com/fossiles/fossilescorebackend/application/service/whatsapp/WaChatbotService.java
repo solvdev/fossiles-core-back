@@ -1165,6 +1165,10 @@ public class WaChatbotService {
             if (orderState != null) {
                 sb.append("\n\nPEDIDOS DE ESTE CLIENTE (estado real en el sistema):\n").append(orderState);
             }
+            String storeOrder = orders.storeOrderContext(contactId);
+            if (storeOrder != null) {
+                sb.append("\n\nPEDIDO DE LA PÁGINA POR CONFIRMAR (estado real en el sistema):\n").append(storeOrder);
+            }
             String ad = ads.contextFor(contactId, settings.getBool(WaSettingsService.AI_VISION_ENABLED));
             if (ad != null) {
                 sb.append("\n\nPUBLICACIÓN DE LA QUE LLEGÓ ESTE CLIENTE:\n").append(ad);

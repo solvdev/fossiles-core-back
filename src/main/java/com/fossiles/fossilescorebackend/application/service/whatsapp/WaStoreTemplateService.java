@@ -32,6 +32,14 @@ public class WaStoreTemplateService {
     public static final String DEFAULT_ORDER_TEXT = "¡Hola {{1}}! 👋 Recibimos tu pedido *{{2}}* en fossilescorp.com 🛍️\n\n"
             + "💳 Forma de pago: {{3}}\n\n"
             + "En breve te escribiremos por este medio para confirmarlo. ¡Gracias por tu compra! 🤎";
+    public static final String DEFAULT_ASK_CARD_TEXT = "¡Hola {{1}}! 👋 Recibimos tu pedido *{{2}}* en fossilescorp.com "
+            + "y tu pago con tarjeta por *{{3}}* 🛍️\n\n"
+            + "Para confirmarlo, respóndenos por aquí con el *número de autorización* que aparece en tu comprobante de pago 💳\n\n"
+            + "¡Gracias por tu compra! 🤎";
+    public static final String DEFAULT_ASK_COD_TEXT = "¡Hola {{1}}! 👋 Recibimos tu pedido *{{2}}* en fossilescorp.com "
+            + "con pago contra entrega por *{{3}}* 🛍️\n\n"
+            + "📍 Lo enviaremos a: {{4}}\n\n"
+            + "¿Nos confirmas que los datos están bien? Responde *SÍ* por aquí para confirmarlo ✅";
     public static final String DEFAULT_GUIDE_TEXT = "¡Hola {{1}}! 📦 Tu pedido *{{2}}* de Fossiles ya va en camino 🚚\n\n"
             + "🚛 Transporte: {{3}}\n"
             + "🔎 Número de guía: *{{4}}*\n\n"
@@ -57,6 +65,14 @@ public class WaStoreTemplateService {
                     WaSettingsService.STORE_ORDER_TEMPLATE_TEXT,
                     List.of("nombre", "número de pedido", "forma de pago"),
                     List.of("María", "W261221-C8102C99", "pago contra entrega")),
+            new Def("ASK_CARD", "Pedir el número de autorización", WaSettingsService.STORE_ASK_CARD_TEMPLATE,
+                    WaSettingsService.STORE_ASK_CARD_TEMPLATE_TEXT,
+                    List.of("nombre", "número de pedido", "total"),
+                    List.of("María", "W261221-C8102C99", "Q 334.00")),
+            new Def("ASK_COD", "Pedir que confirme su dirección", WaSettingsService.STORE_ASK_COD_TEMPLATE,
+                    WaSettingsService.STORE_ASK_COD_TEMPLATE_TEXT,
+                    List.of("nombre", "número de pedido", "total", "dirección de entrega"),
+                    List.of("María", "W261221-C8102C99", "Q 334.00", "11 calle 15-25 zona 3, Villa Nueva, Guatemala")),
             new Def("CONFIRMED", "Tu pedido ha sido confirmado", WaSettingsService.STORE_CONFIRMED_TEMPLATE,
                     WaSettingsService.STORE_CONFIRMED_TEMPLATE_TEXT,
                     List.of("nombre", "número de pedido"),
@@ -96,6 +112,12 @@ public class WaStoreTemplateService {
         String saved = settings.get(textSetting);
         if (saved != null && !saved.isBlank()) {
             return saved.trim();
+        }
+        if (WaSettingsService.STORE_ASK_CARD_TEMPLATE_TEXT.equals(textSetting)) {
+            return DEFAULT_ASK_CARD_TEXT;
+        }
+        if (WaSettingsService.STORE_ASK_COD_TEMPLATE_TEXT.equals(textSetting)) {
+            return DEFAULT_ASK_COD_TEXT;
         }
         if (WaSettingsService.STORE_UNPAID_TEMPLATE_TEXT.equals(textSetting)) {
             return DEFAULT_UNPAID_TEXT;
