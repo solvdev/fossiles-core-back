@@ -29,7 +29,8 @@ public class WaChatLabelService {
     private static final Set<String> COLORS = Set.of("gray", "green", "blue", "yellow", "red", "purple", "orange");
     /** Etiquetas que pone el sistema: no se pueden crear ni borrar a mano. */
     private static final Set<String> RESERVED = Set.of(WaStore.CH_VENTA_LINEA, WaStore.CH_KIOSCO, "SEGUIMIENTO",
-            "REQUIERE_ASESOR", "NO_WHATSAPP", "LIMITE_BOT", "PEDIDO_LISTO", "PRUEBA", "FACEBOOK", "INSTAGRAM");
+            "REQUIERE_ASESOR", "NO_WHATSAPP", "LIMITE_BOT", "PEDIDO_LISTO", "PRUEBA", "FACEBOOK", "INSTAGRAM", "ANUNCIO",
+            WaStore.TAG_BOT_CHAT, "VENTA_BOT", "REGLA_ASESORA", WaStore.TAG_HOMBRE, WaStore.TAG_MUJER);
 
     private final JdbcTemplate jdbc;
     private final WaAccessGuard guard;

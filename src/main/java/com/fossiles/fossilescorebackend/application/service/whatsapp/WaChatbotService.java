@@ -59,6 +59,7 @@ public class WaChatbotService {
     private final WaBotRuleService botRules;
     private final WaSocialClient social;
     private final WaPushService push;
+    private final WaAdService ads;
 
     // ------------------------------------------------------------------ entrada (webhook)
 
@@ -84,6 +85,39 @@ public class WaChatbotService {
         long contactId = store.upsertContact(phone, profileName, List.of(channel), null, null);
         store.touchInbound(contactId, channel);
         afterInbound(contactId, phone, channel, text, metaId, true, mediaUrl, mediaType);
+    }
+
+    /**
+     * El cliente llegó desde un anuncio o publicación de Meta (clic a WhatsApp). Se llama ANTES de guardar su mensaje:
+     * deja la tarjeta del anuncio en la conversación y lo etiqueta; el bot contesta al mensaje que viene después.
+     */
+    public void handleReferral(String phoneNumberId, String from, String profileName, WaAdService.Referral referral) {
+        String phone = WaPhone.normalize(from);
+        if (phone == null || referral == null) {
+            return;
+        }
+        String channel = channelFor(phoneNumberId);
+        long contactId = store.upsertContact(phone, profileName, List.of(channel), null, null);
+        saveReferral(contactId, phone, channel, "WHATSAPP", referral);
+    }
+
+    /** Igual, para Facebook Messenger e Instagram. */
+    public void handleSocialReferral(String platform, String userId, WaAdService.Referral referral) {
+        if (userId == null || userId.isBlank() || referral == null) {
+            return;
+        }
+        String address = WaSocialClient.address(platform, userId);
+        boolean isNew = jdbc.queryForList("SELECT id FROM wa_contact WHERE phone = ?", Long.class, address).isEmpty();
+        String tag = WaStore.CH_INSTAGRAM.equals(platform) ? "INSTAGRAM" : "FACEBOOK";
+        long contactId = store.upsertContact(address, isNew ? social.profileName(address) : null, List.of(tag), null, null);
+        store.setPlatform(contactId, platform, userId.trim());
+        saveReferral(contactId, address, platform, tag, referral);
+    }
+
+    private void saveReferral(long contactId, String address, String channel, String platform, WaAdService.Referral referral) {
+        String card = ads.register(contactId, platform, referral);
+        store.insertInboundAd(contactId, address, channel, WaAdService.describe(referral), card);
+        store.addTags(contactId, List.of("ANUNCIO"));
     }
 
     /**
@@ -784,6 +818,15 @@ public class WaChatbotService {
         return null;
     }
 
+    /** Imagen que llegó del lado del cliente en ese mensaje: su foto, o la miniatura del anuncio del que vino. */
+    private String customerImage(Map<String, Object> row) {
+        if (WaStore.T_IMAGE.equals(row.get("msg_type"))) {
+            String url = String.valueOf(row.get("template_params"));
+            return url.startsWith("https://") ? url : null;
+        }
+        return WaStore.T_AD.equals(row.get("msg_type")) ? ads.imageOf(row.get("template_params")) : null;
+    }
+
     private List<AiChatClient.AiMessage> historyFor(long contactId) {
         int max = Math.max(2, Math.min(40, settings.getInt(WaSettingsService.AI_MAX_HISTORY, 12)));
         List<AiChatClient.AiMessage> history = new ArrayList<>();
@@ -793,8 +836,7 @@ public class WaChatbotService {
         if (settings.getBool(WaSettingsService.AI_VISION_ENABLED)) {
             for (int i = thread.size() - 1; i >= 0 && visible.size() < MAX_CUSTOMER_PHOTOS; i--) {
                 Map<String, Object> row = thread.get(i);
-                if (WaStore.T_IMAGE.equals(row.get("msg_type")) && "IN".equals(row.get("direction"))
-                        && String.valueOf(row.get("template_params")).startsWith("https://")) {
+                if ("IN".equals(row.get("direction")) && customerImage(row) != null) {
                     visible.add(row);
                 }
             }
@@ -829,7 +871,7 @@ public class WaChatbotService {
             String body = String.valueOf(row.get("body"));
             String prefix = "NOTE".equals(row.get("msg_type")) ? "[Nota interna, el cliente no la vio] " : "";
             history.add(new AiChatClient.AiMessage(role, prefix + body,
-                    visible.contains(row) ? List.of(String.valueOf(row.get("template_params"))) : List.of()));
+                    visible.contains(row) ? List.of(customerImage(row)) : List.of()));
         }
         flushPhotos(history, photoNames);
         return history;
@@ -949,13 +991,21 @@ public class WaChatbotService {
             consultaste ese producto, no escribas el precio: la foto ya lo lleva en su leyenda.
             - FOTOS DE UNA VEZ: si el cliente pregunta por un producto, quiere verlo, pide opciones o un tipo de producto, \
             manda las fotos en esa misma respuesta. No preguntes «¿te mando la foto?».
-               Un producto que nombra: enviar_fotos. Opciones o «qué tienen de…»: mostrar_catalogo (para quién en «para»; \
-            estilo o color en «texto»). «Uno de cada uno» o varios tipos: mostrar_catalogo una vez por tipo con cantidad 2. \
+               Un producto que nombra: enviar_fotos (la foto de ESE producto, nada más). Un tipo de producto en \
+            general, sin nombre, estilo ni color («¿tienen bolsos?», «quiero ver billeteras», «qué cinchos hay»): \
+            enlace_categoria y le mandas el enlace de la página para que vea todos, en vez de un listado o muchas fotos. \
+            Si ya le diste el enlace y pide que le muestres algunos, o dice estilo, color o precio («billeteras cafés», \
+            «bolsos pequeños», «algo de menos de Q300»): mostrar_catalogo (para quién en «para»; estilo o color en \
+            «texto»). «Uno de cada uno» o varios tipos: mostrar_catalogo una vez por tipo con cantidad 2. \
             «Muéstrame más»: mostrar_catalogo con «omitir» los que ya vio. Colores de un producto: ver_colores. Un color \
             concreto («la Giorgio en café»): enviar_fotos con ese color. «¿Cómo es por dentro?», «por atrás», «más fotos»: \
             enviar_fotos con «lado» y el color del que están hablando.
             - Cada foto llega sola, en su propio mensaje, con nombre y precio, después de tu texto. Por eso tu texto es UNA \
             línea («Mira estas billeteras de dama 👇 ¿Cuál te gusta?») y no repite nombres, precios ni colores.
+            - ENLACES DE LA PÁGINA: solo los que te da enlace_categoria, copiados tal cual. Nunca inventes ni armes un \
+            enlace. Con el enlace tu texto es corto: «¡Claro! 👜 Aquí puedes ver todos nuestros bolsos de dama:» + el \
+            enlace en su propia línea + «¿Buscas algún estilo o color en especial?». Nunca escribas un listado de \
+            productos con nombres y precios: para eso está el enlace o las fotos.
             - Nunca digas «aquí van las fotos» o «te las mando» si en ESTA respuesta no usaste enviar_fotos, \
             mostrar_catalogo o ver_colores. Si dice que no le llegaron, vuelve a usar la herramienta.
             - Nunca hables de bodega, existencias, «se fabrica» o «bajo pedido»: todo se puede pedir. El tiempo de entrega \
@@ -966,8 +1016,12 @@ public class WaChatbotService {
             - PEDIDOS: cuando quiera comprar o pregunte qué datos necesitas, manda el FORMULARIO DE PEDIDO de abajo tal \
             cual, con el producto ya llenado si lo sabes. Cuando mande los datos, usa registrar_pedido con cada producto, \
             su color, talla (cinchos) y cantidad, y la forma de pago. Si te dice que falta algo, pídelo en una línea. Lo \
-            que le digas (confirmado, o que un asesor confirma el pago) sale SOLO del resultado de registrar_pedido. \
-            Nunca pidas números de tarjeta.
+            que le digas sale SOLO del resultado de registrar_pedido.
+            - PEDIDO REGISTRADO NO ES CONFIRMADO: tú solo registras el pedido. Quien lo confirma es un asesor, después \
+            de validar el número de boleta, de transferencia o de autorización del pago; cuando lo confirma, el sistema \
+            le avisa al cliente por este chat. Tú NUNCA digas «pedido confirmado», «pago recibido» ni «ya está en \
+            proceso» si PEDIDOS DE ESTE CLIENTE no dice CONFIRMADO. Si manda el número o la foto del comprobante, \
+            agradécele y dile que un asesor lo valida y le confirma. Nunca pidas números de tarjeta.
             - TEMAS DE LA TIENDA (tallas, términos, cuentas, garantía…): info_tienda, y responde corto.
             - Nunca escribas códigos de producto (B-14, FOSS-19…): son solo para las herramientas.
 
@@ -1104,6 +1158,14 @@ public class WaChatbotService {
             String crossSell = crossSellContext(contactId);
             if (crossSell != null) {
                 sb.append("\n\nOFERTA «COMBINA CON» QUE RECIBIÓ ESTE CLIENTE:\n").append(crossSell);
+            }
+            String orderState = orders.botContext(contactId);
+            if (orderState != null) {
+                sb.append("\n\nPEDIDOS DE ESTE CLIENTE (estado real en el sistema):\n").append(orderState);
+            }
+            String ad = ads.contextFor(contactId, settings.getBool(WaSettingsService.AI_VISION_ENABLED));
+            if (ad != null) {
+                sb.append("\n\nPUBLICACIÓN DE LA QUE LLEGÓ ESTE CLIENTE:\n").append(ad);
             }
             String codes = customerCodeContext(contactId);
             if (codes != null) {
