@@ -39,6 +39,7 @@ public class WaChatSaleService {
     static final Set<String> PAYMENT_METHODS = Set.of("CONTRA_ENTREGA", "CONTRA_ENTREGA_DEPOSITO", "TARJETA_PAGADO",
             "VISALINK_PAGADO", "VISALINK_PENDIENTE", "DEPOSITO_LISTO", "DEPOSITO_PENDIENTE");
     private static final Set<String> SOCIAL_NETWORKS = Set.of("WHATSAPP", "WHATSAPP_2", "FACEBOOK", "INSTAGRAM");
+    private static final Set<String> CARRIERS = Set.of("FORZA_DELIVERY", "GUATEX", "MOTORISTA");
     private static final int MAX_LINES = 30;
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -78,6 +79,8 @@ public class WaChatSaleService {
         private Boolean packaging;
         private BigDecimal shippingCost;
         private String socialNetwork;
+        /** Transporte del envío: FORZA_DELIVERY, GUATEX o MOTORISTA. */
+        private String shippingCarrier;
         private String salesperson;
         private String notes;
     }
@@ -203,6 +206,8 @@ public class WaChatSaleService {
                 .paymentMethod(form.getPaymentMethod())
                 .paymentAuthorization(blankToNull(form.getPaymentAuthorization()))
                 .invoiceTaxId(blankToNull(form.getNit()) == null ? "CF" : form.getNit().trim())
+                .shippingCarrier(form.getShippingCarrier() != null && CARRIERS.contains(form.getShippingCarrier())
+                        ? form.getShippingCarrier() : "FORZA_DELIVERY")
                 .socialNetwork(form.getSocialNetwork() != null && SOCIAL_NETWORKS.contains(form.getSocialNetwork())
                         ? form.getSocialNetwork() : defaultNetwork(contact))
                 .salesperson(blankToNull(form.getSalesperson()))
