@@ -70,6 +70,12 @@ public class WaChatbotService {
     /** Igual; mediaUrl = enlace ya guardado de la foto que mandó el cliente (null si es solo texto). */
     public void handleInbound(String phoneNumberId, String from, String profileName, String text, String metaId,
                               String mediaUrl) {
+        handleInbound(phoneNumberId, from, profileName, text, metaId, mediaUrl, WaStore.T_IMAGE);
+    }
+
+    /** Igual; mediaType = {@link WaStore#T_IMAGE} (foto) o {@link WaStore#T_AUDIO} (nota de voz, text ya trae la transcripción). */
+    public void handleInbound(String phoneNumberId, String from, String profileName, String text, String metaId,
+                              String mediaUrl, String mediaType) {
         String phone = WaPhone.normalize(from);
         if (phone == null || (metaId != null && store.inboundExists(metaId))) {
             return; // Meta reintenta webhooks: no duplicar
@@ -77,7 +83,7 @@ public class WaChatbotService {
         String channel = channelFor(phoneNumberId);
         long contactId = store.upsertContact(phone, profileName, List.of(channel), null, null);
         store.touchInbound(contactId, channel);
-        afterInbound(contactId, phone, channel, text, metaId, true, mediaUrl);
+        afterInbound(contactId, phone, channel, text, metaId, true, mediaUrl, mediaType);
     }
 
     /**
@@ -90,6 +96,11 @@ public class WaChatbotService {
     }
 
     public void handleSocialInbound(String platform, String userId, String text, String metaId, String mediaUrl) {
+        handleSocialInbound(platform, userId, text, metaId, mediaUrl, WaStore.T_IMAGE);
+    }
+
+    public void handleSocialInbound(String platform, String userId, String text, String metaId, String mediaUrl,
+                                    String mediaType) {
         if (userId == null || userId.isBlank() || (metaId != null && store.inboundExists(metaId))) {
             return;
         }
@@ -102,7 +113,7 @@ public class WaChatbotService {
         store.touchInbound(contactId, platform);
         boolean botHere = settings.getBool(WaStore.CH_INSTAGRAM.equals(platform)
                 ? WaSettingsService.INSTAGRAM_BOT : WaSettingsService.MESSENGER_BOT);
-        afterInbound(contactId, address, platform, text, metaId, botHere, mediaUrl);
+        afterInbound(contactId, address, platform, text, metaId, botHere, mediaUrl, mediaType);
     }
 
     /**
@@ -137,11 +148,11 @@ public class WaChatbotService {
 
     /** Lo común a WhatsApp, Messenger e Instagram después de guardar el contacto: baja, pausa y si el bot contesta. */
     private void afterInbound(long contactId, String phone, String channel, String text, String metaId, boolean botHere,
-                              String mediaUrl) {
+                              String mediaUrl, String mediaType) {
         String upper = text == null ? "" : text.trim().toUpperCase(Locale.ROOT);
         if (store.isBlocked(phone)) {
             // Bloqueado en el sistema (Meta puede seguir entregando si no aceptó el bloqueo): se guarda y nada más.
-            store.insertInbound(contactId, phone, channel, text, metaId, "OMITIDO", mediaUrl);
+            store.insertInbound(contactId, phone, channel, text, metaId, "OMITIDO", mediaUrl, mediaType);
             return;
         }
         if (OPT_OUT_WORDS.contains(upper)) {
@@ -163,10 +174,14 @@ public class WaChatbotService {
         boolean canReply = dispatch.blockReason(phone) == null && (chosen || dispatch.botAllowed(phone));
         String botState = settings.getBool(WaSettingsService.AI_ENABLED) && (botHere || chosen) && !paused && canReply
                 ? "PENDIENTE" : null;
-        long saved = store.insertInbound(contactId, phone, channel, text, metaId, botState, mediaUrl);
+        long saved = store.insertInbound(contactId, phone, channel, text, metaId, botState, mediaUrl, mediaType);
         if (saved > 0 && botState == null) {
             // El bot no va a contestar: se avisa a los teléfonos de los asesores.
-            push.notifyInbound(contactId, phone, text, mediaUrl != null);
+            boolean voice = WaStore.T_AUDIO.equals(mediaType);
+            String heard = text != null && text.startsWith(WaAudioService.HEARD_MARK)
+                    ? text.substring(WaAudioService.HEARD_MARK.length()).trim() : null;
+            push.notifyInbound(contactId, phone, voice ? "🎤 " + (heard == null ? "Audio" : heard) : text,
+                    mediaUrl != null && !voice);
         }
     }
 
@@ -286,6 +301,7 @@ public class WaChatbotService {
         // En Messenger / Instagram el «phone» es el id de la red: para pedidos y compras va el celular que dio el cliente.
         String sessionPhone = socialContact ? WaPhone.normalize((String) contact.get("customer_phone")) : phone;
         WaBotTools.Session session = new WaBotTools.Session(contactId, sessionPhone);
+        session.customerPhoto(lastCustomerPhoto(history));
         AiChatClient.AiResult result = chatChecked(system, history, session, WaAiUsageService.BOT);
         if (!result.ok()) {
             usage.record(WaAiUsageService.BOT, contactId, result);
@@ -697,13 +713,39 @@ public class WaChatbotService {
 
     // ------------------------------------------------------------------ contexto
 
+    /** Fotos del cliente que la IA ve de verdad en cada respuesta; las más viejas quedan solo como «envió una foto». */
+    static final int MAX_CUSTOMER_PHOTOS = 2;
+
+    /** Enlace de la última foto del cliente que va en el historial, o null. */
+    static String lastCustomerPhoto(List<AiChatClient.AiMessage> history) {
+        for (int i = history.size() - 1; i >= 0; i--) {
+            List<String> images = history.get(i).images();
+            if (!images.isEmpty()) {
+                return images.get(images.size() - 1);
+            }
+        }
+        return null;
+    }
+
     private List<AiChatClient.AiMessage> historyFor(long contactId) {
         int max = Math.max(2, Math.min(40, settings.getInt(WaSettingsService.AI_MAX_HISTORY, 12)));
         List<AiChatClient.AiMessage> history = new ArrayList<>();
+        List<Map<String, Object>> thread = store.recentThread(contactId, max);
+        // Con «ver fotos» encendido, las últimas fotos del cliente van a la IA como imagen.
+        Set<Map<String, Object>> visible = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        if (settings.getBool(WaSettingsService.AI_VISION_ENABLED)) {
+            for (int i = thread.size() - 1; i >= 0 && visible.size() < MAX_CUSTOMER_PHOTOS; i--) {
+                Map<String, Object> row = thread.get(i);
+                if (WaStore.T_IMAGE.equals(row.get("msg_type")) && "IN".equals(row.get("direction"))
+                        && String.valueOf(row.get("template_params")).startsWith("https://")) {
+                    visible.add(row);
+                }
+            }
+        }
         // Las fotos seguidas van en UNA línea corta con solo los nombres: así gastan menos tokens y la IA no copia
         // el formato de las leyendas (código, precio) en su respuesta.
         List<String> photoNames = new ArrayList<>();
-        for (Map<String, Object> row : store.recentThread(contactId, max)) {
+        for (Map<String, Object> row : thread) {
             boolean image = WaStore.T_IMAGE.equals(row.get("msg_type"));
             if (image && WaStore.P_CHATBOT.equals(row.get("purpose"))) {
                 photoNames.add(photoName(row.get("body")));
@@ -729,7 +771,8 @@ public class WaChatbotService {
             String role = "IN".equals(row.get("direction")) ? "user" : "assistant";
             String body = String.valueOf(row.get("body"));
             String prefix = "NOTE".equals(row.get("msg_type")) ? "[Nota interna, el cliente no la vio] " : "";
-            history.add(new AiChatClient.AiMessage(role, prefix + body));
+            history.add(new AiChatClient.AiMessage(role, prefix + body,
+                    visible.contains(row) ? List.of(String.valueOf(row.get("template_params"))) : List.of()));
         }
         flushPhotos(history, photoNames);
         return history;
@@ -962,6 +1005,28 @@ public class WaChatbotService {
                     sb.append(" [se manda solo al registrar un pedido]");
                 }
             }
+        }
+        if (settings.getBool(WaSettingsService.AI_AUDIO_ENABLED)) {
+            sb.append("\n\nAUDIOS DEL CLIENTE: un mensaje que empieza con «").append(WaAudioService.HEARD_MARK)
+                    .append("» es una nota de voz que el sistema ya pasó a texto. Contéstala igual que si la hubiera escrito, ")
+                    .append("sin decirle que fue un audio ni repetirle lo que dijo. La transcripción puede traer errores ")
+                    .append("(nombres de productos mal escritos): busca lo que más se parezca; si de plano no se entiende, ")
+                    .append("pídele en una línea que te lo escriba. «[El cliente envió un audio]» sin texto = no se pudo ")
+                    .append("escuchar: pídele que lo escriba. Tú solo contestas por escrito.");
+        }
+        if (settings.getBool(WaSettingsService.AI_VISION_ENABLED)) {
+            sb.append("\n\nFOTOS DEL CLIENTE: puedes ver las últimas fotos que manda. Según lo que sea:")
+                    .append("\n- Foto o captura de un producto (quiere ese, su precio o saber si lo tienen): usa ")
+                    .append("identificar_producto_de_foto con la categoría que ves. Nombra el modelo solo si la herramienta ")
+                    .append("dice que coincide; si solo hay parecidos, dilo así y manda sus fotos. Nunca des precio ni ")
+                    .append("nombre por lo que ves en la foto: salen de las herramientas. Si es de otra marca o algo que ")
+                    .append("no vendemos, ofrece lo más parecido.")
+                    .append("\n- Boleta de depósito, transferencia o comprobante de pago: tú no confirmas pagos. Agradece, ")
+                    .append("di que un asesor lo revisa y usa pasar_a_asesor.")
+                    .append("\n- Producto dañado o con defecto: sigue el caso de garantía y usa pasar_a_asesor.")
+                    .append("\n- Captura de su pedido, guía o factura: léela y ayúdale con pedidos_del_cliente.")
+                    .append("\n- Otra cosa (persona, meme, foto borrosa): pregúntale en una línea en qué le ayudas.")
+                    .append("\n«[El cliente envió una foto]» sin imagen adjunta es una foto vieja que ya no ves: no la describas.");
         }
         sb.append("\n\nHORARIOS Y GARANTÍA: tú (asistente de venta en línea) atiendes las 24 horas, todos los días. Las ")
                 .append("encargadas de los kioscos atienden de ").append(settings.get(WaSettingsService.KIOSK_HOURS).trim())

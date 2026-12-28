@@ -30,6 +30,7 @@ public class WaSocialInboundService {
     private final WaChatbotService chatbot;
     private final WaStore store;
     private final WaMediaService media;
+    private final WaAudioService audio;
 
     private final ScheduledExecutorService echoes = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "wa-social-echo");
@@ -98,8 +99,16 @@ public class WaSocialInboundService {
                 return;
             }
             boolean known = mid != null && store.inboundExists(mid);
-            chatbot.handleSocialInbound(platform, sender, messageText(message, "El cliente envió"), mid,
-                    known ? null : media.saveFromUrl(imageUrl(message)));
+            String text = messageText(message, "El cliente envió");
+            String voiceUrl = known ? null : attachmentUrl(message, "audio");
+            if (voiceUrl != null && message.path("text").asText("").isBlank()) {
+                // Nota de voz: se transcribe y el bot la contesta como si el cliente la hubiera escrito.
+                WaMediaService.Audio voice = media.saveAudioFromUrl(voiceUrl);
+                chatbot.handleSocialInbound(platform, sender, audio.describe(voice, text), mid,
+                        voice == null ? null : voice.url(), WaStore.T_AUDIO);
+                return;
+            }
+            chatbot.handleSocialInbound(platform, sender, text, mid, known ? null : media.saveFromUrl(imageUrl(message)));
             return;
         }
         JsonNode postback = event.path("postback");
@@ -124,8 +133,13 @@ public class WaSocialInboundService {
 
     /** Enlace de la primera foto adjunta (Meta lo da directo, pero vence), o null si el mensaje no trae foto. */
     static String imageUrl(JsonNode message) {
+        return attachmentUrl(message, "image");
+    }
+
+    /** Enlace del primer adjunto de ese tipo («image», «audio»), o null si no trae. */
+    static String attachmentUrl(JsonNode message, String type) {
         for (JsonNode att : message.path("attachments")) {
-            if ("image".equals(att.path("type").asText(""))) {
+            if (type.equals(att.path("type").asText(""))) {
                 String url = att.path("payload").path("url").asText("");
                 if (!url.isBlank()) {
                     return url;

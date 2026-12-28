@@ -2,6 +2,7 @@ package com.fossiles.fossilescorebackend.infrastructure.controller;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaAudioService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotTools;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaChatbotService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaMediaService;
@@ -46,6 +47,7 @@ public class WhatsAppWebhookController {
     private final WaBotTools botTools;
     private final WaSocialInboundService socialInbound;
     private final WaMediaService media;
+    private final WaAudioService audio;
 
     @GetMapping("/webhook")
     public ResponseEntity<String> verify(
@@ -103,10 +105,23 @@ public class WhatsAppWebhookController {
                         + ")] " + text;
             }
             String id = msg.path("id").asText(null);
-            // La foto se guarda antes (el enlace de Meta vence en minutos); si Meta reintenta el webhook no se baja otra vez.
-            String photo = "image".equals(msg.path("type").asText("")) && !(id != null && store.inboundExists(id))
-                    ? media.saveWhatsAppImage(msg.path("image").path("id").asText(null)) : null;
-            chatbot.handleInbound(phoneNumberId, msg.path("from").asText(), profileName, text, id, photo);
+            String type = msg.path("type").asText("");
+            // La foto o el audio se guardan antes (el enlace de Meta vence en minutos); si Meta reintenta el webhook no
+            // se bajan otra vez.
+            boolean fresh = !(id != null && store.inboundExists(id));
+            String mediaUrl = null;
+            String mediaType = null;
+            if ("image".equals(type) && fresh) {
+                mediaUrl = media.saveWhatsAppImage(msg.path("image").path("id").asText(null));
+                mediaType = WaStore.T_IMAGE;
+            } else if ("audio".equals(type) && fresh) {
+                // Nota de voz: se transcribe y el bot la contesta como si el cliente la hubiera escrito.
+                WaMediaService.Audio voice = media.saveWhatsAppAudio(msg.path("audio").path("id").asText(null));
+                text = audio.describe(voice, text);
+                mediaUrl = voice == null ? null : voice.url();
+                mediaType = WaStore.T_AUDIO;
+            }
+            chatbot.handleInbound(phoneNumberId, msg.path("from").asText(), profileName, text, id, mediaUrl, mediaType);
         }
         // Coexistencia (campo smb_message_echoes): lo que una asesora mandó desde la app de WhatsApp Business. Se guarda en
         // la conversación y el bot se calla en ese chat un rato para no contestar encima de ella.
