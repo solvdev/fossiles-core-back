@@ -152,6 +152,16 @@ public class WaSettingsService {
     /** Texto (borrador) de cada plantilla; vacío = el de fábrica. Va a Meta solo al mandarlo a aprobación. */
     public static final String STORE_ORDER_TEMPLATE_TEXT = "STORE_ORDER_TEMPLATE_TEXT";
     public static final String STORE_GUIDE_TEMPLATE_TEXT = "STORE_GUIDE_TEMPLATE_TEXT";
+    /**
+     * Al entrar el pedido, el bot le pide al cliente lo que falta para confirmarlo: con tarjeta, el número de
+     * autorización; contra entrega, que confirme su dirección. Encendido, sale en lugar de «recibimos tu pedido».
+     */
+    public static final String STORE_NOTIFY_ASK_CARD = "STORE_NOTIFY_ASK_CARD";
+    public static final String STORE_ASK_CARD_TEMPLATE = "STORE_ASK_CARD_TEMPLATE";
+    public static final String STORE_ASK_CARD_TEMPLATE_TEXT = "STORE_ASK_CARD_TEMPLATE_TEXT";
+    public static final String STORE_NOTIFY_ASK_COD = "STORE_NOTIFY_ASK_COD";
+    public static final String STORE_ASK_COD_TEMPLATE = "STORE_ASK_COD_TEMPLATE";
+    public static final String STORE_ASK_COD_TEMPLATE_TEXT = "STORE_ASK_COD_TEMPLATE_TEXT";
     /** Aviso «tu pedido ha sido confirmado», al confirmarlo venta en línea. */
     public static final String STORE_NOTIFY_CONFIRMED = "STORE_NOTIFY_CONFIRMED";
     public static final String STORE_CONFIRMED_TEMPLATE = "STORE_CONFIRMED_TEMPLATE";
@@ -328,6 +338,12 @@ public class WaSettingsService {
         DEFAULTS.put(STORE_TEMPLATE_LANG, "es");
         DEFAULTS.put(STORE_ORDER_TEMPLATE_TEXT, "");
         DEFAULTS.put(STORE_GUIDE_TEMPLATE_TEXT, "");
+        DEFAULTS.put(STORE_NOTIFY_ASK_CARD, "false");
+        DEFAULTS.put(STORE_ASK_CARD_TEMPLATE, "pedido_pide_autorizacion");
+        DEFAULTS.put(STORE_ASK_CARD_TEMPLATE_TEXT, "");
+        DEFAULTS.put(STORE_NOTIFY_ASK_COD, "false");
+        DEFAULTS.put(STORE_ASK_COD_TEMPLATE, "pedido_confirma_direccion");
+        DEFAULTS.put(STORE_ASK_COD_TEMPLATE_TEXT, "");
         DEFAULTS.put(STORE_NOTIFY_CONFIRMED, "false");
         DEFAULTS.put(STORE_CONFIRMED_TEMPLATE, "pedido_confirmado");
         DEFAULTS.put(STORE_CONFIRMED_TEMPLATE_TEXT, "");

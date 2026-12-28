@@ -136,6 +136,9 @@ public class StorePendingOrderService {
                 m.put("shipping", req.getShippingCost());
                 m.put("promotion", StoreOrderService.discountName(req));
                 m.put("items", lines(req.getItems()));
+                // Lo que el cliente ya contestó por WhatsApp; el asesor solo revisa y confirma.
+                m.putAll(notifier.customerReply(String.valueOf(row.get("store_order_id")),
+                        !StoreOrderService.isCashOnDelivery(req), req.getPaymentAuthorization()));
             } catch (Exception e) {
                 m.put("items", List.of());
             }
