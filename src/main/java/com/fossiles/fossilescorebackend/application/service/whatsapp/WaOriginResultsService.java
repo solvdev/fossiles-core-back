@@ -172,6 +172,11 @@ public class WaOriginResultsService {
                   FROM classified WHERE origin <> 'NINGUNO' GROUP BY 1, 2 ORDER BY 1, 2
                 """, p)));
 
+        out.put("daily", safe("por día", () -> named.queryForList(base + """
+                SELECT CAST(at AS DATE) AS day, origin, COUNT(*) AS sales, COALESCE(SUM(amount), 0) AS amount
+                  FROM classified WHERE origin <> 'NINGUNO' GROUP BY 1, 2 ORDER BY 1, 2
+                """, p)));
+
         out.put("products", safe("productos por origen", () -> named.queryForList(base + """
                 , lines AS (
                   SELECT 'KIOSCO' AS channel, CAST(i.kiosk_sale_id AS VARCHAR) AS sale_key, i.product_id,
