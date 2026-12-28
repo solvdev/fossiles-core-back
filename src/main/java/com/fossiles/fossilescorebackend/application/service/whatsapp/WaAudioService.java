@@ -14,6 +14,7 @@ import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -27,20 +28,22 @@ public class WaAudioService {
 
     /** Con esta marca empieza el texto de un audio transcrito, en la conversación y en lo que lee la IA. */
     public static final String HEARD_MARK = "[Audio del cliente]";
-    static final String MODEL = "gpt-4o-mini-transcribe";
-    static final String FALLBACK_MODEL = "whisper-1";
+    /** Del más preciso al más básico: si la cuenta no tiene uno, se intenta con el siguiente. */
+    static final List<String> MODELS = List.of("gpt-4o-transcribe", "gpt-4o-mini-transcribe", "whisper-1");
     /** Transcripciones más largas se cortan: una nota de voz de venta no necesita más. */
     private static final int MAX_CHARS = 1500;
     private static final String PURPOSE = "AUDIO";
 
     private final WaSettingsService settings;
     private final WaAiUsageService usage;
+    private final WaBotTools tools;
     private final ObjectMapper objectMapper;
     private final RestClient http;
 
-    public WaAudioService(WaSettingsService settings, WaAiUsageService usage, ObjectMapper objectMapper) {
+    public WaAudioService(WaSettingsService settings, WaAiUsageService usage, WaBotTools tools, ObjectMapper objectMapper) {
         this.settings = settings;
         this.usage = usage;
+        this.tools = tools;
         this.objectMapper = objectMapper;
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(8_000);
@@ -72,27 +75,29 @@ public class WaAudioService {
             log.warn("Audio: falta la llave de OpenAI para transcribir (Configuración > Asistente con IA).");
             return null;
         }
-        try {
-            return clean(call(key, MODEL, bytes, mime));
-        } catch (RestClientResponseException ex) {
-            if (ex.getStatusCode().value() != 400 && ex.getStatusCode().value() != 404) {
-                log.warn("Audio: OpenAI {} al transcribir: {}", ex.getStatusCode().value(), ex.getResponseBodyAsString());
-                return null;
-            }
-            // La cuenta no tiene el modelo nuevo: se intenta con el de siempre.
+        // Con las palabras de la tienda a la vista, la transcripción no inventa parecidas («vígpera» por «billetera»).
+        String hint = "Nota de voz de un cliente de Fossiles, tienda guatemalteca de artículos de cuero. Palabras que suele "
+                + "decir: " + tools.vocabulary() + ".";
+        for (String model : MODELS) {
             try {
-                return clean(call(key, FALLBACK_MODEL, bytes, mime));
-            } catch (Exception again) {
-                log.warn("Audio: no se pudo transcribir: {}", again.getMessage());
+                return clean(call(key, model, bytes, mime, hint));
+            } catch (RestClientResponseException ex) {
+                int status = ex.getStatusCode().value();
+                if (status != 400 && status != 403 && status != 404) {
+                    log.warn("Audio: OpenAI {} al transcribir: {}", status, ex.getResponseBodyAsString());
+                    return null;
+                }
+                // La cuenta no tiene este modelo (o no acepta el formato): se intenta con el siguiente.
+                log.warn("Audio: {} no pudo transcribir ({}): {}", model, status, ex.getResponseBodyAsString());
+            } catch (Exception ex) {
+                log.warn("Audio: no se pudo transcribir: {}", ex.getMessage());
                 return null;
             }
-        } catch (Exception ex) {
-            log.warn("Audio: no se pudo transcribir: {}", ex.getMessage());
-            return null;
         }
+        return null;
     }
 
-    private String call(String key, String model, byte[] bytes, String mime) throws Exception {
+    private String call(String key, String model, byte[] bytes, String mime, String hint) throws Exception {
         String name = "audio" + WaMediaService.audioExtension(mime);
         HttpHeaders fileHeaders = new HttpHeaders();
         fileHeaders.setContentType(MediaType.parseMediaType(mime == null || mime.isBlank() ? "audio/ogg" : mime));
@@ -105,6 +110,7 @@ public class WaAudioService {
         }, fileHeaders));
         form.add("model", model);
         form.add("language", "es");
+        form.add("prompt", hint);
         form.add("response_format", "json");
         String response = http.post().uri(AiChatClient.OPENAI_BASE + "/audio/transcriptions")
                 .header("Authorization", "Bearer " + key)

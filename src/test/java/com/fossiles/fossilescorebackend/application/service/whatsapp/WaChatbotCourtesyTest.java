@@ -53,4 +53,24 @@ class WaChatbotCourtesyTest {
                 "C: Gracias", "B: ¡Con mucho gusto! 😊", "C: [El cliente envió una foto]")));
         assertFalse(WaChatbotService.courtesyAlreadyAnswered(chat("C: Gracias")));
     }
+
+    @Test
+    void stickerYEmojiSueltoNoSeContestan() {
+        assertTrue(WaChatbotService.nothingToAnswer(chat(
+                "C: la quiero en café", "B: Aquí tienes la Billetera Giorgio en café 👇", "C: [El cliente envió un sticker]")));
+        assertTrue(WaChatbotService.nothingToAnswer(chat(
+                "C: la quiero en café", "B: Si quieres ver más fotos, ¡dímelo! 😊", "C: 🤯")));
+        assertTrue(WaChatbotService.nothingToAnswer(chat(
+                "C: hola", "B: ¿Confirmo tu pedido?", "C: [El cliente envió un sticker]")));
+        assertTrue(WaChatbotService.nothingToAnswer(chat(
+                "C: hola", "B: ¡Con gusto!", "C: [Reaccionó con 👍]")));
+    }
+
+    @Test
+    void emojiTrasPreguntaOPrimerMensajeSiSeAtiende() {
+        assertFalse(WaChatbotService.nothingToAnswer(chat("C: hola", "B: ¿Confirmo tu pedido?", "C: 👍")));
+        assertFalse(WaChatbotService.nothingToAnswer(chat("C: [El cliente envió un sticker]")));
+        assertFalse(WaChatbotService.nothingToAnswer(chat("C: hola", "B: ¡Con gusto!", "C: 👍\nya hice el depósito")));
+        assertFalse(WaChatbotService.nothingToAnswer(chat("C: hola", "B: ¡Con gusto!", "C: [El cliente envió una foto]")));
+    }
 }
