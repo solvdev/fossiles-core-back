@@ -950,6 +950,43 @@ public class WaBotTools {
         }
     }
 
+    private volatile String vocabulary;
+    private volatile long vocabularyAt;
+    private static final String FIXED_WORDS = "billetera, cincho, bolso, bolsa, mariconera, manos libres, llavero, "
+            + "tarjetero, monedero, cuero, hebilla, reversible, casual, talla, café, negro, gena, coñac, tostado, whisky, "
+            + "contra entrega, depósito, transferencia, VisaLink, Guatex, Forza, kiosco, garantía";
+
+    /**
+     * Palabras de la tienda para quien transcribe las notas de voz: categorías y nombres de los estilos que el bot
+     * ofrece (Giorgio, Aldo, Adriano…). Se arma del catálogo y se guarda 10 minutos.
+     */
+    public String vocabulary() {
+        String cached = vocabulary;
+        if (cached != null && System.currentTimeMillis() - vocabularyAt < BRANDS_TTL_MS) {
+            return cached;
+        }
+        Set<String> words = new LinkedHashSet<>();
+        try {
+            List<String> names = jdbc.queryForList("SELECT DISTINCT " + pname() + " FROM product p "
+                    + "JOIN product_category c ON c.id = p.category_id WHERE " + active(), String.class);
+            Set<String> seen = new LinkedHashSet<>();
+            for (String name : names) {
+                for (String w : (name == null ? "" : name).split("[^\\p{L}]+")) {
+                    // Las palabras cortas (de, con, para) y los códigos no ayudan a quien transcribe.
+                    if (w.length() >= 4 && seen.add(w.toLowerCase(Locale.ROOT)) && words.size() < 250) {
+                        words.add(titleCase(w));
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            log.debug("Chatbot: no se pudo armar el vocabulario del catálogo: {}", ex.getMessage());
+        }
+        String out = FIXED_WORDS + (words.isEmpty() ? "" : ", " + String.join(", ", words));
+        vocabulary = out;
+        vocabularyAt = System.currentTimeMillis();
+        return out;
+    }
+
     /** Categorías que el bot ofrece hoy, para el prompt: «cinchos, billeteras para caballero y dama, manos libres…». */
     String categoriesForPrompt() {
         try {
