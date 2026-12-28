@@ -2,6 +2,7 @@ package com.fossiles.fossilescorebackend.infrastructure.controller;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fossiles.fossilescorebackend.application.service.whatsapp.WaAdService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaAudioService;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaBotTools;
 import com.fossiles.fossilescorebackend.application.service.whatsapp.WaChatbotService;
@@ -114,6 +115,11 @@ public class WhatsAppWebhookController {
             // La foto o el audio se guardan antes (el enlace de Meta vence en minutos); si Meta reintenta el webhook no
             // se bajan otra vez.
             boolean fresh = !(id != null && store.inboundExists(id));
+            if (fresh && msg.has("referral")) {
+                // Llegó desde un anuncio o publicación con botón de WhatsApp: la tarjeta va antes de su mensaje.
+                chatbot.handleReferral(phoneNumberId, msg.path("from").asText(), profileName,
+                        WaAdService.fromWhatsApp(msg.path("referral")));
+            }
             String mediaUrl = null;
             String mediaType = null;
             if ("image".equals(type) && fresh) {
