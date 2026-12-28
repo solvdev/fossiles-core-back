@@ -43,6 +43,8 @@ public class WaStore {
     public static final String T_IMAGE = "IMAGE";
     /** Nota de voz del cliente: el enlace guardado va en template_params y la transcripción (si hubo) en body. */
     public static final String T_AUDIO = "AUDIO";
+    /** El cliente llegó desde un anuncio o publicación de Meta: la tarjeta (JSON) va en template_params. */
+    public static final String T_AD = "ANUNCIO";
     /** Menú con fotos del chatbot: una imagen generada; template_params guarda su receta (JSON) y body la leyenda. */
     public static final String T_MENU = "MENU";
     /** Catálogo nativo de WhatsApp (product_list); template_params guarda sus productos como receta de menú. */
@@ -553,6 +555,13 @@ public class WaStore {
         Map<String, Object> keys = kh.getKeys();
         Object id = keys != null ? keys.get("id") : null;
         return id instanceof Number n ? n.longValue() : 0L;
+    }
+
+    /** Tarjeta del anuncio del que llegó el cliente; va justo antes de su mensaje y el bot no la contesta por sí sola. */
+    public void insertInboundAd(long contactId, String phone, String channel, String body, String cardJson) {
+        jdbc.update("INSERT INTO wa_message (contact_id, phone, direction, channel, purpose, msg_type, template_params, body, "
+                        + "status, scheduled_at, created_at) VALUES (?, ?, 'IN', ?, ?, ?, ?, ?, 'RECIBIDO', ?, ?)",
+                contactId, phone, channel, P_INBOUND, T_AD, cardJson, body, now(), now());
     }
 
     public void setBotState(long contactId, String fromState, String toState) {

@@ -43,6 +43,7 @@ public class WhatsAppAdminController {
     private final WaCampaignService campaigns;
     private final WaAccessGuard guard;
     private final WaInfoTopicService infoTopics;
+    private final com.fossiles.fossilescorebackend.application.service.whatsapp.WaAdService ads;
     private final WaBotDocumentService botDocuments;
     private final WaProductPhotoService productPhotos;
     private final WaBotTools botTools;
@@ -155,6 +156,18 @@ public class WhatsAppAdminController {
     public ResponseEntity<Void> deleteInfoTopic(@PathVariable long id) throws BusinessException {
         infoTopics.delete(id);
         return ResponseEntity.noContent().build();
+    }
+
+    // --- anuncios de Meta que traen clientes al chat
+    @GetMapping("/ads")
+    public ResponseEntity<Map<String, Object>> ads() throws BusinessException {
+        return ResponseEntity.ok(ads.list());
+    }
+
+    @PutMapping("/ads/{id}")
+    public ResponseEntity<Map<String, Object>> updateAd(@PathVariable long id, @RequestBody Map<String, Object> body)
+            throws BusinessException {
+        return ResponseEntity.ok(ads.update(id, body));
     }
 
     // --- documentos del bot (preguntas frecuentes y habilidades)
