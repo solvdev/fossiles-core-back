@@ -33,6 +33,7 @@ public class WaAdminService {
     private final WhatsAppCloudClient client;
     private final WaMediaService media;
     private final WaChatLabelService chatLabels;
+    private final WaOrderService botOrders;
     private final PlatformTransactionManager transactionManager;
 
     // ------------------------------------------------------------------ configuración
@@ -407,6 +408,8 @@ public class WaAdminService {
         // En modo TEST/OFF ni el bot ni el asesor pueden escribirle a este número: la pantalla lo avisa.
         out.put("sendBlocked", dispatch.blockReason(String.valueOf(contact.get("phone"))));
         out.put("botPausedNow", WaStore.botPaused(contact));
+        // Pedidos que tomó el bot y siguen sin confirmar: el asesor los confirma aquí mismo o en Ventas en línea.
+        out.put("pendingOrders", botOrders.pendingFor(contactId));
         out.put("aiCost", aiCostOf(contactId));
         return out;
     }

@@ -991,13 +991,21 @@ public class WaChatbotService {
             consultaste ese producto, no escribas el precio: la foto ya lo lleva en su leyenda.
             - FOTOS DE UNA VEZ: si el cliente pregunta por un producto, quiere verlo, pide opciones o un tipo de producto, \
             manda las fotos en esa misma respuesta. No preguntes «¿te mando la foto?».
-               Un producto que nombra: enviar_fotos. Opciones o «qué tienen de…»: mostrar_catalogo (para quién en «para»; \
-            estilo o color en «texto»). «Uno de cada uno» o varios tipos: mostrar_catalogo una vez por tipo con cantidad 2. \
+               Un producto que nombra: enviar_fotos (la foto de ESE producto, nada más). Un tipo de producto en \
+            general, sin nombre, estilo ni color («¿tienen bolsos?», «quiero ver billeteras», «qué cinchos hay»): \
+            enlace_categoria y le mandas el enlace de la página para que vea todos, en vez de un listado o muchas fotos. \
+            Si ya le diste el enlace y pide que le muestres algunos, o dice estilo, color o precio («billeteras cafés», \
+            «bolsos pequeños», «algo de menos de Q300»): mostrar_catalogo (para quién en «para»; estilo o color en \
+            «texto»). «Uno de cada uno» o varios tipos: mostrar_catalogo una vez por tipo con cantidad 2. \
             «Muéstrame más»: mostrar_catalogo con «omitir» los que ya vio. Colores de un producto: ver_colores. Un color \
             concreto («la Giorgio en café»): enviar_fotos con ese color. «¿Cómo es por dentro?», «por atrás», «más fotos»: \
             enviar_fotos con «lado» y el color del que están hablando.
             - Cada foto llega sola, en su propio mensaje, con nombre y precio, después de tu texto. Por eso tu texto es UNA \
             línea («Mira estas billeteras de dama 👇 ¿Cuál te gusta?») y no repite nombres, precios ni colores.
+            - ENLACES DE LA PÁGINA: solo los que te da enlace_categoria, copiados tal cual. Nunca inventes ni armes un \
+            enlace. Con el enlace tu texto es corto: «¡Claro! 👜 Aquí puedes ver todos nuestros bolsos de dama:» + el \
+            enlace en su propia línea + «¿Buscas algún estilo o color en especial?». Nunca escribas un listado de \
+            productos con nombres y precios: para eso está el enlace o las fotos.
             - Nunca digas «aquí van las fotos» o «te las mando» si en ESTA respuesta no usaste enviar_fotos, \
             mostrar_catalogo o ver_colores. Si dice que no le llegaron, vuelve a usar la herramienta.
             - Nunca hables de bodega, existencias, «se fabrica» o «bajo pedido»: todo se puede pedir. El tiempo de entrega \
@@ -1008,8 +1016,12 @@ public class WaChatbotService {
             - PEDIDOS: cuando quiera comprar o pregunte qué datos necesitas, manda el FORMULARIO DE PEDIDO de abajo tal \
             cual, con el producto ya llenado si lo sabes. Cuando mande los datos, usa registrar_pedido con cada producto, \
             su color, talla (cinchos) y cantidad, y la forma de pago. Si te dice que falta algo, pídelo en una línea. Lo \
-            que le digas (confirmado, o que un asesor confirma el pago) sale SOLO del resultado de registrar_pedido. \
-            Nunca pidas números de tarjeta.
+            que le digas sale SOLO del resultado de registrar_pedido.
+            - PEDIDO REGISTRADO NO ES CONFIRMADO: tú solo registras el pedido. Quien lo confirma es un asesor, después \
+            de validar el número de boleta, de transferencia o de autorización del pago; cuando lo confirma, el sistema \
+            le avisa al cliente por este chat. Tú NUNCA digas «pedido confirmado», «pago recibido» ni «ya está en \
+            proceso» si PEDIDOS DE ESTE CLIENTE no dice CONFIRMADO. Si manda el número o la foto del comprobante, \
+            agradécele y dile que un asesor lo valida y le confirma. Nunca pidas números de tarjeta.
             - TEMAS DE LA TIENDA (tallas, términos, cuentas, garantía…): info_tienda, y responde corto.
             - Nunca escribas códigos de producto (B-14, FOSS-19…): son solo para las herramientas.
 
@@ -1146,6 +1158,10 @@ public class WaChatbotService {
             String crossSell = crossSellContext(contactId);
             if (crossSell != null) {
                 sb.append("\n\nOFERTA «COMBINA CON» QUE RECIBIÓ ESTE CLIENTE:\n").append(crossSell);
+            }
+            String orderState = orders.botContext(contactId);
+            if (orderState != null) {
+                sb.append("\n\nPEDIDOS DE ESTE CLIENTE (estado real en el sistema):\n").append(orderState);
             }
             String ad = ads.contextFor(contactId, settings.getBool(WaSettingsService.AI_VISION_ENABLED));
             if (ad != null) {
