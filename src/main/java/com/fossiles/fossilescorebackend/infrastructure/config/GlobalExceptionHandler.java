@@ -17,6 +17,8 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.RequestAttributes;
+import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.server.ResponseStatusException;
@@ -67,8 +69,21 @@ public class GlobalExceptionHandler {
         errors.put("timestamp", LocalDateTime.now());
         errors.put("status", HttpStatus.BAD_REQUEST.value());
         errors.put("message", ex.getMessage());
-        
+        rememberRejection(ex.getMessage());
+
         return new ResponseEntity<>(errors, HttpStatus.BAD_REQUEST);
+    }
+
+    /** Deja el motivo en la petición para que la bitácora de actividad lo guarde junto al intento. */
+    private static void rememberRejection(String message) {
+        try {
+            if (message != null && RequestContextHolder.getRequestAttributes() != null) {
+                RequestContextHolder.getRequestAttributes().setAttribute(
+                        UserActivityFilter.REJECTION_MESSAGE_ATTRIBUTE, message, RequestAttributes.SCOPE_REQUEST);
+            }
+        } catch (RuntimeException ignored) {
+            // La bitácora es accesoria: nunca debe cambiar la respuesta de error.
+        }
     }
 
     @ExceptionHandler(AccessDeniedException.class)
@@ -103,6 +118,7 @@ public class GlobalExceptionHandler {
         errors.put("timestamp", LocalDateTime.now());
         errors.put("status", status.value());
         errors.put("message", message);
+        rememberRejection(message);
         return new ResponseEntity<>(errors, status);
     }
 

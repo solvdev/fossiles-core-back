@@ -35,6 +35,7 @@ import com.fossiles.fossilescorebackend.infrastructure.persistence.ProductionPla
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.*;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.*;
 import com.fossiles.fossilescorebackend.infrastructure.util.CinchoProductUtils;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.TaskEventEntity;
 import com.fossiles.fossilescorebackend.infrastructure.util.GuatemalaDateTime;
 import com.fossiles.fossilescorebackend.infrastructure.util.ProductionOrderItemQuantityHelper;
 import com.fossiles.fossilescorebackend.infrastructure.util.ProductionOrderPlanPriority;
@@ -1339,6 +1340,12 @@ public class TaskController {
 
         item.setTaskId(targetTaskId);
         taskItemRepository.save(item);
+        // Rastro para el historial de la orden: la tarea de origen puede borrarse más abajo.
+        taskWorkflowService.record(targetTaskId, TaskEventEntity.ITEM_MOVED, null,
+                descripcionItem(item) + " llegó desde " + sourceTask.getCode()
+                        + (sourceTask.getDesk() != null ? " (mesa " + sourceTask.getDesk() + ")" : " (sin mesa)")
+                        + (targetDesk != null ? " a la mesa " + targetDesk : " a la bandeja sin mesa"),
+                GuatemalaDateTime.now());
 
         TaskResponse sourceResponse = null;
         Long sourceDeletedId = null;

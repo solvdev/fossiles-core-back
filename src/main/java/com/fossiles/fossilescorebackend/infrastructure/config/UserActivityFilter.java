@@ -23,6 +23,9 @@ public class UserActivityFilter extends OncePerRequestFilter {
     private final UserActivityService userActivityService;
     private final JwtUtil jwtUtil;
 
+    /** Atributo de la petición donde el manejador de errores deja el mensaje que vio el usuario. */
+    public static final String REJECTION_MESSAGE_ATTRIBUTE = "activity.rejectionMessage";
+
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
             throws ServletException, IOException {
@@ -61,7 +64,9 @@ public class UserActivityFilter extends OncePerRequestFilter {
                     String method = request.getMethod();
                     String ip = extractClientIp(request);
                     String userAgent = request.getHeader("User-Agent");
-                    userActivityService.recordActivity(username, method, path, ip, userAgent);
+                    Object rejection = request.getAttribute(REJECTION_MESSAGE_ATTRIBUTE);
+                    userActivityService.recordActivity(username, method, path, ip, userAgent,
+                            response.getStatus(), rejection != null ? rejection.toString() : null);
                 }
             }
         } catch (Exception e) {
