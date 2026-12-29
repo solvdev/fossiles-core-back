@@ -174,6 +174,9 @@ public class WaSettingsService {
     /** Recordatorio a quien dejó el pedido sin terminar: lo manda una persona desde «Sin terminar», no sale solo. */
     public static final String STORE_UNPAID_TEMPLATE = "STORE_UNPAID_TEMPLATE";
     public static final String STORE_UNPAID_TEMPLATE_TEXT = "STORE_UNPAID_TEMPLATE_TEXT";
+    /** Recordatorio manual a quien pidió por el chat y no ha mandado su boleta, transferencia o autorización. */
+    public static final String STORE_ASK_PAY_TEMPLATE = "STORE_ASK_PAY_TEMPLATE";
+    public static final String STORE_ASK_PAY_TEMPLATE_TEXT = "STORE_ASK_PAY_TEMPLATE_TEXT";
     /** Correo «tu pedido fue cancelado»: al descartarlo antes de confirmar o al cancelar/anular la venta. */
     public static final String STORE_EMAIL_CANCELLED = "STORE_EMAIL_CANCELLED";
     /** Correos al cliente de la tienda (salen por el SMTP de Core y quedan en store_email_log). */
@@ -356,6 +359,8 @@ public class WaSettingsService {
         DEFAULTS.put(STORE_CANCELLED_TEMPLATE_TEXT, "");
         DEFAULTS.put(STORE_UNPAID_TEMPLATE, "pedido_sin_terminar");
         DEFAULTS.put(STORE_UNPAID_TEMPLATE_TEXT, "");
+        DEFAULTS.put(STORE_ASK_PAY_TEMPLATE, "pedido_pide_boleta");
+        DEFAULTS.put(STORE_ASK_PAY_TEMPLATE_TEXT, "");
         DEFAULTS.put(STORE_EMAIL_CANCELLED, "false");
         DEFAULTS.put(STORE_EMAIL_ORDER, "false");
         DEFAULTS.put(STORE_EMAIL_GUIDE, "false");
