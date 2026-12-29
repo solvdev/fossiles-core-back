@@ -33,6 +33,12 @@ public class WaStoreOrderNotifier {
     public static final String P_CONFIRMED = "CONFIRMADO_WEB";
     public static final String P_CANCELLED = "CANCELADO_WEB";
     public static final String P_UNPAID = "SIN_TERMINAR_WEB";
+    public static final String P_INVOICE = "FACTURA_LINEA";
+    /** Dónde se ve una factura FEL certificada; el identificador va al final (botón de la plantilla). */
+    static final String INVOICE_URL = "https://report.feel.com.gt/ingfacereport/ingfacereport_documento?uuid=";
+    static final String INVOICE_TEXT = "¡Hola {{1}}! 🧾 Aquí está la factura electrónica de tu compra en *Fossiles*.\n\n"
+            + "🧾 *Factura:* {{2}}\n💰 *Total:* {{3}}\n\n"
+            + "👉 Toca el botón para verla, descargarla o imprimirla.\n\n¡Gracias por tu compra! 🤎";
     static final String SOURCE_UNPAID = "STORE_ABANDONED";
     static final String SOURCE_ORDER = "STORE_ORDER";
     static final String SOURCE_SALE = "ONLINE_SALE";
@@ -279,6 +285,12 @@ public class WaStoreOrderNotifier {
             if (settings.getBool(WaSettingsService.STORE_NOTIFY_CANCELLED)) {
                 enqueueCancelled();
             }
+            if (settings.getBool(WaSettingsService.STORE_NOTIFY_INVOICE)) {
+                int queued = enqueueInvoices();
+                if (queued > 0) {
+                    log.info("Venta en línea: {} facturas en cola para WhatsApp", queued);
+                }
+            }
         } catch (Exception e) {
             log.warn("Tienda: no se pudieron programar los avisos de la tienda: {}", e.getMessage());
         }
@@ -380,6 +392,52 @@ public class WaStoreOrderNotifier {
                     .body(WaStoreTemplateService.render(
                             WaStoreTemplateService.text(settings, WaSettingsService.STORE_GUIDE_TEMPLATE_TEXT),
                             List.of(name, orderId, com.fossiles.fossilescorebackend.application.service.store.StoreEmailService.carrierName(carrier), guide)))
+                    .sourceType(SOURCE_SALE).sourceId(((Number) row.get("id")).longValue())
+                    .build());
+            queued++;
+        }
+        return queued;
+    }
+
+    // ─── Factura electrónica ────────────────────────────────────────
+
+    /**
+     * Ventas en línea (de cualquier origen) a las que se les acaba de certificar la factura FEL y todavía no se les
+     * mandó por WhatsApp. Va como plantilla con botón «Ver factura»; si Meta no la tiene aprobada y el cliente escribió
+     * hace menos de 24 h, sale como mensaje normal con el mismo botón. Devuelve cuántas puso en cola.
+     */
+    public int enqueueInvoices() throws Exception {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT s.id, s.customer_name, s.phone, i.fel_uuid, i.fel_serie, i.fel_numero, i.total_amount "
+                        + "FROM online_sale s JOIN tax_invoice i ON i.id = s.invoice_id "
+                        + "WHERE i.fel_uuid IS NOT NULL AND TRIM(i.fel_uuid) <> '' AND i.fel_void_uuid IS NULL "
+                        + "AND i.status <> 'VOID' AND i.fel_certified_at >= ? "
+                        + "AND NOT EXISTS (SELECT 1 FROM wa_message m WHERE m.source_type = ? AND m.source_id = s.id AND m.purpose = ?) "
+                        + "ORDER BY s.id LIMIT 50",
+                Timestamp.valueOf(LocalDateTime.now().minusDays(GUIDE_DAYS)), SOURCE_SALE, P_INVOICE);
+        int queued = 0;
+        for (Map<String, Object> row : rows) {
+            String phone = WaPhone.normalize((String) row.get("phone"));
+            Long contactId = phone == null ? null : contact(phone, (String) row.get("customer_name"));
+            if (contactId == null) {
+                continue;
+            }
+            String uuid = row.get("fel_uuid").toString().trim();
+            String serie = row.get("fel_serie") == null ? "" : row.get("fel_serie").toString().trim();
+            String numero = row.get("fel_numero") == null ? "" : row.get("fel_numero").toString().trim();
+            String number = serie.isEmpty() ? numero : numero.isEmpty() ? serie : serie + "-" + numero;
+            List<String> body = List.of(firstName((String) row.get("customer_name")), number.isEmpty() ? uuid : number,
+                    row.get("total_amount") instanceof BigDecimal total ? WaKioskRemarketingService.money(total) : "");
+            List<String> params = new ArrayList<>(body);
+            params.add(WhatsAppCloudClient.BUTTON_PREFIX + INVOICE_URL
+                    + java.net.URLEncoder.encode(uuid, java.nio.charset.StandardCharsets.UTF_8));
+            store.enqueue(WaStore.Draft.builder()
+                    .contactId(contactId).phone(phone)
+                    .channel(WaStore.CH_VENTA_LINEA).purpose(P_INVOICE).msgType("TEMPLATE")
+                    .templateName(settings.get(WaSettingsService.STORE_INVOICE_TEMPLATE))
+                    .templateLang(settings.get(WaSettingsService.STORE_TEMPLATE_LANG))
+                    .templateParams(mapper.writeValueAsString(params))
+                    .body(WaStoreTemplateService.render(INVOICE_TEXT, body))
                     .sourceType(SOURCE_SALE).sourceId(((Number) row.get("id")).longValue())
                     .build());
             queued++;

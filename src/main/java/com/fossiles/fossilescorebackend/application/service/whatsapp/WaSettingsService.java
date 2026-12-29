@@ -181,6 +181,9 @@ public class WaSettingsService {
     public static final String STORE_EMAIL_GUIDE = "STORE_EMAIL_GUIDE";
     /** Correo con la factura electrónica, solo a quien la pidió con NIT. */
     public static final String STORE_EMAIL_INVOICE = "STORE_EMAIL_INVOICE";
+    /** WhatsApp con la factura al emitir la FEL de una venta en línea (plantilla, o texto si escribió hace menos de 24 h). */
+    public static final String STORE_NOTIFY_INVOICE = "STORE_NOTIFY_INVOICE";
+    public static final String STORE_INVOICE_TEMPLATE = "STORE_INVOICE_TEMPLATE";
     /** Buzón de salida propio de la tienda (p. ej. pedidos@…), aparte del correo de avisos internos de Core. */
     public static final String STORE_SMTP_HOST = "STORE_SMTP_HOST";
     public static final String STORE_SMTP_PORT = "STORE_SMTP_PORT";
@@ -357,6 +360,8 @@ public class WaSettingsService {
         DEFAULTS.put(STORE_EMAIL_ORDER, "false");
         DEFAULTS.put(STORE_EMAIL_GUIDE, "false");
         DEFAULTS.put(STORE_EMAIL_INVOICE, "false");
+        DEFAULTS.put(STORE_NOTIFY_INVOICE, "true");
+        DEFAULTS.put(STORE_INVOICE_TEMPLATE, "factura_en_linea");
         DEFAULTS.put(STORE_SMTP_HOST, "");
         DEFAULTS.put(STORE_SMTP_PORT, "465");
         DEFAULTS.put(STORE_SMTP_USER, "");
