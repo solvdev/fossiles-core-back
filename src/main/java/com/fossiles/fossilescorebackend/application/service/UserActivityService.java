@@ -38,6 +38,17 @@ public class UserActivityService {
     @Async
     @Transactional
     public void recordActivity(String username, String httpMethod, String requestPath, String ipAddress, String userAgent) {
+        recordActivity(username, httpMethod, requestPath, ipAddress, userAgent, null, null);
+    }
+
+    /**
+     * Igual, guardando además el resultado: {@code statusCode} y, si el sistema rechazó la acción,
+     * el mensaje que vio el usuario. De ahí sale el historial de una orden.
+     */
+    @Async
+    @Transactional
+    public void recordActivity(String username, String httpMethod, String requestPath, String ipAddress,
+                               String userAgent, Integer statusCode, String errorMessage) {
         if (username == null || username.isBlank() || "anonymousUser".equalsIgnoreCase(username)) {
             return;
         }
@@ -81,6 +92,9 @@ public class UserActivityService {
                     .requestPath(safePath)
                     .ipAddress(safeIp)
                     .userAgent(safeUserAgent)
+                    .statusCode(statusCode)
+                    .errorMessage(errorMessage != null && errorMessage.length() > 500
+                            ? errorMessage.substring(0, 500) : errorMessage)
                     .createdAt(now)
                     .build();
 

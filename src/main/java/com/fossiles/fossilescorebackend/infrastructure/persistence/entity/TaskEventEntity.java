@@ -27,6 +27,8 @@ public class TaskEventEntity {
     public static final String ITEMS_ADDED = "ITEMS_ADDED";
     public static final String DELAY_MARKED = "DELAY_MARKED";
     public static final String DELAY_FORGIVEN = "DELAY_FORGIVEN";
+    /** Una pieza llegó a esta tarea desde otra (la tarea de origen puede haberse borrado). */
+    public static final String ITEM_MOVED = "ITEM_MOVED";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

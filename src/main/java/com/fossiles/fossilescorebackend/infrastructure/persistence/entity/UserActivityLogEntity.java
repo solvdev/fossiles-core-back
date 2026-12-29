@@ -42,6 +42,14 @@ public class UserActivityLogEntity {
     @Column(name = "user_agent", length = 255)
     private String userAgent;
 
+    /** Código HTTP con que respondió la petición. Null en registros anteriores al historial de órdenes. */
+    @Column(name = "status_code")
+    private Integer statusCode;
+
+    /** Motivo cuando el sistema rechazó la acción (mensaje que vio el usuario). */
+    @Column(name = "error_message", length = 500)
+    private String errorMessage;
+
     @Column(name = "created_at", nullable = false)
     @Builder.Default
     private LocalDateTime createdAt = LocalDateTime.now();
