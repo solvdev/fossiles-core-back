@@ -361,6 +361,8 @@ public class WaOrderService {
                 .packaging(order.giftWrap())
                 .paymentMethod(paymentMethod)
                 .paymentAuthorization(reference)
+                // Envío en 0 = va junto con un pedido anterior sin despachar: que la venta no le ponga Q30/Q15.
+                .shippingCost(order.shipping() != null && order.shipping().signum() == 0 ? java.math.BigDecimal.ZERO : null)
                 .invoiceTaxId(order.nit() == null || order.nit().isBlank() ? "CF" : order.nit())
                 .email(order.email())
                 .socialNetwork(channel.isEmpty() ? "WHATSAPP" : channel)

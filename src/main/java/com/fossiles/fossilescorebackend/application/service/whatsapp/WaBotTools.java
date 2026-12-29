@@ -62,6 +62,11 @@ public class WaBotTools {
     /** Diferido: KioskPosService ya depende de servicios de WhatsApp. */
     private final ObjectProvider<KioskPosService> kioskPos;
 
+    /** Qué hacer cuando el producto no tiene foto: decirlo y mostrar parecidos, no prometerla ni repetir lo mismo. */
+    private static final String NO_PHOTO_HINT = " Dile claro al cliente que de ese modelo todavía no tienes foto (sin «mira», «aquí tienes» ni 👇) y, en esta "
+                    + "misma respuesta, muéstrale modelos parecidos que sí tienen foto con mostrar_catalogo de esa categoría "
+                    + "(con el color si ya lo dijo). No repitas solo precio y colores.";
+
     private volatile List<String> brands;
     private volatile String brandRegex;
     private volatile long brandsLoadedAt;
@@ -71,6 +76,8 @@ public class WaBotTools {
         final Long contactId;
         final String phone;
         final List<Photo> photos = new ArrayList<>();
+        /** Textos fijos que salen solos después de la respuesta (p. ej. las cuentas para el depósito), tal cual. */
+        final List<String> followUps = new ArrayList<>();
         final List<Map<String, Object>> trace = new ArrayList<>();
         boolean handoff;
         String handoffReason;
@@ -116,6 +123,10 @@ public class WaBotTools {
 
         public List<Photo> photos() {
             return photos;
+        }
+
+        public List<String> followUps() {
+            return followUps;
         }
 
         public List<Map<String, Object>> trace() {
@@ -243,7 +254,8 @@ public class WaBotTools {
                 new AiChatClient.ToolDef("ver_colores",
                         "Colores de un producto: manda la foto de cada color que ya esté cargada, cada una en su propio "
                                 + "mensaje (si ninguno tiene, la foto de referencia). Úsala cuando pregunten «¿en qué colores "
-                                + "viene?» o elijan un producto de los que le mostraste.",
+                                + "viene?» o elijan un producto de los que le mostraste. NO la uses si el cliente ya dijo qué "
+                                + "color quiere: para eso es enviar_fotos con ese color (solo ese).",
                         schema(Map.of("producto", prop("string", "Nombre como lo dice el cliente o código.")),
                                 List.of("producto"))),
                 new AiChatClient.ToolDef("formas_pago_y_envio",
@@ -269,8 +281,8 @@ public class WaBotTools {
                 new AiChatClient.ToolDef("cotizar",
                         "Calcula cuánto le sale al cliente: precio de cada producto (con descuento si tiene), la promoción "
                                 + "de venta en línea vigente si aplica, subtotal, envío "
-                                + "más común y total aproximado. Úsala cuando pregunte «cuánto sería todo» o antes de registrar "
-                                + "un pedido.",
+                                + "más común y total aproximado. Si el cliente tiene un pedido que todavía no se despacha, no "
+                                + "suma otro envío. Úsala cuando pregunte «cuánto sería todo» o antes de registrar un pedido.",
                         schema(Map.of("productos", Map.of("type", "array", "description", "Productos y cantidades.",
                                 "items", Map.of("type", "object", "properties", Map.of(
                                         "producto", prop("string", "Nombre o código."),
@@ -292,7 +304,9 @@ public class WaBotTools {
                         "Registra el pedido cuando el cliente ya decidió y te dio sus datos. El pedido queda REGISTRADO, "
                                 + "no confirmado: lo confirma un asesor (en depósito y VisaLink, cuando valida el número del "
                                 + "pago) y el sistema le avisa al cliente. Si falta un dato, color o talla, te dice qué "
-                                + "preguntar. Lo que le digas al cliente sale del resultado.",
+                                + "preguntar. Lo que le digas al cliente sale del resultado. Si el cliente tiene un pedido "
+                                + "que todavía no se despacha, lo nuevo va en ese mismo envío sin cobrar otro, y el nombre, "
+                                + "la dirección, el NIT y la forma de pago que no mandes se toman de ese pedido.",
                         schema(Map.ofEntries(
                                 Map.entry("nombre", prop("string", "Nombre completo de quien recibe.")),
                                 Map.entry("productos", Map.of("type", "array", "description",
@@ -317,8 +331,10 @@ public class WaBotTools {
                                         "enum", List.of("CONTRA_ENTREGA", "DEPOSITO", "VISALINK"),
                                         "description", "Contra entrega (efectivo al recibir), depósito/transferencia o tarjeta por VisaLink.")),
                                 Map.entry("empaque_regalo", prop("string", "Sí o No.")),
+                                Map.entry("envio_aparte", prop("boolean",
+                                        "true solo si el cliente pide que esto NO vaya junto con su pedido anterior (otra dirección u otra persona).")),
                                 Map.entry("notas", prop("string", "Cualquier otro detalle."))),
-                                List.of("nombre", "productos", "direccion", "forma_pago"))),
+                                List.of("productos"))),
                 new AiChatClient.ToolDef("info_tienda",
                         "Texto y fotos de un tema de la tienda (los temas están en TEMAS DE LA TIENDA: guía de tallas, "
                                 + "términos y condiciones, cuentas para depósito…). Las fotos del tema se mandan solas después "
@@ -349,7 +365,7 @@ public class WaBotTools {
                 case "buscar_kioscos" -> kiosks(text(args, "lugar"), firstText(args, "producto", "codigo"));
                 case "pedidos_del_cliente" -> customerOrders(session);
                 case "promociones_vigentes" -> promotions();
-                case "cotizar" -> quote(firstNode(args, "productos", "producto"));
+                case "cotizar" -> quote(session, firstNode(args, "productos", "producto"));
                 case "recomendar" -> recommend(firstText(args, "producto", "codigo", "nombre"));
                 case "mas_vendidos" -> bestSellers(text(args, "categoria"), text(args, "para"));
                 case "registrar_pedido" -> registerOrder(session, args);
@@ -606,7 +622,7 @@ public class WaBotTools {
             session.photos.add(new Photo(String.valueOf(first.get("code")), general, photoCaption(name, null, price)));
             sb.append(" Se enviará la foto de referencia del producto (todavía no hay fotos por color).");
         } else {
-            sb.append(" No hay fotos cargadas; no prometas fotos.");
+            sb.append(" No hay fotos cargadas.").append(NO_PHOTO_HINT);
         }
         return sb.append(" Tu texto va antes de la foto: una o dos líneas con nombre, precio y los colores UNA sola vez, y ")
                 .append("una pregunta.").append(rules).toString();
@@ -1311,7 +1327,7 @@ public class WaBotTools {
         }
         if (!missing.isEmpty()) {
             sb.append(sb.length() > 0 ? " " : "").append("Sin foto: ").append(String.join(", ", missing))
-                    .append(". No prometas esas fotos; ofrece que un asesor las consiga.");
+                    .append(".").append(NO_PHOTO_HINT);
         }
         if (moreSides) {
             sb.append(" Hay más fotos de otros lados: puedes ofrecerle verlo por dentro o por atrás (enviar_fotos con «lado»).");
@@ -1816,7 +1832,7 @@ public class WaBotTools {
     /** Más de esto ya es compra por mayor: precio y tiempo los da un asesor. */
     static final int BIG_ORDER_UNITS = 20;
 
-    String quote(JsonNode items) {
+    String quote(Session session, JsonNode items) {
         List<String[]> wanted = new ArrayList<>();
         if (items != null && items.isArray()) {
             for (JsonNode it : items) {
@@ -1918,12 +1934,18 @@ public class WaBotTools {
                             : " (aplica comprando por este chat" + paymentNote(promoPayment) + "; con otra forma de pago no aplica, díselo)");
             subtotal = withPromo;
         }
-        if (shipping != null) {
+        Map<String, Object> open = openOnlineOrder(session == null ? null : session.phone);
+        if (open != null) {
+            sb.append("\nEnvío: Q 0.00. El cliente tiene el pedido n.º ").append(open.get("sale_number"))
+                    .append(" que todavía no se despacha: esto va en ESE MISMO ENVÍO y NO se cobra otro. Díselo así.")
+                    .append("\nTotal de lo que agrega: ").append(money(subtotal));
+        } else if (shipping != null) {
             sb.append("\nEnvío más común: ").append(money(shipping)).append("\nTotal aproximado: ")
                     .append(money(subtotal.add(shipping)));
         }
         sb.append(approx ? "\n(El precio exacto depende del modelo/color que elija.)" : "")
-                .append("\nEl asesor confirma el total final y el costo de envío al cerrar.");
+                .append(open != null ? "\nEl asesor confirma el total final al cerrar."
+                        : "\nEl asesor confirma el total final y el costo de envío al cerrar.");
         for (String p : problems) {
             sb.append("\n").append(p);
         }
@@ -2070,6 +2092,11 @@ public class WaBotTools {
     }
 
     String registerOrder(Session session, JsonNode args) {
+        // Pedido anterior sin despachar: lo nuevo va en ese mismo envío (sin cobrar otro) y con sus mismos datos.
+        Map<String, Object> open = args.path("envio_aparte").asBoolean(false) ? null : openOnlineOrder(session.phone);
+        if (open != null) {
+            args = withOpenOrderData(args, open);
+        }
         String payment = paymentOf(text(args, "forma_pago"));
         List<String> problems = new ArrayList<>();
         List<BotOrderItem> items = resolveOrderItems(args.path("productos"), problems);
@@ -2147,14 +2174,19 @@ public class WaBotTools {
         for (BotOrderItem it : items) {
             net = net.add(it.unitPrice().multiply(BigDecimal.valueOf(it.quantity())));
         }
-        BigDecimal shipping = "CONTRA_ENTREGA".equals(payment) ? new BigDecimal("30.00") : new BigDecimal("15.00");
+        BigDecimal shipping = open != null ? BigDecimal.ZERO
+                : "CONTRA_ENTREGA".equals(payment) ? new BigDecimal("30.00") : new BigDecimal("15.00");
+        String shipNote = open != null ? "sin otro envío: va junto con su pedido n.º " + open.get("sale_number")
+                + ", que todavía no se despacha; díselo" : "envío incluido";
         String gift = text(args, "empaque_regalo");
         session.orderDraft = new BotOrder(payment, text(args, "nombre"), text(args, "direccion"), text(args, "departamento"),
                 text(args, "indicaciones"), phone1, phone2, nit.nit(),
                 text(args, "correo"), gift != null && WaChatbotService.plain(gift).startsWith("s"), text(args, "notas"),
                 items, net, shipping, nit.name(), nit.status(), promo == null ? null : promo.name(),
                 promo == null ? null : promo.discount());
-        fields.put("Total", money(net.add(shipping)) + " (productos " + money(net) + " + envío " + money(shipping) + ")");
+        fields.put("Total", open != null
+                ? money(net) + " (sin otro envío: va junto con la venta n.º " + open.get("sale_number") + ")"
+                : money(net.add(shipping)) + " (productos " + money(net) + " + envío " + money(shipping) + ")");
         boolean live = settings.botOrdersLive(session.contactId);
         boolean confirmedNow = "CONTRA_ENTREGA".equals(payment) && live;
         StringBuilder summary = new StringBuilder(confirmedNow
@@ -2169,23 +2201,36 @@ public class WaBotTools {
         }
         session.order = summary.toString();
         String total = money(net.add(shipping));
+        Object sentTopicId = null;
         StringBuilder out;
         if (confirmedNow) {
             // Contra entrega: tampoco se confirma solo; un asesor lo revisa en Ventas en línea o en el chat.
-            out = new StringBuilder("Pedido REGISTRADO contra entrega, TODAVÍA NO CONFIRMADO. Total " + total + " (envío "
-                    + "incluido), se paga en efectivo al recibir. Dile en una o dos líneas que ya quedó registrado con lo "
+            out = new StringBuilder("Pedido REGISTRADO contra entrega, TODAVÍA NO CONFIRMADO. Total " + total + " ("
+                    + shipNote + "), se paga en efectivo al recibir. Dile en una o dos líneas que ya quedó registrado con lo "
                     + "que pidió y que un asesor lo revisa y le confirma por este chat. NO digas «confirmado». No lo pases "
                     + "a asesor.");
         } else {
             session.handoff = true;
             session.handoffReason = "Pedido por confirmar pago";
+            // Depósito o transferencia: las cuentas (texto y foto del tema de la tienda) salen solas, sin esperar al asesor.
+            Map<String, Object> accounts = "DEPOSITO".equals(payment) ? accountsTopic() : null;
+            if (accounts != null) {
+                sentTopicId = accounts.get("id");
+                if (accounts.get("body") != null && !String.valueOf(accounts.get("body")).isBlank()) {
+                    session.followUps.add(String.valueOf(accounts.get("body")).trim());
+                }
+                queueTopicImages(session, accounts);
+            }
             String how = switch (payment) {
-                case "DEPOSITO" -> "le manda los datos para el depósito o transferencia";
+                case "DEPOSITO" -> accounts != null
+                        ? "valida el pago; las cuentas para el depósito o transferencia YA se le mandan solas en el mensaje "
+                        + "que sigue (texto y foto): dile que ahí abajo van, NO las copies ni digas que un asesor se las manda. El asesor lo confirma"
+                        : "le manda los datos para el depósito o transferencia";
                 case "VISALINK" -> "le manda el enlace de VisaLink para pagar con tarjeta";
                 default -> "lo confirma";
             };
             String proof = "VISALINK".equals(payment) ? "el comprobante del pago" : "el número de boleta o de transferencia";
-            out = new StringBuilder("Pedido REGISTRADO por " + total + " (envío incluido), TODAVÍA NO CONFIRMADO. Un asesor "
+            out = new StringBuilder("Pedido REGISTRADO por " + total + " (" + shipNote + "), TODAVÍA NO CONFIRMADO. Un asesor "
                     + how + " por este chat. Cuando pague, que mande aquí " + proof + ": el asesor lo valida y hasta "
                     + "entonces el pedido queda confirmado. Díselo al cliente en una o dos líneas y agradécele. NO digas "
                     + "«confirmado» ni «pago recibido».");
@@ -2195,7 +2240,7 @@ public class WaBotTools {
                     .append(money(promo.discount())).append("); menciónasela.");
         }
         for (Map<String, Object> topic : infoTopics.activeTopics()) {
-            if (Boolean.TRUE.equals(topic.get("send_on_order"))) {
+            if (Boolean.TRUE.equals(topic.get("send_on_order")) && !java.util.Objects.equals(topic.get("id"), sentTopicId)) {
                 int queued = queueTopicImages(session, topic);
                 out.append("\nSe le manda también «").append(topic.get("title")).append("»");
                 if (queued > 0) {
@@ -2300,6 +2345,68 @@ public class WaBotTools {
             "VISALINK", "Tarjeta por VisaLink");
 
     /** CONTRA_ENTREGA, DEPOSITO, VISALINK o null si no se entiende. */
+    /** Días hacia atrás en que un pedido sin despachar todavía cuenta para mandar algo más en el mismo envío. */
+    private static final int OPEN_ORDER_DAYS = 30;
+
+    /**
+     * El pedido en línea más reciente de este número que todavía no sale (sin despachar ni anular). Mientras exista, lo
+     * que el cliente agregue va en ese mismo envío y no se le cobra otro. null si no tiene o ya se despachó.
+     */
+    Map<String, Object> openOnlineOrder(String phone) {
+        String digits = phone == null ? "" : phone.replaceAll("\\D", "");
+        if (digits.length() < 8) {
+            return null;
+        }
+        String last8 = "%" + digits.substring(digits.length() - 8);
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList("SELECT sale_number, customer_name, address, invoice_tax_id, "
+                    + "email, payment_method, phone2 FROM online_sale WHERE dispatched_at IS NULL "
+                    + "AND status IN ('PENDIENTE', 'EN_PRODUCCION', 'PRODUCIDO') AND sale_date >= ? "
+                    + "AND (REGEXP_REPLACE(COALESCE(phone, ''), '\\D', '', 'g') LIKE ? "
+                    + "OR REGEXP_REPLACE(COALESCE(phone2, ''), '\\D', '', 'g') LIKE ?) ORDER BY sale_date DESC, id DESC LIMIT 1",
+                    Timestamp.valueOf(LocalDateTime.now().minusDays(OPEN_ORDER_DAYS)), last8, last8);
+            return rows.isEmpty() ? null : rows.get(0);
+        } catch (Exception ex) {
+            log.warn("No se pudo buscar el pedido sin despachar de {}: {}", last8, ex.getMessage());
+            return null;
+        }
+    }
+
+    /** Para el prompt: si el cliente tiene un pedido sin despachar, lo que agregue no paga otro envío. null si no tiene. */
+    public String openOrderContext(String phone) {
+        Map<String, Object> open = openOnlineOrder(phone);
+        if (open == null) {
+            return null;
+        }
+        return "Tiene la venta en línea n.º " + open.get("sale_number") + " que TODAVÍA NO SE DESPACHA. Si quiere agregar "
+                + "otro producto, va en ese mismo envío y NO se le cobra otro envío: no le mandes el formulario ni le pidas "
+                + "otra vez nombre, dirección, NIT o forma de pago (son los de ese pedido); confirma producto y color y usa "
+                + "registrar_pedido solo con lo nuevo. Solo si pide que vaya a otra dirección se cobra envío aparte "
+                + "(envio_aparte=true y sus datos).";
+    }
+
+    /** Completa lo que el cliente no repitió con los datos del pedido que todavía no se despacha y deja la nota para bodega. */
+    private JsonNode withOpenOrderData(JsonNode args, Map<String, Object> open) {
+        com.fasterxml.jackson.databind.node.ObjectNode a = args != null && args.isObject()
+                ? ((com.fasterxml.jackson.databind.node.ObjectNode) args).deepCopy() : objectMapper.createObjectNode();
+        String pay = String.valueOf(open.get("payment_method"));
+        Map<String, Object> defaults = new LinkedHashMap<>();
+        defaults.put("nombre", open.get("customer_name"));
+        defaults.put("direccion", open.get("address"));
+        defaults.put("nit", open.get("invoice_tax_id"));
+        defaults.put("correo", open.get("email"));
+        defaults.put("telefono2", open.get("phone2"));
+        defaults.put("forma_pago", pay.startsWith("CONTRA") ? "CONTRA_ENTREGA" : pay.startsWith("VISA") || pay.startsWith("TARJETA") ? "VISALINK" : "DEPOSITO");
+        defaults.forEach((k, v) -> {
+            if (text(a, k) == null && v != null && !String.valueOf(v).isBlank()) {
+                a.put(k, String.valueOf(v));
+            }
+        });
+        String note = "MISMO ENVÍO que la venta n.º " + open.get("sale_number") + " (sin despachar): mandar junto, no se cobra otro envío";
+        a.put("notas", text(a, "notas") == null ? note : note + ". " + text(a, "notas"));
+        return a;
+    }
+
     static String paymentOf(String raw) {
         if (raw == null) {
             return null;
@@ -2455,6 +2562,16 @@ public class WaBotTools {
                     .append(" de este tema después de tu respuesta; no las describas.)");
         }
         return sb.toString();
+    }
+
+    /** El tema de la tienda con las cuentas bancarias (título con «cuenta»); null si no hay uno activo. */
+    private Map<String, Object> accountsTopic() {
+        for (Map<String, Object> topic : infoTopics.activeTopics()) {
+            if (WaChatbotService.plain(String.valueOf(topic.get("title"))).contains("cuenta")) {
+                return topic;
+            }
+        }
+        return null;
     }
 
     private int queueTopicImages(Session session, Map<String, Object> topic) {
