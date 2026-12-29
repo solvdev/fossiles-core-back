@@ -269,8 +269,8 @@ public class WaBotTools {
                 new AiChatClient.ToolDef("cotizar",
                         "Calcula cuánto le sale al cliente: precio de cada producto (con descuento si tiene), la promoción "
                                 + "de venta en línea vigente si aplica, subtotal, envío "
-                                + "más común y total aproximado. Úsala cuando pregunte «cuánto sería todo» o antes de registrar "
-                                + "un pedido.",
+                                + "más común y total aproximado. Si el cliente tiene un pedido que todavía no se despacha, no "
+                                + "suma otro envío. Úsala cuando pregunte «cuánto sería todo» o antes de registrar un pedido.",
                         schema(Map.of("productos", Map.of("type", "array", "description", "Productos y cantidades.",
                                 "items", Map.of("type", "object", "properties", Map.of(
                                         "producto", prop("string", "Nombre o código."),
@@ -292,7 +292,9 @@ public class WaBotTools {
                         "Registra el pedido cuando el cliente ya decidió y te dio sus datos. El pedido queda REGISTRADO, "
                                 + "no confirmado: lo confirma un asesor (en depósito y VisaLink, cuando valida el número del "
                                 + "pago) y el sistema le avisa al cliente. Si falta un dato, color o talla, te dice qué "
-                                + "preguntar. Lo que le digas al cliente sale del resultado.",
+                                + "preguntar. Lo que le digas al cliente sale del resultado. Si el cliente tiene un pedido "
+                                + "que todavía no se despacha, lo nuevo va en ese mismo envío sin cobrar otro, y el nombre, "
+                                + "la dirección, el NIT y la forma de pago que no mandes se toman de ese pedido.",
                         schema(Map.ofEntries(
                                 Map.entry("nombre", prop("string", "Nombre completo de quien recibe.")),
                                 Map.entry("productos", Map.of("type", "array", "description",
@@ -317,8 +319,10 @@ public class WaBotTools {
                                         "enum", List.of("CONTRA_ENTREGA", "DEPOSITO", "VISALINK"),
                                         "description", "Contra entrega (efectivo al recibir), depósito/transferencia o tarjeta por VisaLink.")),
                                 Map.entry("empaque_regalo", prop("string", "Sí o No.")),
+                                Map.entry("envio_aparte", prop("boolean",
+                                        "true solo si el cliente pide que esto NO vaya junto con su pedido anterior (otra dirección u otra persona).")),
                                 Map.entry("notas", prop("string", "Cualquier otro detalle."))),
-                                List.of("nombre", "productos", "direccion", "forma_pago"))),
+                                List.of("productos"))),
                 new AiChatClient.ToolDef("info_tienda",
                         "Texto y fotos de un tema de la tienda (los temas están en TEMAS DE LA TIENDA: guía de tallas, "
                                 + "términos y condiciones, cuentas para depósito…). Las fotos del tema se mandan solas después "
@@ -349,7 +353,7 @@ public class WaBotTools {
                 case "buscar_kioscos" -> kiosks(text(args, "lugar"), firstText(args, "producto", "codigo"));
                 case "pedidos_del_cliente" -> customerOrders(session);
                 case "promociones_vigentes" -> promotions();
-                case "cotizar" -> quote(firstNode(args, "productos", "producto"));
+                case "cotizar" -> quote(session, firstNode(args, "productos", "producto"));
                 case "recomendar" -> recommend(firstText(args, "producto", "codigo", "nombre"));
                 case "mas_vendidos" -> bestSellers(text(args, "categoria"), text(args, "para"));
                 case "registrar_pedido" -> registerOrder(session, args);
@@ -1816,7 +1820,7 @@ public class WaBotTools {
     /** Más de esto ya es compra por mayor: precio y tiempo los da un asesor. */
     static final int BIG_ORDER_UNITS = 20;
 
-    String quote(JsonNode items) {
+    String quote(Session session, JsonNode items) {
         List<String[]> wanted = new ArrayList<>();
         if (items != null && items.isArray()) {
             for (JsonNode it : items) {
@@ -1918,12 +1922,18 @@ public class WaBotTools {
                             : " (aplica comprando por este chat" + paymentNote(promoPayment) + "; con otra forma de pago no aplica, díselo)");
             subtotal = withPromo;
         }
-        if (shipping != null) {
+        Map<String, Object> open = openOnlineOrder(session == null ? null : session.phone);
+        if (open != null) {
+            sb.append("\nEnvío: Q 0.00. El cliente tiene el pedido n.º ").append(open.get("sale_number"))
+                    .append(" que todavía no se despacha: esto va en ESE MISMO ENVÍO y NO se cobra otro. Díselo así.")
+                    .append("\nTotal de lo que agrega: ").append(money(subtotal));
+        } else if (shipping != null) {
             sb.append("\nEnvío más común: ").append(money(shipping)).append("\nTotal aproximado: ")
                     .append(money(subtotal.add(shipping)));
         }
         sb.append(approx ? "\n(El precio exacto depende del modelo/color que elija.)" : "")
-                .append("\nEl asesor confirma el total final y el costo de envío al cerrar.");
+                .append(open != null ? "\nEl asesor confirma el total final al cerrar."
+                        : "\nEl asesor confirma el total final y el costo de envío al cerrar.");
         for (String p : problems) {
             sb.append("\n").append(p);
         }
@@ -2070,6 +2080,11 @@ public class WaBotTools {
     }
 
     String registerOrder(Session session, JsonNode args) {
+        // Pedido anterior sin despachar: lo nuevo va en ese mismo envío (sin cobrar otro) y con sus mismos datos.
+        Map<String, Object> open = args.path("envio_aparte").asBoolean(false) ? null : openOnlineOrder(session.phone);
+        if (open != null) {
+            args = withOpenOrderData(args, open);
+        }
         String payment = paymentOf(text(args, "forma_pago"));
         List<String> problems = new ArrayList<>();
         List<BotOrderItem> items = resolveOrderItems(args.path("productos"), problems);
@@ -2147,14 +2162,19 @@ public class WaBotTools {
         for (BotOrderItem it : items) {
             net = net.add(it.unitPrice().multiply(BigDecimal.valueOf(it.quantity())));
         }
-        BigDecimal shipping = "CONTRA_ENTREGA".equals(payment) ? new BigDecimal("30.00") : new BigDecimal("15.00");
+        BigDecimal shipping = open != null ? BigDecimal.ZERO
+                : "CONTRA_ENTREGA".equals(payment) ? new BigDecimal("30.00") : new BigDecimal("15.00");
+        String shipNote = open != null ? "sin otro envío: va junto con su pedido n.º " + open.get("sale_number")
+                + ", que todavía no se despacha; díselo" : "envío incluido";
         String gift = text(args, "empaque_regalo");
         session.orderDraft = new BotOrder(payment, text(args, "nombre"), text(args, "direccion"), text(args, "departamento"),
                 text(args, "indicaciones"), phone1, phone2, nit.nit(),
                 text(args, "correo"), gift != null && WaChatbotService.plain(gift).startsWith("s"), text(args, "notas"),
                 items, net, shipping, nit.name(), nit.status(), promo == null ? null : promo.name(),
                 promo == null ? null : promo.discount());
-        fields.put("Total", money(net.add(shipping)) + " (productos " + money(net) + " + envío " + money(shipping) + ")");
+        fields.put("Total", open != null
+                ? money(net) + " (sin otro envío: va junto con la venta n.º " + open.get("sale_number") + ")"
+                : money(net.add(shipping)) + " (productos " + money(net) + " + envío " + money(shipping) + ")");
         boolean live = settings.botOrdersLive(session.contactId);
         boolean confirmedNow = "CONTRA_ENTREGA".equals(payment) && live;
         StringBuilder summary = new StringBuilder(confirmedNow
@@ -2172,8 +2192,8 @@ public class WaBotTools {
         StringBuilder out;
         if (confirmedNow) {
             // Contra entrega: tampoco se confirma solo; un asesor lo revisa en Ventas en línea o en el chat.
-            out = new StringBuilder("Pedido REGISTRADO contra entrega, TODAVÍA NO CONFIRMADO. Total " + total + " (envío "
-                    + "incluido), se paga en efectivo al recibir. Dile en una o dos líneas que ya quedó registrado con lo "
+            out = new StringBuilder("Pedido REGISTRADO contra entrega, TODAVÍA NO CONFIRMADO. Total " + total + " ("
+                    + shipNote + "), se paga en efectivo al recibir. Dile en una o dos líneas que ya quedó registrado con lo "
                     + "que pidió y que un asesor lo revisa y le confirma por este chat. NO digas «confirmado». No lo pases "
                     + "a asesor.");
         } else {
@@ -2185,7 +2205,7 @@ public class WaBotTools {
                 default -> "lo confirma";
             };
             String proof = "VISALINK".equals(payment) ? "el comprobante del pago" : "el número de boleta o de transferencia";
-            out = new StringBuilder("Pedido REGISTRADO por " + total + " (envío incluido), TODAVÍA NO CONFIRMADO. Un asesor "
+            out = new StringBuilder("Pedido REGISTRADO por " + total + " (" + shipNote + "), TODAVÍA NO CONFIRMADO. Un asesor "
                     + how + " por este chat. Cuando pague, que mande aquí " + proof + ": el asesor lo valida y hasta "
                     + "entonces el pedido queda confirmado. Díselo al cliente en una o dos líneas y agradécele. NO digas "
                     + "«confirmado» ni «pago recibido».");
@@ -2300,6 +2320,68 @@ public class WaBotTools {
             "VISALINK", "Tarjeta por VisaLink");
 
     /** CONTRA_ENTREGA, DEPOSITO, VISALINK o null si no se entiende. */
+    /** Días hacia atrás en que un pedido sin despachar todavía cuenta para mandar algo más en el mismo envío. */
+    private static final int OPEN_ORDER_DAYS = 30;
+
+    /**
+     * El pedido en línea más reciente de este número que todavía no sale (sin despachar ni anular). Mientras exista, lo
+     * que el cliente agregue va en ese mismo envío y no se le cobra otro. null si no tiene o ya se despachó.
+     */
+    Map<String, Object> openOnlineOrder(String phone) {
+        String digits = phone == null ? "" : phone.replaceAll("\\D", "");
+        if (digits.length() < 8) {
+            return null;
+        }
+        String last8 = "%" + digits.substring(digits.length() - 8);
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList("SELECT sale_number, customer_name, address, invoice_tax_id, "
+                    + "email, payment_method, phone2 FROM online_sale WHERE dispatched_at IS NULL "
+                    + "AND status IN ('PENDIENTE', 'EN_PRODUCCION', 'PRODUCIDO') AND sale_date >= ? "
+                    + "AND (REGEXP_REPLACE(COALESCE(phone, ''), '\\D', '', 'g') LIKE ? "
+                    + "OR REGEXP_REPLACE(COALESCE(phone2, ''), '\\D', '', 'g') LIKE ?) ORDER BY sale_date DESC, id DESC LIMIT 1",
+                    Timestamp.valueOf(LocalDateTime.now().minusDays(OPEN_ORDER_DAYS)), last8, last8);
+            return rows.isEmpty() ? null : rows.get(0);
+        } catch (Exception ex) {
+            log.warn("No se pudo buscar el pedido sin despachar de {}: {}", last8, ex.getMessage());
+            return null;
+        }
+    }
+
+    /** Para el prompt: si el cliente tiene un pedido sin despachar, lo que agregue no paga otro envío. null si no tiene. */
+    public String openOrderContext(String phone) {
+        Map<String, Object> open = openOnlineOrder(phone);
+        if (open == null) {
+            return null;
+        }
+        return "Tiene la venta en línea n.º " + open.get("sale_number") + " que TODAVÍA NO SE DESPACHA. Si quiere agregar "
+                + "otro producto, va en ese mismo envío y NO se le cobra otro envío: no le mandes el formulario ni le pidas "
+                + "otra vez nombre, dirección, NIT o forma de pago (son los de ese pedido); confirma producto y color y usa "
+                + "registrar_pedido solo con lo nuevo. Solo si pide que vaya a otra dirección se cobra envío aparte "
+                + "(envio_aparte=true y sus datos).";
+    }
+
+    /** Completa lo que el cliente no repitió con los datos del pedido que todavía no se despacha y deja la nota para bodega. */
+    private JsonNode withOpenOrderData(JsonNode args, Map<String, Object> open) {
+        com.fasterxml.jackson.databind.node.ObjectNode a = args != null && args.isObject()
+                ? ((com.fasterxml.jackson.databind.node.ObjectNode) args).deepCopy() : objectMapper.createObjectNode();
+        String pay = String.valueOf(open.get("payment_method"));
+        Map<String, Object> defaults = new LinkedHashMap<>();
+        defaults.put("nombre", open.get("customer_name"));
+        defaults.put("direccion", open.get("address"));
+        defaults.put("nit", open.get("invoice_tax_id"));
+        defaults.put("correo", open.get("email"));
+        defaults.put("telefono2", open.get("phone2"));
+        defaults.put("forma_pago", pay.startsWith("CONTRA") ? "CONTRA_ENTREGA" : pay.startsWith("VISA") || pay.startsWith("TARJETA") ? "VISALINK" : "DEPOSITO");
+        defaults.forEach((k, v) -> {
+            if (text(a, k) == null && v != null && !String.valueOf(v).isBlank()) {
+                a.put(k, String.valueOf(v));
+            }
+        });
+        String note = "MISMO ENVÍO que la venta n.º " + open.get("sale_number") + " (sin despachar): mandar junto, no se cobra otro envío";
+        a.put("notas", text(a, "notas") == null ? note : note + ". " + text(a, "notas"));
+        return a;
+    }
+
     static String paymentOf(String raw) {
         if (raw == null) {
             return null;

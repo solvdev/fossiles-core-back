@@ -1020,6 +1020,10 @@ public class WaChatbotService {
             cual, con el producto ya llenado si lo sabes. Cuando mande los datos, usa registrar_pedido con cada producto, \
             su color, talla (cinchos) y cantidad, y la forma de pago. Si te dice que falta algo, pídelo en una línea. Lo \
             que le digas sale SOLO del resultado de registrar_pedido.
+            - AGREGAR A UN PEDIDO: si el cliente ya tiene un pedido que TODAVÍA NO SE DESPACHA (lo dice PEDIDO SIN \
+            DESPACHAR DE ESTE CLIENTE, cotizar o pedidos_del_cliente) y quiere algo más, va en el mismo envío y NUNCA \
+            se le cobra otro envío ni se le vuelve a pedir el formulario: confirma producto y color y usa \
+            registrar_pedido solo con lo nuevo. Si su pedido ya se despachó, es un pedido nuevo con su envío normal.
             - PEDIDO REGISTRADO NO ES CONFIRMADO: tú solo registras el pedido. Quien lo confirma es un asesor, después \
             de validar el número de boleta, de transferencia o de autorización del pago; cuando lo confirma, el sistema \
             le avisa al cliente por este chat. Tú NUNCA digas «pedido confirmado», «pago recibido» ni «ya está en \
@@ -1165,6 +1169,12 @@ public class WaChatbotService {
             String orderState = orders.botContext(contactId);
             if (orderState != null) {
                 sb.append("\n\nPEDIDOS DE ESTE CLIENTE (estado real en el sistema):\n").append(orderState);
+            }
+            Object contactPhone = contact == null ? null
+                    : contact.get("customer_phone") != null ? contact.get("customer_phone") : contact.get("phone");
+            String openOrder = contactPhone == null ? null : tools.openOrderContext(String.valueOf(contactPhone));
+            if (openOrder != null) {
+                sb.append("\n\nPEDIDO SIN DESPACHAR DE ESTE CLIENTE (mismo envío):\n").append(openOrder);
             }
             String storeOrder = orders.storeOrderContext(contactId);
             if (storeOrder != null) {
