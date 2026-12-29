@@ -38,9 +38,19 @@ public class WaCatalogSyncService {
     private final WhatsAppCloudClient client;
     private final ObjectMapper objectMapper;
 
+    /**
+     * Tareas del bot y de los avisos (WhatsApp, correos de la tienda). Con el bot en su propio proceso, el del ERP
+     * arranca con APP_JOBS_BOT=false para que no se manden dos veces. Por defecto encendidas: un solo proceso hace todo.
+     */
+    @org.springframework.beans.factory.annotation.Value("${app.jobs.bot:true}")
+    private boolean botJobs = true;
+
     /** Cada 6 horas, si hay catálogo configurado (precios, fotos y productos nuevos llegan solos a WhatsApp). */
     @Scheduled(fixedDelay = 6 * 60 * 60 * 1000L, initialDelay = 10 * 60 * 1000L)
     public void scheduledSync() {
+        if (!botJobs) {
+            return;
+        }
         if (!settings.tablesReady() || settings.get(WaSettingsService.CATALOG_ID).isBlank()
                 || settings.get(WaSettingsService.ACCESS_TOKEN).isBlank()) {
             return;
