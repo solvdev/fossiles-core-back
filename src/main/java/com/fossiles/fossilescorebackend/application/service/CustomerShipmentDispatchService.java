@@ -102,16 +102,19 @@ public class CustomerShipmentDispatchService {
 
         // No se envía lo que producción no ha terminado (caso OPL-1772: se marcó enviada con la tarea
         // pendiente), salvo que bodega confirme que la surte de stock.
+        // El bloqueo se enciende con el interruptor bodega.envio.bloquear_sin_producir (apagado por defecto).
         List<ProductionOrderWarehouseUnitService.UnproducedLine> unproduced =
                 productionOrderWarehouseUnitService.unproducedSaleLines(productionOrderId, onlineSaleId);
         boolean fromStock = body != null && "true".equalsIgnoreCase(String.valueOf(body.get(FROM_STOCK_FLAG)).trim());
         if (!unproduced.isEmpty()) {
             String notProduced = productionOrderWarehouseUnitService.notProducedText(productionOrderId, unproduced);
-            if (!fromStock) {
+            if (fromStock) {
+                assertStockToFill(unproduced, notProduced);
+            } else if (productionOrderWarehouseUnitService.blocksUnproduced()) {
                 throw new BusinessException("No se puede enviar: " + notProduced
                         + ". Si bodega la surte de stock, confirme «" + FROM_STOCK_LABEL + "».");
             }
-            assertStockToFill(unproduced, notProduced);
+            // Con el guardia apagado se envía como antes: lo no producido sale sin mover existencia.
         }
 
         // Sin validar recepción PT completa: el despacho operativo no debe bloquearse por piezas pendientes.
@@ -119,7 +122,7 @@ public class CustomerShipmentDispatchService {
         String shipmentNumber = sale.getShipmentNumber();
 
         deductInventoryForReceivedUnits(productionOrderId, sale);
-        if (!unproduced.isEmpty()) {
+        if (!unproduced.isEmpty() && fromStock) {
             fillUnproducedFromStock(sale, unproduced);
         }
 
