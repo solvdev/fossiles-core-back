@@ -592,6 +592,9 @@ class ProductionOrderWarehouseUnitServiceTest {
     /** Caso OPL-1772: bodega recibió por QR y despachó una venta cuya tarea seguía pendiente. */
     @Test
     void ventaEnLineaSinProducir_noSeRecibePorQrNiSeEnvia() throws Exception {
+        // El guardia es un interruptor (apagado por defecto): aquí se prueba encendido.
+        guardConfigRepository.save(com.fossiles.fossilescorebackend.infrastructure.persistence.entity.SystemConfigEntity.builder()
+                .configKey(ProductionOrderWarehouseUnitService.CONFIG_BLOCK_UNPRODUCED).configValue("true").build());
         OnlineSaleEntity sale = onlineSaleRepository.save(OnlineSaleEntity.builder()
                 .saleNumber("V-TEST-SIN-PRODUCIR")
                 .customerName("Cliente Sin Producir")
@@ -654,6 +657,8 @@ class ProductionOrderWarehouseUnitServiceTest {
     }
 
     @Autowired private TaskRepository producedTaskRepository;
+    @Autowired
+    private com.fossiles.fossilescorebackend.infrastructure.persistence.repository.SystemConfigRepository guardConfigRepository;
     @Autowired private TaskItemRepository producedTaskItemRepository;
 
     /** Producción ya terminó todas las líneas de la orden: sin esto el envío al cliente se bloquea. */

@@ -35,6 +35,7 @@ public class ProductionOrderWarehouseUnitService {
     /** Pieza de OPV/OPC de Luis Felipe entregada al cerrar la recepción (sale de la reserva). */
     public static final String REF_VENDOR_DELIVERY = "VENDOR_DELIVERY";
 
+    private final SystemConfigRepository systemConfigRepository;
     private final ProductionOrderRepository productionOrderRepository;
     private final ProductionOrderItemRepository productionOrderItemRepository;
     private final ProductionOrderWarehouseUnitRepository unitRepository;
@@ -275,6 +276,20 @@ public class ProductionOrderWarehouseUnitService {
                 .collect(Collectors.joining(", ")) + " de " + code;
     }
 
+    /** Interruptor del guardia «no recibir ni enviar lo que producción no ha terminado». */
+    public static final String CONFIG_BLOCK_UNPRODUCED = "bodega.envio.bloquear_sin_producir";
+
+    /**
+     * ¿Está encendido el guardia? Apagado mientras no exista la llave o no diga {@code true}: bodega
+     * recibe y envía como antes, aunque la tarea de producción siga abierta.
+     */
+    @Transactional(readOnly = true)
+    public boolean blocksUnproduced() {
+        return systemConfigRepository.findByConfigKey(CONFIG_BLOCK_UNPRODUCED)
+                .map(config -> "true".equalsIgnoreCase(String.valueOf(config.getConfigValue()).trim()))
+                .orElse(false);
+    }
+
     /**
      * Guardia de la recepción por QR: no entra a Bodega PT una pieza que producción no ha terminado.
      * Sin esto, bodega recibía y despachaba una venta con la tarea pendiente (caso OPL-1772).
@@ -282,6 +297,9 @@ public class ProductionOrderWarehouseUnitService {
     @Transactional(readOnly = true)
     public void assertSaleLinesProduced(Long productionOrderId, Long onlineSaleId, String action)
             throws BusinessException {
+        if (!blocksUnproduced()) {
+            return;
+        }
         List<UnproducedLine> lines = unproducedSaleLines(productionOrderId, onlineSaleId);
         if (!lines.isEmpty()) {
             throw new BusinessException("No se puede " + action + ": "
