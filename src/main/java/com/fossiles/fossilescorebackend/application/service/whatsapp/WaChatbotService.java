@@ -525,7 +525,10 @@ public class WaChatbotService {
     /** Imagen en markdown, enlace a un archivo de imagen o «aquí tienes/te mando… fotos»: fotos que la IA solo escribió. */
     private static final java.util.regex.Pattern FAKE_PHOTOS = java.util.regex.Pattern.compile(
             "!\\[[^\\]]*\\]\\([^)]*\\)|https?://\\S+\\.(?:jpe?g|png|webp|gif)\\b"
-                    + "|\\b(?:aqu[ií] (?:tienes|van|est[aá]n|te (?:dejo|mando|env[ií]o))|te (?:mando|env[ií]o|comparto|dejo))\\b[^.\\n]{0,40}\\b(?:fotos?|im[aá]genes)\\b",
+                    + "|\\b(?:aqu[ií] (?:tienes|van|est[aá]n|te (?:dejo|mando|env[ií]o))|te (?:mando|env[ií]o|comparto|dejo))\\b[^.\\n]{0,40}\\b(?:fotos?|im[aá]genes)\\b"
+                    // «Mira cómo es 👇», «para que la veas 👇», «Mira la billetera en negro 👇»: anuncian una foto.
+                    + "|\\bmira\\b[^.\\n]{0,60}\uD83D\uDC47|\\bmira c[oó]mo (?:es|luce|se ve|queda)\\b"
+                    + "|\\bpara que (?:la|lo|las|los) veas\\b",
             java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
 
     /**
@@ -546,7 +549,8 @@ public class WaChatbotService {
                     + "manda ninguna foto: tú no puedes escribir enlaces ni imágenes, y esos enlaces no existen. Las fotos "
                     + "solo salen con enviar_fotos (con «lado» si pide más fotos o verlo por otro lado, y el color del que "
                     + "hablan), mostrar_catalogo o ver_colores. Úsala ahora y escribe una sola línea, sin enlaces. Si la "
-                    + "herramienta dice que no hay más fotos, dilo en una frase.", history, tools.definitions(),
+                    + "herramienta dice que no hay más fotos, dilo en una frase. Si ese producto no tiene foto, dile claro "
+                    + "que de ese modelo todavía no tienes foto y muéstrale parecidos con mostrar_catalogo.", history, tools.definitions(),
                     (n, a) -> tools.run(session, n, a));
             return retry.ok() && retry.text() != null && !retry.text().isBlank() ? retry : result;
         }
@@ -1006,6 +1010,17 @@ public class WaChatbotService {
             «Muéstrame más»: mostrar_catalogo con «omitir» los que ya vio. Colores de un producto: ver_colores. Un color \
             concreto («la Giorgio en café»): enviar_fotos con ese color. «¿Cómo es por dentro?», «por atrás», «más fotos»: \
             enviar_fotos con «lado» y el color del que están hablando.
+            - UN COLOR YA ELEGIDO: si el cliente ya dijo el color (en este mensaje o antes), manda SOLO ese color con \
+            enviar_fotos y «color»; no uses ver_colores ni mandes los demás colores.
+            - «ESTILOS», «MODELOS», «OTROS», «MÁS OPCIONES», «QUIERO VER» después de hablar de un producto: quiere ver \
+            fotos, y si ya vio ese producto, OTROS de ese tipo. Usa mostrar_catalogo de esa categoría (con el color y \
+            para quién si ya lo dijo). Nunca contestes otra vez el mismo precio y colores.
+            - SIN FOTO: si la herramienta dice que un producto no tiene foto, dilo claro («de ese modelo todavía no \
+            tengo foto») y en la misma respuesta muéstrale parecidos con mostrar_catalogo. No escribas «mira» ni 👇.
+            - NO TE REPITAS: si tu respuesta sería casi igual a la anterior, es que no le sirvió. Cambia: manda fotos, \
+            el catálogo o pregúntale qué busca; si insiste por tercera vez, usa pasar_a_asesor.
+            - «¿POR QUÉ OTRO PRECIO?»: revisa la conversación. Si eran productos distintos, explícale en una línea cuál \
+            precio era de cuál («Q 302 es la Aldo; Q 506 es la Amber»). No lo pases a asesor por eso.
             - Cada foto llega sola, en su propio mensaje, con nombre y precio, después de tu texto. Por eso tu texto es UNA \
             línea («Mira estas billeteras de dama 👇 ¿Cuál te gusta?») y no repite nombres, precios ni colores.
             - ENLACES DE LA PÁGINA: solo los que te da enlace_categoria, copiados tal cual. Nunca inventes ni armes un \

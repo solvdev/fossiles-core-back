@@ -62,6 +62,11 @@ public class WaBotTools {
     /** Diferido: KioskPosService ya depende de servicios de WhatsApp. */
     private final ObjectProvider<KioskPosService> kioskPos;
 
+    /** Qué hacer cuando el producto no tiene foto: decirlo y mostrar parecidos, no prometerla ni repetir lo mismo. */
+    private static final String NO_PHOTO_HINT = " Dile claro al cliente que de ese modelo todavía no tienes foto (sin «mira», «aquí tienes» ni 👇) y, en esta "
+                    + "misma respuesta, muéstrale modelos parecidos que sí tienen foto con mostrar_catalogo de esa categoría "
+                    + "(con el color si ya lo dijo). No repitas solo precio y colores.";
+
     private volatile List<String> brands;
     private volatile String brandRegex;
     private volatile long brandsLoadedAt;
@@ -249,7 +254,8 @@ public class WaBotTools {
                 new AiChatClient.ToolDef("ver_colores",
                         "Colores de un producto: manda la foto de cada color que ya esté cargada, cada una en su propio "
                                 + "mensaje (si ninguno tiene, la foto de referencia). Úsala cuando pregunten «¿en qué colores "
-                                + "viene?» o elijan un producto de los que le mostraste.",
+                                + "viene?» o elijan un producto de los que le mostraste. NO la uses si el cliente ya dijo qué "
+                                + "color quiere: para eso es enviar_fotos con ese color (solo ese).",
                         schema(Map.of("producto", prop("string", "Nombre como lo dice el cliente o código.")),
                                 List.of("producto"))),
                 new AiChatClient.ToolDef("formas_pago_y_envio",
@@ -616,7 +622,7 @@ public class WaBotTools {
             session.photos.add(new Photo(String.valueOf(first.get("code")), general, photoCaption(name, null, price)));
             sb.append(" Se enviará la foto de referencia del producto (todavía no hay fotos por color).");
         } else {
-            sb.append(" No hay fotos cargadas; no prometas fotos.");
+            sb.append(" No hay fotos cargadas.").append(NO_PHOTO_HINT);
         }
         return sb.append(" Tu texto va antes de la foto: una o dos líneas con nombre, precio y los colores UNA sola vez, y ")
                 .append("una pregunta.").append(rules).toString();
@@ -1321,7 +1327,7 @@ public class WaBotTools {
         }
         if (!missing.isEmpty()) {
             sb.append(sb.length() > 0 ? " " : "").append("Sin foto: ").append(String.join(", ", missing))
-                    .append(". No prometas esas fotos; ofrece que un asesor las consiga.");
+                    .append(".").append(NO_PHOTO_HINT);
         }
         if (moreSides) {
             sb.append(" Hay más fotos de otros lados: puedes ofrecerle verlo por dentro o por atrás (enviar_fotos con «lado»).");
