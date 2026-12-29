@@ -2,12 +2,14 @@ package com.fossiles.fossilescorebackend.infrastructure.controller;
 
 import com.fossiles.fossilescorebackend.application.dto.response.CustomerShipmentResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.OnlineSaleResponse;
+import com.fossiles.fossilescorebackend.application.dto.response.OrderHistoryResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.WarehouseOrderViewResponse;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.exception.ResourceNotFoundException;
 import com.fossiles.fossilescorebackend.application.service.CustomerShipmentDispatchService;
 import com.fossiles.fossilescorebackend.application.service.OnlineSaleProductionOrderService;
 import com.fossiles.fossilescorebackend.application.service.OnlineSaleService;
+import com.fossiles.fossilescorebackend.application.service.OrderHistoryService;
 import com.fossiles.fossilescorebackend.application.service.ProductionOrderWarehouseUnitService;
 import com.fossiles.fossilescorebackend.application.service.WarehouseOrderViewAssembler;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ColorEntity;
@@ -48,6 +50,7 @@ public class PublicOnlineWarehouseController {
     private final OnlineSaleProductionOrderService onlineSaleProductionOrderService;
     private final ProductionOrderItemRepository productionOrderItemRepository;
     private final ProductionOrderWarehouseUnitService productionOrderWarehouseUnitService;
+    private final OrderHistoryService orderHistoryService;
 
     /**
      * Detalle de una venta online para bodega / QR (incluye ENVIADO y ENTREGADO; consulta histórica).
@@ -59,6 +62,15 @@ public class PublicOnlineWarehouseController {
         OnlineSaleEntity sale = onlineSaleRepository.findById(onlineSaleId)
                 .orElseThrow(() -> new ResourceNotFoundException("Online Sale", onlineSaleId));
         return ResponseEntity.ok(toShipment(sale, true));
+    }
+
+    /**
+     * Historial de la venta para la app de bodega: qué falta para poder enviarla y quién hizo qué.
+     */
+    @GetMapping("/sales/{onlineSaleId}/history")
+    public ResponseEntity<OrderHistoryResponse> getOnlineSaleHistory(@PathVariable Long onlineSaleId)
+            throws ResourceNotFoundException {
+        return ResponseEntity.ok(orderHistoryService.forOnlineSale(onlineSaleId));
     }
 
     /**
