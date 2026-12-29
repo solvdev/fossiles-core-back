@@ -343,7 +343,7 @@ public class WaBotTools {
                         text(args, "color"), text(args, "lado"));
                 case "mostrar_catalogo" -> showCatalog(session, text(args, "texto"), text(args, "categoria"), text(args, "para"),
                         number(args, "precio_min"), number(args, "precio_max"), number(args, "cantidad"), args.get("omitir"));
-                case "enlace_categoria" -> categoryLink(firstText(args, "categoria", "texto"), text(args, "para"));
+                case "enlace_categoria" -> categoryLink(session, firstText(args, "categoria", "texto"), text(args, "para"));
                 case "ver_colores" -> showColors(session, firstText(args, "producto", "codigo", "nombre"));
                 case "formas_pago_y_envio" -> paymentAndShipping();
                 case "buscar_kioscos" -> kiosks(text(args, "lugar"), firstText(args, "producto", "codigo"));
@@ -1022,9 +1022,10 @@ public class WaBotTools {
 
     /**
      * Enlace de la tienda en línea para una categoría: /damas/bolsos, /caballeros/billeteras… Sale de lo publicado en la
-     * página (product_web), buscando la palabra en la categoría del sistema o en la sección de la página.
+     * página (product_web), buscando la palabra en la categoría del sistema o en la sección de la página. Si hay catálogo
+     * de Meta configurado, arma además el catálogo nativo de WhatsApp de esa categoría: el enlace va en su texto.
      */
-    String categoryLink(String category, String audience) {
+    String categoryLink(Session session, String category, String audience) {
         Set<String> words = nameWords(category);
         if (words.isEmpty()) {
             return "Dime la categoría (bolsos, billeteras, cinchos…) para darte el enlace.";
@@ -1067,10 +1068,42 @@ public class WaBotTools {
             return "Esa categoría no tiene página propia en la tienda en línea. Usa mostrar_catalogo con esa categoría y "
                     + "cantidad 3 para mandarle unas fotos.";
         }
+        String nativeNote = nativeCatalogForLink(session, category, audience);
+        if (nativeNote != null) {
+            return "Página de la tienda con todos los estilos, fotos y precios:\n- " + String.join("\n- ", links.values())
+                    + "\n" + nativeNote + " Tu texto va dentro del catálogo: una línea corta, luego "
+                    + (links.size() == 1 ? "el enlace" : "los enlaces") + " copiado tal cual en una línea aparte («Y aquí "
+                    + "puedes verlos todos:»), y al final pregúntale si busca algún estilo o color en especial. No escribas "
+                    + "listado de productos ni precios.";
+        }
         return "Página de la tienda con todos los estilos, fotos y precios:\n- " + String.join("\n- ", links.values())
                 + "\nMándale " + (links.size() == 1 ? "el enlace" : "los enlaces (o pregúntale para quién es y manda solo ese)")
                 + " en tu respuesta, copiado tal cual, en una línea aparte, y pregúntale si busca algún estilo o color en "
                 + "especial. No escribas listado de productos ni precios. No se mandaron fotos.";
+    }
+
+    /**
+     * Catálogo nativo de WhatsApp para acompañar el enlace de la categoría. null si no hay catálogo configurado, nada
+     * sincronizado o la búsqueda falla: entonces sale solo el enlace. No pisa uno que ya armó mostrar_catalogo.
+     */
+    private String nativeCatalogForLink(Session session, String category, String audience) {
+        if (session == null || settings.get(WaSettingsService.CATALOG_ID).isBlank()) {
+            return null;
+        }
+        try {
+            if (session.nativeCatalog == null) {
+                List<Map<String, Object>> found = searchRows(null, category, audience, null, null, 60);
+                session.nativeCatalog = nativeCatalog(titleCase(category), found);
+            }
+        } catch (Exception ex) {
+            log.warn("Bot: no se pudo armar el catálogo de WhatsApp para el enlace: {}", ex.getMessage());
+            return null;
+        }
+        if (session.nativeCatalog == null) {
+            return null;
+        }
+        return "Además se enviará el catálogo de WhatsApp (tarjetas con foto y precio que el cliente toca) con "
+                + session.nativeCatalog.items().size() + " estilos.";
     }
 
     private static final Map<String, String> STORE_DEPARTMENTS = Map.of("damas", "dama", "caballeros", "caballero", "ninos", "niño");
