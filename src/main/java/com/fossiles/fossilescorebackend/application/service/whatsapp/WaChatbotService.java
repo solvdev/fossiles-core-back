@@ -623,6 +623,9 @@ public class WaChatbotService {
         if (!text.isBlank()) {
             replyNow(contactId, phone, channel, text);
         }
+        for (String followUp : session.followUps()) {
+            replyNow(contactId, phone, channel, followUp);
+        }
         sendPhotos(contactId, phone, channel, session.photos());
     }
 

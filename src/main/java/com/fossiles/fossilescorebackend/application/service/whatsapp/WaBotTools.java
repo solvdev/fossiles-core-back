@@ -71,6 +71,8 @@ public class WaBotTools {
         final Long contactId;
         final String phone;
         final List<Photo> photos = new ArrayList<>();
+        /** Textos fijos que salen solos después de la respuesta (p. ej. las cuentas para el depósito), tal cual. */
+        final List<String> followUps = new ArrayList<>();
         final List<Map<String, Object>> trace = new ArrayList<>();
         boolean handoff;
         String handoffReason;
@@ -116,6 +118,10 @@ public class WaBotTools {
 
         public List<Photo> photos() {
             return photos;
+        }
+
+        public List<String> followUps() {
+            return followUps;
         }
 
         public List<Map<String, Object>> trace() {
@@ -2189,6 +2195,7 @@ public class WaBotTools {
         }
         session.order = summary.toString();
         String total = money(net.add(shipping));
+        Object sentTopicId = null;
         StringBuilder out;
         if (confirmedNow) {
             // Contra entrega: tampoco se confirma solo; un asesor lo revisa en Ventas en línea o en el chat.
@@ -2199,8 +2206,20 @@ public class WaBotTools {
         } else {
             session.handoff = true;
             session.handoffReason = "Pedido por confirmar pago";
+            // Depósito o transferencia: las cuentas (texto y foto del tema de la tienda) salen solas, sin esperar al asesor.
+            Map<String, Object> accounts = "DEPOSITO".equals(payment) ? accountsTopic() : null;
+            if (accounts != null) {
+                sentTopicId = accounts.get("id");
+                if (accounts.get("body") != null && !String.valueOf(accounts.get("body")).isBlank()) {
+                    session.followUps.add(String.valueOf(accounts.get("body")).trim());
+                }
+                queueTopicImages(session, accounts);
+            }
             String how = switch (payment) {
-                case "DEPOSITO" -> "le manda los datos para el depósito o transferencia";
+                case "DEPOSITO" -> accounts != null
+                        ? "valida el pago; las cuentas para el depósito o transferencia YA se le mandan solas en el mensaje "
+                        + "que sigue (texto y foto): dile que ahí abajo van, NO las copies ni digas que un asesor se las manda. El asesor lo confirma"
+                        : "le manda los datos para el depósito o transferencia";
                 case "VISALINK" -> "le manda el enlace de VisaLink para pagar con tarjeta";
                 default -> "lo confirma";
             };
@@ -2215,7 +2234,7 @@ public class WaBotTools {
                     .append(money(promo.discount())).append("); menciónasela.");
         }
         for (Map<String, Object> topic : infoTopics.activeTopics()) {
-            if (Boolean.TRUE.equals(topic.get("send_on_order"))) {
+            if (Boolean.TRUE.equals(topic.get("send_on_order")) && !java.util.Objects.equals(topic.get("id"), sentTopicId)) {
                 int queued = queueTopicImages(session, topic);
                 out.append("\nSe le manda también «").append(topic.get("title")).append("»");
                 if (queued > 0) {
@@ -2537,6 +2556,16 @@ public class WaBotTools {
                     .append(" de este tema después de tu respuesta; no las describas.)");
         }
         return sb.toString();
+    }
+
+    /** El tema de la tienda con las cuentas bancarias (título con «cuenta»); null si no hay uno activo. */
+    private Map<String, Object> accountsTopic() {
+        for (Map<String, Object> topic : infoTopics.activeTopics()) {
+            if (WaChatbotService.plain(String.valueOf(topic.get("title"))).contains("cuenta")) {
+                return topic;
+            }
+        }
+        return null;
     }
 
     private int queueTopicImages(Session session, Map<String, Object> topic) {
