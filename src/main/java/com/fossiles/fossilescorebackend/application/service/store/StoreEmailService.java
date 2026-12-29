@@ -207,15 +207,15 @@ public class StoreEmailService {
     }
 
     /**
-     * Pedidos de la página cuya factura electrónica ya fue certificada (a su NIT o como consumidor final), de clientes
-     * que dejaron correo. Devuelve cuántos puso en cola.
+     * Ventas en línea (de la página, del chat o digitadas) cuya factura electrónica ya fue certificada, a su NIT o como
+     * consumidor final, de clientes que dejaron correo. Devuelve cuántos puso en cola.
      */
     public int enqueueInvoices() {
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT s.id, o.store_order_id, s.customer_name, s.email, i.fel_uuid, i.fel_serie, i.fel_numero, "
+                "SELECT s.id, o.store_order_id, s.sale_number, s.customer_name, s.email, i.fel_uuid, i.fel_serie, i.fel_numero, "
                         + "i.customer_tax_id, i.customer_name AS invoice_name, i.total_amount "
-                        + "FROM store_order o JOIN online_sale s ON s.id = o.online_sale_id "
-                        + "JOIN tax_invoice i ON i.id = s.invoice_id "
+                        + "FROM online_sale s JOIN tax_invoice i ON i.id = s.invoice_id "
+                        + "LEFT JOIN store_order o ON o.online_sale_id = s.id "
                         + "WHERE i.fel_uuid IS NOT NULL AND TRIM(i.fel_uuid) <> '' AND i.fel_void_uuid IS NULL "
                         + "AND i.status <> 'VOID' AND i.fel_certified_at >= ? "
                         + "AND s.email IS NOT NULL AND TRIM(s.email) <> '' "
@@ -229,13 +229,15 @@ public class StoreEmailService {
             if (to == null) {
                 continue;
             }
-            String orderId = String.valueOf(row.get("store_order_id"));
+            // Venta que no entró por la página: no tiene pedido web, se nombra por su número de venta.
+            String storeOrderId = row.get("store_order_id") == null ? null : row.get("store_order_id").toString();
+            String orderId = storeOrderId != null ? storeOrderId : "n.º " + str(row.get("sale_number"));
             String uuid = row.get("fel_uuid").toString().trim();
             String number = join2(str(row.get("fel_serie")), str(row.get("fel_numero")));
             String name = str(row.get("invoice_name"));
             String taxId = str(row.get("customer_tax_id")).replace("/", "").toUpperCase(Locale.ROOT);
             boolean finalConsumer = taxId.isEmpty() || "CF".equals(taxId);
-            enqueue(K_INVOICE, orderId, ((Number) row.get("id")).longValue(), to, "Tu factura del pedido " + orderId + " · Fossiles",
+            enqueue(K_INVOICE, storeOrderId, ((Number) row.get("id")).longValue(), to, "Tu factura del pedido " + orderId + " · Fossiles",
                     layout("Tu factura electrónica",
                             "<p style=\"margin:0 0 18px\">Hola " + esc(firstName((String) row.get("customer_name")))
                                     + ", esta es la factura electrónica de tu pedido " + esc(orderId) + ".</p>"
