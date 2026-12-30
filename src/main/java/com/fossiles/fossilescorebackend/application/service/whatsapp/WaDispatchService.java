@@ -43,8 +43,18 @@ public class WaDispatchService {
     private final ObjectMapper objectMapper;
     private final PlatformTransactionManager transactionManager;
 
+    /**
+     * Tareas del bot y de los avisos (WhatsApp, correos de la tienda). Con el bot en su propio proceso, el del ERP
+     * arranca con APP_JOBS_BOT=false para que no se manden dos veces. Por defecto encendidas: un solo proceso hace todo.
+     */
+    @org.springframework.beans.factory.annotation.Value("${app.jobs.bot:true}")
+    private boolean botJobs = true;
+
     @Scheduled(fixedDelay = 30_000, initialDelay = 60_000)
     public void tick() {
+        if (!botJobs) {
+            return;
+        }
         if (!settings.tablesReady()) {
             return;
         }

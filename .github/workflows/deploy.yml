@@ -168,6 +168,19 @@ jobs:
           test -f build/libs/fossiles-core-backend.jar
           echo "JAR OK: $(ls -lh build/libs/fossiles-core-backend.jar)"
 
+      # El JAR sube primero con otro nombre, con el servicio todavía arriba: así la subida no cuenta como
+      # tiempo caído (el bot de WhatsApp deja de contestar mientras el back está abajo). Si la subida falla,
+      # el servidor sigue con el JAR anterior y sin interrupción.
+      - name: Transferir JAR (rsync)
+        id: transfer
+        run: |
+          set -euo pipefail
+          test -f build/libs/fossiles-core-backend.jar
+          rsync -avz -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no" \
+            build/libs/fossiles-core-backend.jar \
+            ${{ secrets.SSH_USER }}@${{ env.HOST }}:/backs/fossiles-core-backend.jar.new \
+            2>&1 | tee -a /tmp/deploy.log
+
       # Espera a que la cuenta regresiva llegue a 0 (el tiempo lo da el servidor, no el reloj del runner).
       # Si un admin cancela el aviso desde la pantalla, el deploy se detiene sin tocar el servidor.
       - name: Esperar fin del aviso
@@ -202,7 +215,7 @@ jobs:
           done
           echo "Cuenta regresiva terminada, se reinicia" | tee -a /tmp/deploy.log
 
-      - name: Detener servicio antes de transferir
+      - name: Detener servicio y poner el JAR nuevo
         id: stop_service
         env:
           SSH_USER: ${{ secrets.SSH_USER }}
@@ -212,18 +225,10 @@ jobs:
           # Las pantallas pasan a «Reiniciando…» y se quedan así hasta que el back nuevo conteste
           echo "Gancho RESTARTING: $(bash .github/scripts/deploy-hook.sh RESTARTING | head -1)" | tee -a /tmp/deploy.log
           sleep 2
+          # El cambio de nombre es instantáneo (mismo disco): nunca queda un JAR a medias en su lugar.
           ssh -i ~/.ssh/deploy_key ${{ secrets.SSH_USER }}@${{ env.HOST }} \
-            "sudo systemctl stop fossiles-core-backend.service" 2>&1 | tee -a /tmp/deploy.log
-
-      - name: Transferir JAR (rsync)
-        id: transfer
-        run: |
-          set -euo pipefail
-          test -f build/libs/fossiles-core-backend.jar
-          rsync -avz -e "ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=no" \
-            build/libs/fossiles-core-backend.jar \
-            ${{ secrets.SSH_USER }}@${{ env.HOST }}:/backs/fossiles-core-backend.jar \
-            2>&1 | tee -a /tmp/deploy.log
+            "sudo systemctl stop fossiles-core-backend.service && \
+             mv -f /backs/fossiles-core-backend.jar.new /backs/fossiles-core-backend.jar" 2>&1 | tee -a /tmp/deploy.log
 
       - name: Fijar base de datos del ambiente
         id: datasource
@@ -319,8 +324,8 @@ jobs:
             "Build JAR:$BUILD_OUT" \
             "Setup SSH:$SSH_OUT" \
             "Esperar aviso (cancelado por admin):$WAIT_OUT" \
-            "Detener servicio:$STOP_OUT" \
             "Transferir JAR:$TRANSFER_OUT" \
+            "Detener servicio:$STOP_OUT" \
             "Fijar datasource:$DS_OUT" \
             "Iniciar servicio:$START_OUT" \
             "Verificar servicio:$VERIFY_OUT"

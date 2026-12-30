@@ -36,8 +36,18 @@ public class WaBirthdayService {
     private final WaCustomerCodeService codes;
     private final ObjectMapper objectMapper;
 
+    /**
+     * Tareas del bot y de los avisos (WhatsApp, correos de la tienda). Con el bot en su propio proceso, el del ERP
+     * arranca con APP_JOBS_BOT=false para que no se manden dos veces. Por defecto encendidas: un solo proceso hace todo.
+     */
+    @org.springframework.beans.factory.annotation.Value("${app.jobs.bot:true}")
+    private boolean botJobs = true;
+
     @Scheduled(fixedDelay = 15 * 60 * 1000L, initialDelay = 3 * 60 * 1000L)
     public void tick() {
+        if (!botJobs) {
+            return;
+        }
         try {
             if (!codes.birthdayEnabled() || "OFF".equals(settings.sendMode())) {
                 return;
