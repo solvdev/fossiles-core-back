@@ -24,3 +24,15 @@ CREATE TABLE IF NOT EXISTS sales_history_line (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sales_history_line_batch ON sales_history_line (batch_id);
+
+-- Equivalencias confirmadas al revisar el Excel: cómo se llama un producto o un color en el archivo del cliente
+-- y a cuál del sistema corresponde. Se reutilizan la próxima vez que suban un archivo.
+CREATE TABLE IF NOT EXISTS sales_history_alias (
+    id          BIGSERIAL PRIMARY KEY,
+    kind        VARCHAR(10)  NOT NULL CHECK (kind IN ('PRODUCT', 'COLOR')),
+    source_key  VARCHAR(300) NOT NULL,
+    target_id   BIGINT       NOT NULL,
+    created_at  TIMESTAMP    NOT NULL DEFAULT NOW(),
+    created_by  BIGINT,
+    CONSTRAINT uq_sales_history_alias UNIQUE (kind, source_key)
+);
