@@ -65,6 +65,18 @@ public class WaStoreTemplateService {
             + "Para confirmarlo, respóndenos por aquí con el *{{3}}* o la foto de tu comprobante 🧾\n\n"
             + "Si todavía no has hecho el pago, escríbenos y con gusto te ayudamos 😊";
 
+    public static final String DEFAULT_INVOICE_TEXT = "¡Hola {{1}}! 🧾 Aquí está la factura electrónica de tu compra en *Fossiles*.\n\n"
+            + "🧾 *Factura:* {{2}}\n💰 *Total:* {{3}}\n\n"
+            + "👉 Toca el botón para verla, descargarla o imprimirla.\n\n¡Gracias por tu compra! 🤎";
+
+    /** Botón de URL que lleva la plantilla además del texto: lo que dice, y un enlace de muestra (Meta lo exige). */
+    private record Button(String label, String exampleUrl) {
+    }
+
+    /** Avisos con botón. El enlace de cada mensaje lo pone {@link WaStoreOrderNotifier} como parámetro {@code BTN:}. */
+    private static final Map<String, Button> BUTTONS = Map.of(
+            "INVOICE", new Button("Ver factura", WaStoreOrderNotifier.INVOICE_URL + "A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D"));
+
     private static final List<Def> DEFS = List.of(
             new Def("ORDER", "Recibimos tu pedido", WaSettingsService.STORE_ORDER_TEMPLATE,
                     WaSettingsService.STORE_ORDER_TEMPLATE_TEXT,
@@ -97,7 +109,11 @@ public class WaStoreTemplateService {
             new Def("ASK_PAY", "Pedir la boleta o la autorización", WaSettingsService.STORE_ASK_PAY_TEMPLATE,
                     WaSettingsService.STORE_ASK_PAY_TEMPLATE_TEXT,
                     List.of("nombre", "total", "qué número falta"),
-                    List.of("María", "Q 317.00", "número de boleta o de transferencia")));
+                    List.of("María", "Q 317.00", "número de boleta o de transferencia")),
+            new Def("INVOICE", "Tu factura electrónica", WaSettingsService.STORE_INVOICE_TEMPLATE,
+                    WaSettingsService.STORE_INVOICE_TEMPLATE_TEXT,
+                    List.of("nombre", "número de factura", "total"),
+                    List.of("María", "A1B2C3D4-1234567890", "Q 619.00")));
 
     private static final Pattern VARIABLE = Pattern.compile("\\{\\{\\s*(\\d+)\\s*}}");
 
@@ -134,6 +150,9 @@ public class WaStoreTemplateService {
         if (WaSettingsService.STORE_ASK_PAY_TEMPLATE_TEXT.equals(textSetting)) {
             return DEFAULT_ASK_PAY_TEXT;
         }
+        if (WaSettingsService.STORE_INVOICE_TEMPLATE_TEXT.equals(textSetting)) {
+            return DEFAULT_INVOICE_TEXT;
+        }
         if (WaSettingsService.STORE_CANCELLED_TEMPLATE_TEXT.equals(textSetting)) {
             return DEFAULT_CANCELLED_TEXT;
         }
@@ -156,6 +175,9 @@ public class WaStoreTemplateService {
             row.put("name", name);
             row.put("text", text);
             row.put("variables", d.variables());
+            if (BUTTONS.containsKey(d.key())) {
+                row.put("button", BUTTONS.get(d.key()).label());
+            }
             row.put("preview", render(text, d.example()));
             row.put("problem", problem(text, d.variables().size()));
             if (waba.isEmpty()) {
@@ -207,8 +229,15 @@ public class WaStoreTemplateService {
         if (problem != null) {
             throw new BusinessException(problem);
         }
-        List<Map<String, Object>> components = List.of(Map.of("type", "BODY", "text", text,
-                "example", Map.of("body_text", List.of(d.example()))));
+        List<Map<String, Object>> components = new ArrayList<>();
+        components.add(Map.of("type", "BODY", "text", text, "example", Map.of("body_text", List.of(d.example()))));
+        Button button = BUTTONS.get(d.key());
+        if (button != null) {
+            // En Meta la URL termina en {{1}}; al enviar, WhatsAppCloudClient manda lo que va después de la última «/».
+            String url = button.exampleUrl();
+            components.add(Map.of("type", "BUTTONS", "buttons", List.of(Map.of("type", "URL", "text", button.label(),
+                    "url", url.substring(0, url.lastIndexOf('/') + 1) + "{{1}}", "example", List.of(url)))));
+        }
         Found f = find(waba, name);
         if (f.error() != null) {
             throw new BusinessException("No se pudo consultar Meta. " + f.error());

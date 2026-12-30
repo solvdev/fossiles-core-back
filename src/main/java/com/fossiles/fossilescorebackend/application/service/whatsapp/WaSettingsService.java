@@ -187,6 +187,7 @@ public class WaSettingsService {
     /** WhatsApp con la factura al emitir la FEL de una venta en línea (plantilla, o texto si escribió hace menos de 24 h). */
     public static final String STORE_NOTIFY_INVOICE = "STORE_NOTIFY_INVOICE";
     public static final String STORE_INVOICE_TEMPLATE = "STORE_INVOICE_TEMPLATE";
+    public static final String STORE_INVOICE_TEMPLATE_TEXT = "STORE_INVOICE_TEMPLATE_TEXT";
     /** Buzón de salida propio de la tienda (p. ej. pedidos@…), aparte del correo de avisos internos de Core. */
     public static final String STORE_SMTP_HOST = "STORE_SMTP_HOST";
     public static final String STORE_SMTP_PORT = "STORE_SMTP_PORT";
@@ -367,6 +368,7 @@ public class WaSettingsService {
         DEFAULTS.put(STORE_EMAIL_INVOICE, "false");
         DEFAULTS.put(STORE_NOTIFY_INVOICE, "true");
         DEFAULTS.put(STORE_INVOICE_TEMPLATE, "factura_en_linea");
+        DEFAULTS.put(STORE_INVOICE_TEMPLATE_TEXT, "");
         DEFAULTS.put(STORE_SMTP_HOST, "");
         DEFAULTS.put(STORE_SMTP_PORT, "465");
         DEFAULTS.put(STORE_SMTP_USER, "");
