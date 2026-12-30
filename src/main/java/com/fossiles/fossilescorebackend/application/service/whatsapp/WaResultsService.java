@@ -18,6 +18,11 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.function.Supplier;
 
 /**
@@ -54,8 +59,8 @@ public class WaResultsService {
                 FROM wa_message m JOIN wa_contact c ON c.id = m.contact_id
                WHERE m.direction = 'OUT' AND m.purpose IN ('FACTURA', 'REMARKETING', 'CAMPANA', 'CHATBOT', 'MANUAL', 'ASESORA_APP')
                  AND m.status IN ('ENVIADO', 'ENTREGADO', 'LEIDO')
-                 AND COALESCE(m.sent_at, m.created_at) + MAKE_INTERVAL(hours => :tz) >= :from
-                 AND COALESCE(m.sent_at, m.created_at) + MAKE_INTERVAL(hours => :tz) < :to
+                 AND COALESCE(m.sent_at, m.created_at) >= :fromSrv
+                 AND COALESCE(m.sent_at, m.created_at) < :toSrv
                  AND (:includeTest OR c.tags NOT LIKE '%,PRUEBA,%')
                GROUP BY m.contact_id, m.purpose, COALESCE(m.campaign_id, 0), c.phone, c.customer_phone
             ),
@@ -133,6 +138,50 @@ public class WaResultsService {
         }
     }
 
+    /**
+     * Hilos para las consultas de esta pestaña. Son pocos a propósito: aunque varias personas la abran a la vez, la
+     * pestaña nunca ocupa más de estas conexiones de la base.
+     */
+    private static final ExecutorService POOL = Executors.newFixedThreadPool(6, r -> {
+        Thread t = new Thread(r, "wa-results");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private static <T> CompletableFuture<T> async(Supplier<T> query) {
+        return CompletableFuture.supplyAsync(query, POOL);
+    }
+
+    /** Espera un bloque; si falló, lanza el mismo error que habría lanzado corriendo en línea. */
+    private static Object join(CompletableFuture<?> block) {
+        try {
+            return block.join();
+        } catch (CompletionException ex) {
+            if (ex.getCause() instanceof RuntimeException cause) {
+                throw cause;
+            }
+            throw ex;
+        }
+    }
+
+    private record CachedBaseline(long at, Map<String, Object> value) {
+    }
+
+    private final Map<Integer, CachedBaseline> baselines = new ConcurrentHashMap<>();
+
+    /**
+     * La línea base mira las ventas de los 180 días ANTERIORES al primer envío: ya no cambia, así que se calcula una
+     * vez por hora (por cada ventana de días) en vez de recorrer todas las ventas cada vez que se abre la pestaña.
+     */
+    private Map<String, Object> baseline(int days, Supplier<Map<String, Object>> query) {
+        CachedBaseline cached = baselines.get(days);
+        if (cached == null || System.currentTimeMillis() - cached.at() > 3_600_000L) {
+            cached = new CachedBaseline(System.currentTimeMillis(), query.get());
+            baselines.put(days, cached);
+        }
+        return new LinkedHashMap<>(cached.value());
+    }
+
     public Map<String, Object> results(LocalDate from, LocalDate to, Integer days, boolean includeTest) throws BusinessException {
         guard.assertCanView();
         Map<String, Object> out = new LinkedHashMap<>();
@@ -148,11 +197,15 @@ public class WaResultsService {
         int window = days != null && days > 0 ? Math.min(days, 90)
                 : Math.max(1, Math.min(90, settings.getInt(WaSettingsService.RESULTS_ATTRIBUTION_DAYS, 14)));
         NamedParameterJdbcTemplate named = new NamedParameterJdbcTemplate(jdbc);
+        int tz = hoursToGuatemala();
         MapSqlParameterSource p = new MapSqlParameterSource()
                 .addValue("from", Timestamp.valueOf(start.atStartOfDay()))
                 .addValue("to", Timestamp.valueOf(end.plusDays(1).atStartOfDay()))
+                // Los mismos límites en hora del servidor: se comparan directo contra la columna y así sirve el índice.
+                .addValue("fromSrv", Timestamp.valueOf(start.atStartOfDay().minusHours(tz)))
+                .addValue("toSrv", Timestamp.valueOf(end.plusDays(1).atStartOfDay().minusHours(tz)))
                 .addValue("days", window)
-                .addValue("tz", hoursToGuatemala())
+                .addValue("tz", tz)
                 .addValue("now", Timestamp.valueOf(LocalDateTime.now(GUATEMALA)))
                 .addValue("includeTest", includeTest);
 
@@ -162,7 +215,10 @@ public class WaResultsService {
         out.put("days", window);
         out.put("includeTest", includeTest);
 
-        out.put("funnel", named.queryForList("WITH " + TOUCHES + """
+        // Cada bloque es una consulta independiente: se reparten entre varios hilos en vez de correr una tras otra, y
+        // se juntan al final en el mismo orden de siempre.
+        Map<String, CompletableFuture<?>> blocks = new LinkedHashMap<>();
+        blocks.put("funnel", async(() -> named.queryForList("WITH " + TOUCHES + """
                 , replied AS (
                   SELECT DISTINCT t.purpose, t.contact_id FROM touches t
                    WHERE EXISTS (SELECT 1 FROM wa_message i WHERE i.contact_id = t.contact_id AND i.direction = 'IN'
@@ -179,25 +235,31 @@ public class WaResultsService {
                        (SELECT COUNT(*) FROM per_purpose_sales s WHERE s.purpose = t.purpose) AS sales,
                        (SELECT COALESCE(SUM(s.amount), 0) FROM per_purpose_sales s WHERE s.purpose = t.purpose) AS amount
                   FROM touches t GROUP BY t.purpose ORDER BY t.purpose
-                """, p));
+                """, p)));
 
-        out.put("totals", named.queryForMap(TOTALS, p));
+        blocks.put("totals", async(() -> named.queryForMap(TOTALS, p)));
 
         // Mismo cálculo en el período inmediatamente anterior, de igual duración, para comparar.
         long length = java.time.temporal.ChronoUnit.DAYS.between(start, end) + 1;
         MapSqlParameterSource prev = new MapSqlParameterSource(p.getValues())
                 .addValue("from", Timestamp.valueOf(start.minusDays(length).atStartOfDay()))
-                .addValue("to", Timestamp.valueOf(start.atStartOfDay()));
-        Map<String, Object> previous = safe("periodo anterior", () -> named.queryForMap(TOTALS, prev));
-        if (previous != null) {
-            previous.put("from", start.minusDays(length).toString());
-            previous.put("to", start.minusDays(1).toString());
-        }
-        out.put("previous", previous);
-        // Cada venta una sola vez y con un solo origen (remarketing, chat, página, anuncio, recompra).
-        out.put("byOrigin", safe("por origen", () -> originResults.build(named, p, prev)));
+                .addValue("to", Timestamp.valueOf(start.atStartOfDay()))
+                .addValue("fromSrv", Timestamp.valueOf(start.minusDays(length).atStartOfDay().minusHours(tz)))
+                .addValue("toSrv", Timestamp.valueOf(start.atStartOfDay().minusHours(tz)));
+        blocks.put("previous", async(() -> {
+            Map<String, Object> previous = safe("periodo anterior", () -> named.queryForMap(TOTALS, prev));
+            if (previous != null) {
+                previous.put("from", start.minusDays(length).toString());
+                previous.put("to", start.minusDays(1).toString());
+            }
+            return previous;
+        }));
+        // Cada venta una sola vez y con un solo origen (remarketing, chat, página, anuncio, recompra). Se calcula al
+        // final, en este hilo (reparte sus propias consultas); aquí solo se aparta su lugar en la respuesta.
+        CompletableFuture<Object> byOrigin = new CompletableFuture<>();
+        blocks.put("byOrigin", byOrigin);
 
-        out.put("baseline", safe("línea base", () -> named.queryForMap("""
+        blocks.put("baseline", async(() -> safe("línea base", () -> baseline(window, () -> named.queryForMap("""
                 WITH launch AS (
                   SELECT MIN(COALESCE(sent_at, created_at)) + MAKE_INTERVAL(hours => :tz) AS at
                     FROM wa_message WHERE direction = 'OUT' AND msg_type = 'TEMPLATE'
@@ -223,11 +285,11 @@ public class WaResultsService {
                             AND a.at <= f.first_at + MAKE_INTERVAL(days => :days))) AS repeat_buyers,
                        (SELECT CAST(at AS DATE) FROM launch) AS launch_date
                   FROM firsts f
-                """, p)));
+                """, p)))));
 
-        out.put("coverage", safe("cobertura", () -> coverage(named, p, start)));
-        out.put("health", safe("salud del envío", () -> health(named, p)));
-        out.put("daily", safe("tendencia", () -> named.queryForList("WITH " + TOUCHES + """
+        blocks.put("coverage", async(() -> safe("cobertura", () -> coverage(named, p, start))));
+        blocks.put("health", async(() -> safe("salud del envío", () -> health(named, p))));
+        blocks.put("daily", async(() -> safe("tendencia", () -> named.queryForList("WITH " + TOUCHES + """
                 , d AS (SELECT CAST(g AS DATE) AS day
                           FROM GENERATE_SERIES(CAST(:from AS DATE), CAST(:to AS DATE) - 1, INTERVAL '1 day') g)
                 , msg AS (SELECT CAST(COALESCE(m.sent_at, m.created_at) + MAKE_INTERVAL(hours => :tz) AS DATE) AS day,
@@ -235,8 +297,8 @@ public class WaResultsService {
                             FROM wa_message m LEFT JOIN wa_contact c ON c.id = m.contact_id
                            WHERE m.direction = 'OUT' AND m.msg_type = 'TEMPLATE'
                              AND m.status IN ('ENVIADO', 'ENTREGADO', 'LEIDO')
-                             AND COALESCE(m.sent_at, m.created_at) + MAKE_INTERVAL(hours => :tz) >= :from
-                             AND COALESCE(m.sent_at, m.created_at) + MAKE_INTERVAL(hours => :tz) < :to
+                             AND COALESCE(m.sent_at, m.created_at) >= :fromSrv
+                             AND COALESCE(m.sent_at, m.created_at) < :toSrv
                              AND (:includeTest OR c.tags IS NULL OR c.tags NOT LIKE '%,PRUEBA,%')
                            GROUP BY 1)
                 , sl AS (SELECT CAST(at AS DATE) AS day, COUNT(*) AS sales, SUM(amount) AS amount
@@ -244,9 +306,9 @@ public class WaResultsService {
                 SELECT d.day, COALESCE(msg.n, 0) AS messages, COALESCE(sl.sales, 0) AS sales,
                        COALESCE(sl.amount, 0) AS amount
                   FROM d LEFT JOIN msg ON msg.day = d.day LEFT JOIN sl ON sl.day = d.day ORDER BY d.day
-                """, p)));
+                """, p))));
 
-        out.put("campaigns", named.queryForList("WITH " + TOUCHES + """
+        blocks.put("campaigns", async(() -> named.queryForList("WITH " + TOUCHES + """
                 , per_campaign AS (SELECT DISTINCT campaign_id, contact_id, channel, sale_id, amount FROM matched
                                     WHERE purpose = 'CAMPANA')
                 SELECT t.campaign_id, COALESCE(cp.name, 'Campaña #' || t.campaign_id) AS name, cp.launched_at,
@@ -258,31 +320,36 @@ public class WaResultsService {
                   FROM touches t LEFT JOIN wa_campaign cp ON cp.id = t.campaign_id
                  WHERE t.purpose = 'CAMPANA'
                  GROUP BY t.campaign_id, cp.name, cp.launched_at ORDER BY cp.launched_at DESC NULLS LAST
-                """, p));
+                """, p)));
 
-        out.put("recentSales", named.queryForList("WITH " + TOUCHES + """
+        blocks.put("recentSales", async(() -> named.queryForList("WITH " + TOUCHES + """
                 SELECT m.channel, m.sale_id, m.sale_ref, m.at, m.amount, m.contact_id, c.name, c.phone,
                        STRING_AGG(DISTINCT m.purpose, ',') AS purposes,
                        MIN(EXTRACT(EPOCH FROM (m.at - m.first_at)) / 86400.0) AS days_after
                   FROM matched m JOIN wa_contact c ON c.id = m.contact_id
                  GROUP BY m.channel, m.sale_id, m.sale_ref, m.at, m.amount, m.contact_id, c.name, c.phone
                  ORDER BY m.at DESC LIMIT 60
-                """, p));
+                """, p)));
 
         // Pedidos que tomó el bot y ya son venta en línea (no dependen del celular: vienen del propio chat).
-        out.put("botOrders", named.queryForMap("""
+        blocks.put("botOrders", async(() -> named.queryForMap("""
                 SELECT COUNT(*) FILTER (WHERE status = 'VENTA_CREADA') AS created,
                        COALESCE(SUM(total) FILTER (WHERE status = 'VENTA_CREADA'), 0) AS created_amount,
                        COUNT(*) FILTER (WHERE status = 'BORRADOR') AS pending,
                        COUNT(*) FILTER (WHERE status = 'DESCARTADO') AS discarded
                   FROM wa_order w WHERE created_at >= :from AND created_at < :to AND (:includeTest OR NOT test_mode)
                    AND COALESCE(TO_JSONB(w) ->> 'source', 'BOT') = 'BOT'
-                """, p));
+                """, p)));
 
-        out.put("chatSales", safe("ventas desde el chat", () -> chatSales(named, p)));
+        blocks.put("chatSales", async(() -> safe("ventas desde el chat", () -> chatSales(named, p))));
 
-        out.put("ai", aiUsage(named, p));
-        out.put("codes", codes(named, p));
+        blocks.put("ai", async(() -> aiUsage(named, p)));
+        blocks.put("codes", async(() -> codes(named, p)));
+
+        byOrigin.complete(safe("por origen", () -> originResults.build(named, p, prev, POOL)));
+        for (Map.Entry<String, CompletableFuture<?>> block : blocks.entrySet()) {
+            out.put(block.getKey(), join(block.getValue()));
+        }
         return out;
     }
 
@@ -341,8 +408,8 @@ public class WaResultsService {
                        COUNT(*) FILTER (WHERE m.status IN ('ENTREGADO', 'LEIDO') AND m.purpose <> 'FACTURA') AS marketing_delivered
                   FROM wa_message m LEFT JOIN wa_contact c ON c.id = m.contact_id
                  WHERE m.direction = 'OUT' AND m.msg_type = 'TEMPLATE' AND m.purpose IN ('FACTURA', 'REMARKETING', 'CAMPANA')
-                   AND COALESCE(m.sent_at, m.created_at) + MAKE_INTERVAL(hours => :tz) >= :from
-                   AND COALESCE(m.sent_at, m.created_at) + MAKE_INTERVAL(hours => :tz) < :to
+                   AND COALESCE(m.sent_at, m.created_at) >= :fromSrv
+                   AND COALESCE(m.sent_at, m.created_at) < :toSrv
                    AND (:includeTest OR c.tags IS NULL OR c.tags NOT LIKE '%,PRUEBA,%')
                 """, p));
         h.putAll(named.queryForMap("""
@@ -356,8 +423,8 @@ public class WaResultsService {
                 SELECT COALESCE(NULLIF(TRIM(m.error), ''), 'Sin detalle') AS error, COUNT(*) AS n
                   FROM wa_message m
                  WHERE m.direction = 'OUT' AND m.status = 'FALLIDO'
-                   AND COALESCE(m.sent_at, m.created_at) + MAKE_INTERVAL(hours => :tz) >= :from
-                   AND COALESCE(m.sent_at, m.created_at) + MAKE_INTERVAL(hours => :tz) < :to
+                   AND COALESCE(m.sent_at, m.created_at) >= :fromSrv
+                   AND COALESCE(m.sent_at, m.created_at) < :toSrv
                  GROUP BY 1 ORDER BY n DESC LIMIT 5
                 """, p));
         BigDecimal utility = price(WaSettingsService.MSG_PRICE_UTILITY_USD);

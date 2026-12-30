@@ -31,10 +31,16 @@ public class WaInfoTopicService {
     private final JdbcTemplate jdbc;
     private final WaAccessGuard guard;
 
+    private volatile boolean tableReady;
+
     public boolean ready() {
+        if (tableReady) {
+            return true;
+        }
         try {
-            return Boolean.TRUE.equals(jdbc.queryForObject(
+            tableReady = Boolean.TRUE.equals(jdbc.queryForObject(
                     "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'wa_info_topic')", Boolean.class));
+            return tableReady;
         } catch (Exception ex) {
             return false;
         }

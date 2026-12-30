@@ -69,8 +69,13 @@ public class WaPushService {
 
     // ------------------------------------------------------------------ teléfonos registrados
 
+    private volatile boolean tableReady;
+
     private boolean ready() {
-        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT TO_REGCLASS('wa_push_device') IS NOT NULL", Boolean.class));
+        if (!tableReady) {
+            tableReady = Boolean.TRUE.equals(jdbc.queryForObject("SELECT TO_REGCLASS('wa_push_device') IS NOT NULL", Boolean.class));
+        }
+        return tableReady;
     }
 
     /** La app registra su token al entrar al chat. El mismo teléfono con otro usuario cambia de dueño. */
