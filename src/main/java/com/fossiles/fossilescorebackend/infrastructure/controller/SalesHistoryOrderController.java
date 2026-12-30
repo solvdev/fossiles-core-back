@@ -61,14 +61,16 @@ public class SalesHistoryOrderController {
             @RequestPart("file") MultipartFile file,
             @RequestParam int year,
             @RequestParam int month,
-            @RequestParam(defaultValue = "true") boolean dryRun) throws BusinessException {
+            @RequestParam(defaultValue = "true") boolean dryRun,
+            @RequestPart(value = "corrections", required = false) String corrections) throws BusinessException {
         byte[] content;
         try {
             content = file.getBytes();
         } catch (IOException e) {
             throw new BusinessException("No se pudo leer el archivo subido.");
         }
-        return ResponseEntity.ok(importService.importFile(year, month, file.getOriginalFilename(), content, !dryRun));
+        return ResponseEntity.ok(importService.importFile(year, month, file.getOriginalFilename(), content, !dryRun,
+                corrections));
     }
 
     @GetMapping("/order-suggestion")
