@@ -46,7 +46,9 @@ class SalesHistoryImportServiceTest {
         when(products.findAll()).thenReturn(List.of(
                 ProductEntity.builder().id(1L).code("AC-1").name("CANGURERA UNISEX").status("ACTIVE").build(),
                 ProductEntity.builder().id(2L).code("BD-14").name("BOLSO TIFFANY").status("ACTIVE").build(),
-                ProductEntity.builder().id(3L).code("SUM-1").name("BOLSA DE EMPAQUE").status("ACTIVE").build()));
+                ProductEntity.builder().id(3L).code("SUM-1").name("BOLSA DE EMPAQUE").status("ACTIVE").build(),
+                ProductEntity.builder().id(4L).code("MR-5").name("MARICONERA OLBAN").status("ACTIVE").build(),
+                ProductEntity.builder().id(5L).code("B-99H").name("BILLETERA SLIDE CABALLERO").status("ACTIVE").build()));
         when(colors.findAll()).thenReturn(List.of(
                 ColorEntity.builder().id(10L).name("CAFE").build(),
                 ColorEntity.builder().id(11L).name("NEGRO").build(),
@@ -55,9 +57,8 @@ class SalesHistoryImportServiceTest {
         service = new SalesHistoryImportService(jdbc, products, colors, mock(SecurityUtil.class));
     }
 
-    @Test
-    void readsTheClientLayoutAndReportsWhatItCannotMatch() throws Exception {
-        byte[] file = workbook(new Object[][]{
+    private static byte[] clientFile() throws Exception {
+        return workbook(new Object[][]{
                 {"AC-1", "Cangurera Unisex", "Café", 1},
                 {"AC-1", "Cangurera Unisex", "Café", 2},          // se suma con la anterior
                 {"ac-1", "Cangurera Unisex", "Whisky/Café", 4},
@@ -68,10 +69,14 @@ class SalesHistoryImportServiceTest {
                 {"AC-1", "Cangurera Unisex", "Negro", "muchas"},  // cantidad que no es número
                 {"AC-1", "Cangurera Unisex", "Negro", 0},         // sin venta: se omite sin avisar
                 {"SUM-1", "Bolsa de empaque", "", 40},            // empaque: no se produce
+                {"Pendiente", "Mariconera Olvan", "Negro", 6},    // mal escrito: se sugiere MR-5
                 {"Total", "", "", 59},
         });
+    }
 
-        ImportResult result = service.importFile(2026, 1, "Ventas_Enero_2026.xlsx", file, false);
+    @Test
+    void readsTheClientLayoutAndSuggestsWhatItCannotMatch() throws Exception {
+        ImportResult result = service.importFile(2026, 1, "Ventas_Enero_2026.xlsx", clientFile(), false);
 
         assertFalse(result.applied());
         assertEquals(10, result.totalUnits());
@@ -79,9 +84,34 @@ class SalesHistoryImportServiceTest {
                 new Line(1L, "AC-1", "CANGURERA UNISEX", 12L, "WHISKY/CAFE", "", 4),
                 new Line(1L, "AC-1", "CANGURERA UNISEX", 10L, "CAFE", "", 3),
                 new Line(2L, "BD-14", "BOLSO TIFFANY", 11L, "NEGRO", "", 3)), result.lines());
-        assertEquals(List.of(10, 11, 12, 13), result.issues().stream().map(i -> i.row()).toList());
-        assertTrue(result.issues().get(2).message().contains("«Ne»"));
+        assertEquals(List.of(13), result.issues().stream().map(i -> i.row()).toList());
+
+        assertEquals(List.of("|MOCHILA JADE", "B-99|BILLETERA B-99", "|MARICONERA OLVAN"),
+                result.unmatchedProducts().stream().map(u -> u.key()).toList());
+        assertEquals(List.of("B-99H"),
+                result.unmatchedProducts().get(1).suggestions().stream().map(o -> o.code()).toList());
+        assertEquals("MR-5", result.unmatchedProducts().get(2).suggestions().get(0).code());
+        assertEquals(6, result.unmatchedProducts().get(2).units());
+
+        assertEquals(List.of("NE"), result.unmatchedColors().stream().map(u -> u.key()).toList());
+        assertEquals("NEGRO", result.unmatchedColors().get(0).suggestions().get(0).name());
+        assertFalse(result.products().isEmpty());
         verify(jdbc, never()).batchUpdate(anyString(), any(SqlParameterSource[].class));
+    }
+
+    @Test
+    void appliesTheCorrectionsChosenInTheReview() throws Exception {
+        String corrections = "{\"products\":{\"|MARICONERA OLVAN\":4,\"B-99|BILLETERA B-99\":5,\"|MOCHILA JADE\":0},"
+                + "\"colors\":{\"NE\":11}}";
+
+        ImportResult result = service.importFile(2026, 1, "Ventas_Enero_2026.xlsx", clientFile(), false, corrections);
+
+        assertTrue(result.unmatchedProducts().isEmpty());
+        assertTrue(result.unmatchedColors().isEmpty());
+        assertEquals(23, result.totalUnits());
+        assertTrue(result.lines().contains(new Line(4L, "MR-5", "MARICONERA OLBAN", 11L, "NEGRO", "", 6)));
+        assertTrue(result.lines().contains(new Line(5L, "B-99H", "BILLETERA SLIDE CABALLERO", 11L, "NEGRO", "", 5)));
+        assertTrue(result.lines().contains(new Line(1L, "AC-1", "CANGURERA UNISEX", 11L, "NEGRO", "", 2)));
     }
 
     @Test

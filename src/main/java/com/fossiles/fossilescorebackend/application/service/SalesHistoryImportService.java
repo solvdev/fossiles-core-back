@@ -1,6 +1,9 @@
 package com.fossiles.fossilescorebackend.application.service;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
+import com.fossiles.fossilescorebackend.application.util.NameSimilarity;
 import com.fossiles.fossilescorebackend.application.util.ProductCinchoType;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ColorEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductEntity;
@@ -65,6 +68,13 @@ public class SalesHistoryImportService {
     /** El encabezado puede venir debajo de un título: se busca en las primeras filas de cada hoja. */
     private static final int HEADER_SEARCH_ROWS = 15;
     private static final int MAX_ISSUES = 300;
+    private static final int MAX_SUGGESTIONS = 3;
+    private static final double MIN_SUGGESTION_SCORE = 0.25;
+    private static final String KIND_PRODUCT = "PRODUCT";
+    private static final String KIND_COLOR = "COLOR";
+    /** Código que el cliente pone cuando el producto aún no tiene código. */
+    private static final String NO_CODE = "PENDIENTE";
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final NamedParameterJdbcTemplate jdbc;
     private final ProductRepository productRepository;
@@ -78,9 +88,31 @@ public class SalesHistoryImportService {
                        String size, int quantity) {
     }
 
+    public record Option(Long id, String code, String name) {
+    }
+
+    /** Producto del archivo que no existe en el sistema, con los más parecidos para que la persona elija. */
+    public record UnmatchedProduct(String key, String code, String name, int rows, int units,
+                                   List<Option> suggestions) {
+    }
+
+    public record UnmatchedColor(String key, String text, int rows, int units, List<Option> suggestions) {
+    }
+
+    /**
+     * Lo que la persona eligió al revisar: clave del archivo → id del sistema (0 = omitir esas filas).
+     * Al guardar, las equivalencias quedan para los próximos archivos.
+     */
+    public record Corrections(Map<String, Long> products, Map<String, Long> colors) {
+        static Corrections empty() {
+            return new Corrections(Map.of(), Map.of());
+        }
+    }
+
     public record ImportResult(int periodYear, int periodMonth, String fileName, boolean applied,
                                boolean replacesExisting, int rowsRead, int totalUnits, int skippedRows,
-                               List<Line> lines, List<Issue> issues) {
+                               List<Line> lines, List<Issue> issues, List<UnmatchedProduct> unmatchedProducts,
+                               List<UnmatchedColor> unmatchedColors, List<Option> products, List<Option> colors) {
     }
 
     public record Period(Long id, int periodYear, int periodMonth, String fileName, int lineCount, int totalUnits,
@@ -151,14 +183,23 @@ public class SalesHistoryImportService {
     @Transactional
     public ImportResult importFile(int year, int month, String fileName, byte[] content, boolean apply)
             throws BusinessException {
+        return importFile(year, month, fileName, content, apply, null);
+    }
+
+    /** {@code correctionsJson}: {"products": {clave: id}, "colors": {clave: id}} con lo elegido en la revisión. */
+    @Transactional
+    public ImportResult importFile(int year, int month, String fileName, byte[] content, boolean apply,
+                                   String correctionsJson) throws BusinessException {
+        Corrections corrections = parseCorrections(correctionsJson);
         if (month < 1 || month > 12 || year < 2000 || year > 2100) {
             throw new BusinessException("Elige el mes y el año del historial.");
         }
         if (content == null || content.length == 0) {
             throw new BusinessException("El archivo está vacío.");
         }
-        Catalog catalog = loadCatalog();
+        Catalog catalog = loadCatalog(corrections);
         Map<String, Line> lines = new LinkedHashMap<>();
+        Unmatched unmatched = new Unmatched();
         List<Issue> issues = new ArrayList<>();
         int[] counters = new int[2]; // 0 = filas leídas, 1 = filas omitidas
         boolean headerFound = false;
@@ -175,7 +216,7 @@ public class SalesHistoryImportService {
                     if (row == null) {
                         continue;
                     }
-                    readRow(sheet.getSheetName(), row, header, catalog, lines, issues, counters);
+                    readRow(sheet.getSheetName(), row, header, catalog, lines, issues, counters, unmatched);
                 }
             }
         } catch (Exception e) {
@@ -197,10 +238,13 @@ public class SalesHistoryImportService {
                 throw new BusinessException("No se reconoció ningún producto del archivo; no se guardó nada.");
             }
             save(year, month, fileName, sorted, totalUnits);
+            saveAliases(corrections, catalog);
         }
+        boolean pending = !unmatched.products.isEmpty() || !unmatched.colors.isEmpty();
         List<Issue> shownIssues = issues.size() > MAX_ISSUES ? issues.subList(0, MAX_ISSUES) : issues;
         return new ImportResult(year, month, fileName, apply, exists, counters[0], totalUnits, counters[1],
-                sorted, shownIssues);
+                sorted, shownIssues, unmatched.productList(catalog), unmatched.colorList(catalog),
+                pending ? catalog.productOptions() : List.of(), pending ? catalog.colorOptions() : List.of());
     }
 
     private void save(int year, int month, String fileName, List<Line> lines, int totalUnits) {
@@ -242,14 +286,169 @@ public class SalesHistoryImportService {
     private record Header(int rowIndex, Integer code, Integer product, Integer color, Integer size, Integer qty) {
     }
 
+    /** {@code productAlias}/{@code colorAlias}: clave del archivo → id del sistema; 0 = omitir. */
     private record Catalog(Map<String, ProductEntity> byCode, Map<String, ProductEntity> byName,
-                           Map<String, ColorEntity> colorByName) {
+                           Map<String, ColorEntity> colorByName, Map<Long, ProductEntity> productById,
+                           Map<Long, ColorEntity> colorById, Map<String, Long> productAlias,
+                           Map<String, Long> colorAlias) {
+
+        List<Option> productOptions() {
+            return productById.values().stream()
+                    .filter(p -> !ProductCinchoType.isPackagingProductCode(p.getCode()) && !isInactive(p))
+                    .sorted(Comparator.comparing(p -> Objects.toString(p.getCode(), "")))
+                    .map(p -> new Option(p.getId(), p.getCode(), p.getName()))
+                    .toList();
+        }
+
+        List<Option> colorOptions() {
+            return colorById.values().stream()
+                    .sorted(Comparator.comparing(c -> Objects.toString(c.getName(), "")))
+                    .map(c -> new Option(c.getId(), null, c.getName()))
+                    .toList();
+        }
     }
 
-    private Catalog loadCatalog() {
+    /** Filas que no cuadraron, agrupadas por cómo vienen escritas en el archivo. */
+    private static final class Unmatched {
+        final Map<String, int[]> products = new LinkedHashMap<>(); // clave → {filas, unidades}
+        final Map<String, String[]> productText = new HashMap<>(); // clave → {código, nombre}
+        final Map<String, int[]> colors = new LinkedHashMap<>();
+        final Map<String, String> colorText = new HashMap<>();
+
+        void product(String key, String code, String name, int quantity) {
+            int[] count = products.computeIfAbsent(key, k -> new int[2]);
+            count[0]++;
+            count[1] += quantity;
+            productText.putIfAbsent(key, new String[]{code, name});
+        }
+
+        void color(String key, String text, int quantity) {
+            int[] count = colors.computeIfAbsent(key, k -> new int[2]);
+            count[0]++;
+            count[1] += quantity;
+            colorText.putIfAbsent(key, text);
+        }
+
+        List<UnmatchedProduct> productList(Catalog catalog) {
+            List<UnmatchedProduct> out = new ArrayList<>();
+            products.forEach((key, count) -> {
+                String[] text = productText.get(key);
+                out.add(new UnmatchedProduct(key, text[0], text[1], count[0], count[1],
+                        suggestProducts(text[0], text[1], catalog)));
+            });
+            return out;
+        }
+
+        List<UnmatchedColor> colorList(Catalog catalog) {
+            List<UnmatchedColor> out = new ArrayList<>();
+            colors.forEach((key, count) -> out.add(new UnmatchedColor(key, colorText.get(key), count[0], count[1],
+                    suggestColors(colorText.get(key), catalog))));
+            return out;
+        }
+    }
+
+    private record Scored(Option option, double score) {
+    }
+
+    /** Los productos más parecidos por nombre; pesa más si el código del archivo aparece en el código o el nombre. */
+    static List<Option> suggestProducts(String code, String name, Catalog catalog) {
+        String docCode = NameSimilarity.normalize(code);
+        boolean hasCode = !docCode.isEmpty() && !docCode.equals(NO_CODE);
+        List<Scored> scored = new ArrayList<>();
+        for (ProductEntity p : catalog.productById().values()) {
+            if (ProductCinchoType.isPackagingProductCode(p.getCode()) || isInactive(p)) {
+                continue;
+            }
+            double score = NameSimilarity.score(name, p.getName());
+            if (hasCode) {
+                String productCode = NameSimilarity.normalize(p.getCode());
+                String productName = " " + NameSimilarity.normalize(p.getName()) + " ";
+                if (productName.contains(" " + docCode + " ")) {
+                    score = Math.max(score, 0.9);
+                } else if (productCode.startsWith(docCode)) {
+                    score = Math.max(score, 0.85);
+                }
+            }
+            if (score >= MIN_SUGGESTION_SCORE) {
+                scored.add(new Scored(new Option(p.getId(), p.getCode(), p.getName()), score));
+            }
+        }
+        return top(scored);
+    }
+
+    static List<Option> suggestColors(String text, Catalog catalog) {
+        String doc = NameSimilarity.normalize(text);
+        List<Scored> scored = new ArrayList<>();
+        for (ColorEntity c : catalog.colorById().values()) {
+            String name = NameSimilarity.normalize(c.getName());
+            double score = NameSimilarity.score(text, c.getName());
+            // «Ne» → NEGRO: un texto cortado sugiere los colores que empiezan igual, primero el más corto.
+            if (doc.length() >= 2 && name.startsWith(doc)) {
+                score = Math.max(score, 0.8 - name.length() / 1000.0);
+            }
+            if (score >= MIN_SUGGESTION_SCORE) {
+                scored.add(new Scored(new Option(c.getId(), null, c.getName()), score));
+            }
+        }
+        return top(scored);
+    }
+
+    private static List<Option> top(List<Scored> scored) {
+        scored.sort(Comparator.comparingDouble(Scored::score).reversed()
+                .thenComparing(s -> Objects.toString(s.option().name(), "")));
+        return scored.stream().limit(MAX_SUGGESTIONS).map(Scored::option).toList();
+    }
+
+    private static Corrections parseCorrections(String json) throws BusinessException {
+        if (json == null || json.isBlank()) {
+            return Corrections.empty();
+        }
+        try {
+            Map<String, Map<String, Long>> raw = MAPPER.readValue(json, new TypeReference<>() {});
+            return new Corrections(raw.getOrDefault("products", Map.of()), raw.getOrDefault("colors", Map.of()));
+        } catch (Exception e) {
+            throw new BusinessException("Las correcciones no se pudieron leer. Vuelve a subir el archivo.");
+        }
+    }
+
+    /** Guarda lo elegido en esta revisión (no los «omitir») para reconocerlo solo en los próximos archivos. */
+    private void saveAliases(Corrections corrections, Catalog catalog) {
+        List<SqlParameterSource> rows = new ArrayList<>();
+        corrections.products().forEach((key, id) -> {
+            if (id != null && id > 0 && catalog.productById().containsKey(id)) {
+                rows.add(aliasRow(KIND_PRODUCT, key, id));
+            }
+        });
+        corrections.colors().forEach((key, id) -> {
+            if (id != null && id > 0 && catalog.colorById().containsKey(id)) {
+                rows.add(aliasRow(KIND_COLOR, key, id));
+            }
+        });
+        if (rows.isEmpty()) {
+            return;
+        }
+        jdbc.batchUpdate("""
+                INSERT INTO sales_history_alias (kind, source_key, target_id, created_at, created_by)
+                VALUES (:kind, :key, :target, NOW(), :by)
+                ON CONFLICT (kind, source_key) DO UPDATE SET target_id = EXCLUDED.target_id,
+                                                             created_at = NOW(), created_by = EXCLUDED.created_by
+                """, rows.toArray(SqlParameterSource[]::new));
+    }
+
+    private SqlParameterSource aliasRow(String kind, String key, Long target) {
+        return new MapSqlParameterSource("kind", kind)
+                .addValue("key", key.substring(0, Math.min(300, key.length())))
+                .addValue("target", target)
+                .addValue("by", securityUtil.getCurrentUserId());
+    }
+
+    private Catalog loadCatalog(Corrections corrections) {
         Map<String, ProductEntity> byCode = new HashMap<>();
         Map<String, ProductEntity> byName = new HashMap<>();
+        Map<Long, ProductEntity> productById = new LinkedHashMap<>();
+        Map<Long, ColorEntity> colorById = new LinkedHashMap<>();
         for (ProductEntity p : productRepository.findAll()) {
+            productById.put(p.getId(), p);
             if (p.getCode() != null) {
                 byCode.putIfAbsent(key(p.getCode()), p);
             }
@@ -260,11 +459,34 @@ public class SalesHistoryImportService {
         }
         Map<String, ColorEntity> colors = new HashMap<>();
         for (ColorEntity c : colorRepository.findAll()) {
+            colorById.put(c.getId(), c);
             if (c.getName() != null) {
                 colors.putIfAbsent(key(c.getName()), c);
             }
         }
-        return new Catalog(byCode, byName, colors);
+        // Equivalencias guardadas, y encima lo que la persona eligió en esta revisión.
+        Map<String, Long> productAlias = new HashMap<>();
+        Map<String, Long> colorAlias = new HashMap<>();
+        for (Map<String, Object> row : jdbc.queryForList(
+                "SELECT kind, source_key, target_id FROM sales_history_alias", new MapSqlParameterSource())) {
+            Long target = ((Number) row.get("target_id")).longValue();
+            if (KIND_PRODUCT.equals(row.get("kind"))) {
+                productAlias.put((String) row.get("source_key"), target);
+            } else {
+                colorAlias.put((String) row.get("source_key"), target);
+            }
+        }
+        corrections.products().forEach((k, v) -> {
+            if (v != null) {
+                productAlias.put(k, v);
+            }
+        });
+        corrections.colors().forEach((k, v) -> {
+            if (v != null) {
+                colorAlias.put(k, v);
+            }
+        });
+        return new Catalog(byCode, byName, colors, productById, colorById, productAlias, colorAlias);
     }
 
     private static boolean isInactive(ProductEntity p) {
@@ -301,7 +523,7 @@ public class SalesHistoryImportService {
     }
 
     private void readRow(String sheetName, Row row, Header header, Catalog catalog, Map<String, Line> lines,
-                         List<Issue> issues, int[] counters) {
+                         List<Issue> issues, int[] counters, Unmatched unmatched) {
         String code = text(row, header.code());
         String name = text(row, header.product());
         String colorText = text(row, header.color());
@@ -338,23 +560,43 @@ public class SalesHistoryImportService {
         if (product == null && !name.isEmpty()) {
             product = catalog.byName().get(key(name));
         }
+        String productKey = productKey(code, name);
+        boolean skip = false;
         if (product == null) {
-            counters[1]++;
-            issues.add(new Issue(sheetName, rowNumber, label, "No se encontró el producto en el sistema."));
-            return;
+            Long alias = catalog.productAlias().get(productKey);
+            if (alias != null && alias == 0L) {
+                skip = true; // la persona eligió omitir este producto
+            } else if (alias != null) {
+                product = catalog.productById().get(alias);
+            }
+            if (product == null && !skip) {
+                unmatched.product(productKey, code, name, quantity);
+            }
         }
-        if (ProductCinchoType.isPackagingProductCode(product.getCode())) {
+        if (product != null && ProductCinchoType.isPackagingProductCode(product.getCode())) {
             counters[1]++;
             return; // empaques: no se producen
         }
         ColorEntity color = null;
+        boolean colorMissing = false;
         if (!colorText.isEmpty()) {
             color = catalog.colorByName().get(key(colorText));
             if (color == null) {
-                counters[1]++;
-                issues.add(new Issue(sheetName, rowNumber, label, "No se encontró el color «" + colorText + "»."));
-                return;
+                Long alias = catalog.colorAlias().get(key(colorText));
+                if (alias != null && alias == 0L) {
+                    skip = true;
+                } else if (alias != null) {
+                    color = catalog.colorById().get(alias);
+                }
+                if (color == null && !skip) {
+                    colorMissing = true;
+                    unmatched.color(key(colorText), colorText, quantity);
+                }
             }
+        }
+        if (skip || product == null || colorMissing) {
+            counters[1]++;
+            return;
         }
         String size = sizeText.toUpperCase();
         if (size.length() > 20) {
@@ -371,6 +613,12 @@ public class SalesHistoryImportService {
 
     private static String text(Row row, Integer column) {
         return column == null ? "" : ExcelCells.text(row.getCell(column));
+    }
+
+    /** Cómo viene escrito un producto en el archivo: código (si trae uno de verdad) y nombre. */
+    static String productKey(String code, String name) {
+        String normalizedCode = key(code);
+        return (NO_CODE.equals(normalizedCode) ? "" : normalizedCode) + "|" + key(name);
     }
 
     private static String key(String value) {
