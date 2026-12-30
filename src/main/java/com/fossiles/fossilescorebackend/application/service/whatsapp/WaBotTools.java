@@ -222,7 +222,9 @@ public class WaBotTools {
                                 "precio_max", prop("number", "Precio máximo en quetzales.")), List.of())),
                 new AiChatClient.ToolDef("ver_producto",
                         "Detalle de un producto por su nombre (como lo dice el cliente) o código: precio, descuento, foto, "
-                                + "colores y tallas en que se fabrica y kioscos que lo tienen. "
+                                + "colores y tallas en que se fabrica, MEDIDAS del producto (alto, ancho y fondo de un bolso, "
+                                + "billetera, mochila, maletín…) y kioscos que lo tienen. Úsala cuando pregunten cuánto mide "
+                                + "o de qué tamaño es un producto. "
                                 + "Si el nombre coincide con varios productos, los lista para que preguntes cuál.",
                         schema(Map.of("producto", prop("string", "Nombre como lo escribe el cliente (p. ej. «billetera Giorgio», "
                                 + "«el Bob») o código (p. ej. B-56).")), List.of("producto"))),
@@ -351,7 +353,8 @@ public class WaBotTools {
                                 List.of("productos"))),
                 new AiChatClient.ToolDef("info_tienda",
                         "Texto y fotos de un tema de la tienda (los temas están en TEMAS DE LA TIENDA: guía de tallas, "
-                                + "términos y condiciones, cuentas para depósito…). Las fotos del tema se mandan solas después "
+                                + "términos y condiciones, cuentas para depósito…). La guía de tallas es SOLO de cinchos: "
+                                + "para las medidas o el tamaño de otro producto usa ver_producto. Las fotos del tema se mandan solas después "
                                 + "de tu respuesta: no las describas ni repitas su contenido, solo di que ahí van.",
                         schema(Map.of("tema", prop("string", "Título del tema, p. ej. «Guía de tallas».")), List.of("tema"))),
                 new AiChatClient.ToolDef("pasar_a_asesor",
@@ -1222,6 +1225,7 @@ public class WaBotTools {
         if (!madeSizes.isEmpty()) {
             sb.append("\nTallas que se fabrican: ").append(String.join(", ", madeSizes)).append('.');
         }
+        sb.append("\n").append(measuresLine(p));
 
         // Nada de bodega ni existencias: todo se ofrece igual (lo que no hay se fabrica). El tiempo de entrega sale de
         // formas_pago_y_envio y solo se dice cuando va a comprar o pregunta cuándo le llega.
@@ -2623,6 +2627,10 @@ public class WaBotTools {
         if (best.get("body") != null) {
             sb.append("\n").append(best.get("body"));
         }
+        if (WaChatbotService.plain(best.get("title") + " " + best.get("when_to_use")).contains("talla")) {
+            sb.append("\n(Esta guía es SOLO para tallas de cinchos. Si el cliente pregunta las medidas o el tamaño de un "
+                    + "bolso, billetera, mochila u otro producto, NO le mandes esto: usa ver_producto con ese producto.)");
+        }
         int queued = queueTopicImages(session, best);
         if (queued > 0) {
             sb.append("\n(Se le mandan ").append(queued).append(queued == 1 ? " foto" : " fotos")
@@ -2894,6 +2902,58 @@ public class WaBotTools {
         return jdbc.queryForList("SELECT DISTINCT co.name FROM product_variant_leather v JOIN colors co ON co.id = v.color_id "
                         + "WHERE v.product_id = ? ORDER BY co.name", String.class, ((Number) p.get("id")).longValue())
                 .stream().map(WaBotTools::titleCase).toList();
+    }
+
+    private static final java.util.regex.Pattern HAS_CM = java.util.regex.Pattern.compile("\\d\\s*cm", java.util.regex.Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Medidas del producto para ver_producto. Salen de la ficha de la página (product_web.measures o, si está vacío, las
+     * frases de la descripción que traen centímetros). Un cincho se mide por talla; los demás, si no tienen el dato, lo
+     * dicen claro para que el bot no conteste con la guía de tallas de cinchos.
+     */
+    private String measuresLine(Map<String, Object> p) {
+        String found = null;
+        try {
+            List<Map<String, Object>> rows = jdbc.queryForList(
+                    "SELECT measures, description FROM product_web WHERE product_id = ?", ((Number) p.get("id")).longValue());
+            if (!rows.isEmpty()) {
+                found = measuresFrom((String) rows.get(0).get("measures"), (String) rows.get(0).get("description"));
+            }
+        } catch (Exception ex) {
+            log.warn("Bot: no se pudieron leer las medidas del producto {}: {}", p.get("code"), ex.getMessage());
+        }
+        if (found != null) {
+            return "Medidas de este producto: " + found + " Dilas tal cual si pregunta cuánto mide o de qué tamaño es.";
+        }
+        if (isCincho(p)) {
+            return "Medidas: es un cincho, su largo depende de la talla (para elegir talla: info_tienda «Guía de tallas»).";
+        }
+        return "Medidas de este producto: no están cargadas. Si pregunta cuánto mide, dile que de ese modelo no tienes la "
+                + "medida exacta y ofrécele que un asesor se la confirme (pasar_a_asesor si acepta). NO uses la guía de "
+                + "tallas: es solo de cinchos.";
+    }
+
+    /** El campo de medidas si viene lleno; si no, las frases de la descripción que hablan de centímetros. */
+    static String measuresFrom(String measures, String description) {
+        if (measures != null && !measures.isBlank()) {
+            return endWithDot(measures.replaceAll("\\s+", " ").trim());
+        }
+        if (description == null || description.isBlank()) {
+            return null;
+        }
+        List<String> parts = new ArrayList<>();
+        // Corta por renglón y por punto seguido de espacio («29.5cm» no se parte).
+        for (String piece : description.split("\\R|(?<=\\.)\\s+")) {
+            String s = piece.replaceAll("\\s+", " ").trim();
+            if (HAS_CM.matcher(s).find()) {
+                parts.add(endWithDot(s.replaceFirst("(?i)^medidas?\\s*[:,]?\\s*", "")));
+            }
+        }
+        return parts.isEmpty() ? null : String.join(" ", parts);
+    }
+
+    private static String endWithDot(String s) {
+        return s.endsWith(".") ? s : s + ".";
     }
 
     /** Tallas que se fabrican: solo cinchos (niño 16–30, adulto 30–46). */
