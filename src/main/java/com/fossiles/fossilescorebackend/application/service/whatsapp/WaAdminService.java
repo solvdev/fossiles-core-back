@@ -85,18 +85,22 @@ public class WaAdminService {
                 + "COUNT(*) FILTER (WHERE status = 'PENDIENTE_FACTURA') AS pendientes FROM wa_warranty"));
         out.put("queued", jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE status = 'EN_COLA'", Integer.class));
         // Tarjetas del resumen: lo que salió en 30 días, quién contestó la oferta, conversaciones vivas y fallidos de la semana.
-        out.put("invoicesSent", jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE purpose = 'FACTURA' "
-                + "AND status IN ('ENVIADO', 'ENTREGADO', 'LEIDO') AND created_at >= ?", Integer.class, since));
-        out.put("crossSellSent", jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE purpose = 'REMARKETING' "
-                + "AND status IN ('ENVIADO', 'ENTREGADO', 'LEIDO') AND created_at >= ?", Integer.class, since));
+        // Facturas, ofertas y fallidos salen de una sola pasada por los mensajes de 30 días (antes eran tres).
+        Map<String, Object> cards = jdbc.queryForMap("SELECT "
+                + "COUNT(*) FILTER (WHERE purpose = 'FACTURA' AND status IN ('ENVIADO', 'ENTREGADO', 'LEIDO')) AS invoices, "
+                + "COUNT(*) FILTER (WHERE purpose = 'REMARKETING' AND status IN ('ENVIADO', 'ENTREGADO', 'LEIDO')) AS cross_sell, "
+                + "COUNT(*) FILTER (WHERE status = 'FALLIDO' AND created_at >= ?) AS failed_week "
+                + "FROM wa_message WHERE created_at >= ?",
+                Timestamp.valueOf(LocalDate.now().minusDays(7).atStartOfDay()), since);
+        out.put("invoicesSent", ((Number) cards.get("invoices")).intValue());
+        out.put("crossSellSent", ((Number) cards.get("cross_sell")).intValue());
         out.put("crossSellReplied", jdbc.queryForObject("SELECT COUNT(DISTINCT m.contact_id) FROM wa_message m "
                 + "WHERE m.purpose = 'REMARKETING' AND m.status IN ('ENVIADO', 'ENTREGADO', 'LEIDO') AND m.created_at >= ? "
                 + "AND EXISTS (SELECT 1 FROM wa_message i WHERE i.contact_id = m.contact_id AND i.direction = 'IN' "
                 + "AND i.created_at > COALESCE(m.sent_at, m.created_at))", Integer.class, since));
         out.put("openConversations", jdbc.queryForObject("SELECT COUNT(*) FROM wa_contact "
                 + "WHERE last_inbound_at >= ?", Integer.class, Timestamp.valueOf(LocalDateTime.now().minusHours(24))));
-        out.put("failedWeek", jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE status = 'FALLIDO' AND created_at >= ?",
-                Integer.class, Timestamp.valueOf(LocalDate.now().minusDays(7).atStartOfDay())));
+        out.put("failedWeek", ((Number) cards.get("failed_week")).intValue());
         return out;
     }
 
@@ -372,13 +376,19 @@ public class WaAdminService {
      */
     public Map<String, Object> advisorQueue() throws BusinessException {
         guard.assertCanView();
-        List<Map<String, Object>> items = jdbc.queryForList("SELECT c.id AS contact_id, c.name, c.phone, c.last_inbound_at, "
-                + "(SELECT m.body FROM wa_message m WHERE m.contact_id = c.id AND m.direction = 'IN' "
-                + "ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_text "
+        // Esta cola se consulta cada pocos segundos: los que esperan y cuántos son en total salen de una sola consulta
+        // (el total va en «total_waiting» de cada fila) y el último texto se busca solo para los 20 que se muestran.
+        List<Map<String, Object>> items = jdbc.queryForList("SELECT w.contact_id, w.name, w.phone, w.last_inbound_at, "
+                + "(SELECT m.body FROM wa_message m WHERE m.contact_id = w.contact_id AND m.direction = 'IN' "
+                + "ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_text, w.total_waiting "
+                + "FROM (SELECT c.id AS contact_id, c.name, c.phone, c.last_inbound_at, COUNT(*) OVER () AS total_waiting "
                 + "FROM wa_contact c WHERE c.tags LIKE '%,REQUIERE_ASESOR,%' AND c.blocked_at IS NULL "
-                + "ORDER BY c.last_inbound_at DESC NULLS LAST LIMIT 20");
-        Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM wa_contact WHERE tags LIKE '%,REQUIERE_ASESOR,%' "
-                + "AND blocked_at IS NULL", Integer.class);
+                + "ORDER BY c.last_inbound_at DESC NULLS LAST LIMIT 20) w ORDER BY w.last_inbound_at DESC NULLS LAST");
+        long count = 0;
+        for (Map<String, Object> item : items) {
+            Object total = item.remove("total_waiting");
+            count = total instanceof Number n ? n.longValue() : count;
+        }
         Long last = jdbc.queryForObject("SELECT COALESCE(MAX(id), 0) FROM wa_message", Long.class);
         long lastId = last == null ? 0L : last;
         // Solo entre los últimos 500 mensajes de la bitácora: se consulta cada pocos segundos y no debe recorrerla toda.
@@ -387,7 +397,7 @@ public class WaAdminService {
                 + "WHERE m.id > ? AND m.direction = 'IN' AND m.bot_state IS NULL AND c.blocked_at IS NULL "
                 + "AND COALESCE(c.tags, '') NOT LIKE '%,REQUIERE_ASESOR,%' ORDER BY m.id DESC LIMIT 20", lastId - 500);
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("count", count == null ? 0 : count);
+        out.put("count", (int) count);
         out.put("items", items);
         out.put("messages", messages);
         out.put("lastMessageId", lastId);

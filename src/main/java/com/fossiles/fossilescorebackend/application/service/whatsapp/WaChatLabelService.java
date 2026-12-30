@@ -35,8 +35,13 @@ public class WaChatLabelService {
     private final JdbcTemplate jdbc;
     private final WaAccessGuard guard;
 
+    private volatile boolean tableReady;
+
     private boolean ready() {
-        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT TO_REGCLASS('wa_chat_label') IS NOT NULL", Boolean.class));
+        if (!tableReady) {
+            tableReady = Boolean.TRUE.equals(jdbc.queryForObject("SELECT TO_REGCLASS('wa_chat_label') IS NOT NULL", Boolean.class));
+        }
+        return tableReady;
     }
 
     private static Map<String, Object> fixed(String tag, String name, String color) {

@@ -33,14 +33,23 @@ public class WaQuickReplyService {
     private final WaAccessGuard guard;
     private final WaMediaService media;
 
+    private volatile boolean tableReady;
+    private volatile boolean photosColumnReady;
+
     private boolean ready() {
-        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT TO_REGCLASS('wa_quick_reply') IS NOT NULL", Boolean.class));
+        if (!tableReady) {
+            tableReady = Boolean.TRUE.equals(jdbc.queryForObject("SELECT TO_REGCLASS('wa_quick_reply') IS NOT NULL", Boolean.class));
+        }
+        return tableReady;
     }
 
     /** La columna de fotos llega con el script 12; sin ella las respuestas siguen siendo solo texto. */
     private boolean photosReady() {
-        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM information_schema.columns "
-                + "WHERE table_name = 'wa_quick_reply' AND column_name = 'photos')", Boolean.class));
+        if (!photosColumnReady) {
+            photosColumnReady = Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+                    + "WHERE table_name = 'wa_quick_reply' AND column_name = 'photos')", Boolean.class));
+        }
+        return photosColumnReady;
     }
 
     public List<Map<String, Object>> list() throws BusinessException {
