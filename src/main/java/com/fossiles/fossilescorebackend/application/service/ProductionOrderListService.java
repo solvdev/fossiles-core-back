@@ -14,6 +14,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -50,6 +51,7 @@ public class ProductionOrderListService {
             Set.of("ALL", "DRAFT", "PENDING", "IN_PROGRESS", "IN_QA", "COMPLETED", "CANCELLED");
 
     private final ProductionOrderRepository productionOrderRepository;
+    private final ProductionOrderStopService productionOrderStopService;
 
     /**
      * Una página del listado, de la más nueva a la más vieja por fecha de creación.
@@ -112,6 +114,9 @@ public class ProductionOrderListService {
         for (Object[] r : rows) {
             content.add(toItem(r));
         }
+        Map<Long, Integer> stopped = productionOrderStopService.stoppedUnitsByOrder(
+                content.stream().map(ProductionOrderListItemResponse::getId).toList());
+        content.forEach(item -> item.setStoppedQty(stopped.getOrDefault(item.getId(), 0)));
 
         return PageResponse.of(content, totalElements, totalPages, pageSize, pageIndex);
     }
