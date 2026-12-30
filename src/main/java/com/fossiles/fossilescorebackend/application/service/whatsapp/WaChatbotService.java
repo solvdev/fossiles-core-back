@@ -667,6 +667,9 @@ public class WaChatbotService {
      */
     private void deliver(long contactId, String phone, String channel, String reply, WaBotTools.Session session) {
         String text = reply == null ? "" : reply;
+        if (session.nativeCatalog() != null) {
+            text = catalogBody(text);
+        }
         if (session.nativeCatalog() != null && text.length() <= MAX_CATALOG_BODY
                 && sendNativeCatalog(contactId, phone, channel, session.nativeCatalog(), text)) {
             return;
@@ -678,6 +681,56 @@ public class WaChatbotService {
             replyNow(contactId, phone, channel, followUp);
         }
         sendPhotos(contactId, phone, channel, session.photos());
+    }
+
+    /**
+     * Texto que acompaña al catálogo nativo. Las tarjetas ya traen nombre, foto y precio, así que el listado que a veces
+     * escribe la IA sobra: se quitan sus renglones (viñetas o numerados, salvo los que llevan un enlace) y los títulos
+     * que los encabezaban («Billeteras de dama:»). Sin esto un listado largo pasaba el límite de WhatsApp y el catálogo
+     * no salía. Si aun así no cabe, se corta en el último renglón que entra.
+     */
+    static String catalogBody(String text) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        String[] lines = text.strip().split("\\R");
+        boolean[] drop = new boolean[lines.length];
+        for (int i = 0; i < lines.length; i++) {
+            drop[i] = lines[i].matches("^\\s*([-•·*▪◦–—]|\\d{1,2}[.)])\\s+.*") && !lines[i].contains("http");
+        }
+        for (int i = 0; i < lines.length; i++) {
+            if (!lines[i].strip().endsWith(":")) {
+                continue;
+            }
+            int next = i + 1;
+            while (next < lines.length && lines[next].isBlank()) {
+                next++;
+            }
+            if (next < lines.length && drop[next]) {
+                drop[i] = true;
+            }
+        }
+        StringBuilder out = new StringBuilder();
+        boolean blank = false;
+        for (int i = 0; i < lines.length; i++) {
+            if (drop[i]) {
+                continue;
+            }
+            if (lines[i].isBlank()) {
+                blank = out.length() > 0;
+                continue;
+            }
+            String line = lines[i].strip();
+            if (out.length() + line.length() + 2 > MAX_CATALOG_BODY) {
+                break;
+            }
+            if (out.length() > 0) {
+                out.append(blank ? "\n\n" : "\n");
+            }
+            out.append(line);
+            blank = false;
+        }
+        return out.toString();
     }
 
     /**
