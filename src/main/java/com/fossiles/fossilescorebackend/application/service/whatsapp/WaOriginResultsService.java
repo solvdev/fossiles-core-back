@@ -9,6 +9,8 @@ import org.springframework.stereotype.Service;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.function.Supplier;
 
 /**
@@ -85,8 +87,8 @@ public class WaOriginResultsService {
                WHERE (m.direction = 'IN'
                       OR (m.direction = 'OUT' AND m.purpose IN ('FACTURA', 'REMARKETING', 'CAMPANA', 'CUMPLE')
                           AND m.status IN ('ENVIADO', 'ENTREGADO', 'LEIDO')))
-                 AND %2$s >= CAST(:from AS TIMESTAMP) - MAKE_INTERVAL(days => :days)
-                 AND %2$s < :to
+                 AND COALESCE(m.sent_at, m.created_at) >= CAST(:fromSrv AS TIMESTAMP) - MAKE_INTERVAL(days => :days)
+                 AND COALESCE(m.sent_at, m.created_at) < :toSrv
                  AND %3$s
               /*ADS*/
             ), linked AS (
@@ -135,20 +137,32 @@ public class WaOriginResultsService {
         }
     }
 
+    private volatile boolean adsTable;
+
     private boolean hasAds() {
+        if (adsTable) {
+            return true;
+        }
         try {
-            return Boolean.TRUE.equals(jdbc.queryForObject(
+            adsTable = Boolean.TRUE.equals(jdbc.queryForObject(
                     "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'wa_ad_hit')", Boolean.class));
+            return adsTable;
         } catch (Exception ex) {
             return false;
         }
     }
 
-    public Map<String, Object> build(NamedParameterJdbcTemplate named, MapSqlParameterSource p, MapSqlParameterSource prev) {
+    /**
+     * Cada bloque es una consulta independiente: se reparten en «executor» y se juntan en el orden de siempre. Se llama
+     * desde el hilo de la petición (no desde uno de «executor»), que solo espera.
+     */
+    public Map<String, Object> build(NamedParameterJdbcTemplate named, MapSqlParameterSource p, MapSqlParameterSource prev,
+                                     Executor executor) {
         boolean ads = hasAds();
         String base = CLASSIFIED.replace("/*ADS*/", ads ? ADS : "");
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("adsReady", ads);
+        Map<String, CompletableFuture<Object>> blocks = new LinkedHashMap<>();
 
         String byOrigin = base + """
                 SELECT origin, channel, COALESCE(network, '') AS network, COUNT(*) AS sales, COALESCE(SUM(amount), 0) AS amount,
@@ -161,28 +175,28 @@ public class WaOriginResultsService {
                        COUNT(*) FILTER (WHERE is_returning) AS returning
                   FROM classified GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
                 """.formatted(CONFIRMED, CONFIRMED);
-        out.put("origins", safe("orígenes", () -> named.queryForList(byOrigin, p)));
-        out.put("previous", safe("orígenes del periodo anterior", () -> named.queryForList(base + """
+        blocks.put("origins", async(executor, () -> safe("orígenes", () -> named.queryForList(byOrigin, p))));
+        blocks.put("previous", async(executor, () -> safe("orígenes del periodo anterior", () -> named.queryForList(base + """
                 SELECT origin, COUNT(*) AS sales, COALESCE(SUM(amount), 0) AS amount FROM classified GROUP BY 1
-                """, prev)));
+                """, prev))));
 
-        out.put("sales", safe("ventas ligadas", () -> named.queryForList(base + """
+        blocks.put("sales", async(executor, () -> safe("ventas ligadas", () -> named.queryForList(base + """
                 SELECT origin, channel, sale_ref, at, amount, customer_name, p8, code, chat_source, is_returning,
                        %s AS confirmed
                   FROM classified WHERE origin <> 'NINGUNO' ORDER BY at DESC LIMIT 150
-                """.formatted(CONFIRMED), p)));
+                """.formatted(CONFIRMED), p))));
 
-        out.put("weekly", safe("por semana", () -> named.queryForList(base + """
+        blocks.put("weekly", async(executor, () -> safe("por semana", () -> named.queryForList(base + """
                 SELECT CAST(DATE_TRUNC('week', at) AS DATE) AS week, origin, COUNT(*) AS sales, COALESCE(SUM(amount), 0) AS amount
                   FROM classified WHERE origin <> 'NINGUNO' GROUP BY 1, 2 ORDER BY 1, 2
-                """, p)));
+                """, p))));
 
-        out.put("daily", safe("por día", () -> named.queryForList(base + """
+        blocks.put("daily", async(executor, () -> safe("por día", () -> named.queryForList(base + """
                 SELECT CAST(at AS DATE) AS day, origin, COUNT(*) AS sales, COALESCE(SUM(amount), 0) AS amount
                   FROM classified WHERE origin <> 'NINGUNO' GROUP BY 1, 2 ORDER BY 1, 2
-                """, p)));
+                """, p))));
 
-        out.put("products", safe("productos por origen", () -> named.queryForList(base + """
+        blocks.put("products", async(executor, () -> safe("productos por origen", () -> named.queryForList(base + """
                 , lines AS (
                   SELECT 'KIOSCO' AS channel, CAST(i.kiosk_sale_id AS VARCHAR) AS sale_key, i.product_id,
                          COALESCE(i.quantity, 0) AS units, COALESCE(i.line_total, 0) AS amount
@@ -208,16 +222,17 @@ public class WaOriginResultsService {
                   LEFT JOIN product p ON p.id = x.product_id
                   LEFT JOIN product_category pc ON pc.id = p.category_id
                  GROUP BY 1, 2 ORDER BY 1, amount DESC
-                """, p)));
+                """, p))));
 
-        out.put("offers", safe("ofertas", () -> named.queryForList(base + """
+        blocks.put("offers", async(executor, () -> safe("ofertas", () -> named.queryForList(base + """
                 , offer_msgs AS (
                   SELECT %1$s AS p8, m.contact_id, %2$s AS at, m.status,
                          COALESCE(cp.name, NULLIF(m.template_name, ''), m.purpose) AS offer
                     FROM wa_message m JOIN wa_contact c ON c.id = m.contact_id
                     LEFT JOIN wa_campaign cp ON cp.id = m.campaign_id
                    WHERE m.direction = 'OUT' AND m.purpose IN %3$s AND m.status IN ('ENVIADO', 'ENTREGADO', 'LEIDO')
-                     AND %2$s >= CAST(:from AS TIMESTAMP) - MAKE_INTERVAL(days => :days) AND %2$s < :to
+                     AND COALESCE(m.sent_at, m.created_at) >= CAST(:fromSrv AS TIMESTAMP) - MAKE_INTERVAL(days => :days)
+                     AND COALESCE(m.sent_at, m.created_at) < :toSrv
                      AND %4$s
                 ), sent AS (
                   SELECT offer, COUNT(*) AS messages, COUNT(DISTINCT contact_id) AS reached,
@@ -239,16 +254,16 @@ public class WaOriginResultsService {
                        COALESCE(b.amount, 0) AS amount, COALESCE(b.with_code, 0) AS with_code
                   FROM sent a FULL JOIN sold_by b ON b.offer = a.offer
                  ORDER BY COALESCE(b.amount, 0) DESC, COALESCE(a.reached, 0) DESC
-                """.formatted(P8, LOCAL, OFFERS, NOT_TEST), p)));
+                """.formatted(P8, LOCAL, OFFERS, NOT_TEST), p))));
 
-        out.put("remarketingFunnel", safe("embudo de remarketing", () -> named.queryForMap("""
+        blocks.put("remarketingFunnel", async(executor, () -> safe("embudo de remarketing", () -> named.queryForMap("""
                 WITH allsales AS (%1$s), t AS (
                   SELECT m.contact_id, %2$s AS p8, MIN(COALESCE(m.sent_at, m.created_at)) AS first_at,
                          MIN(%3$s) AS first_local,
                          BOOL_OR(m.status = 'LEIDO') AS was_read, BOOL_OR(m.status IN ('ENTREGADO', 'LEIDO')) AS was_delivered
                     FROM wa_message m JOIN wa_contact c ON c.id = m.contact_id
                    WHERE m.direction = 'OUT' AND m.purpose IN %4$s AND m.status IN ('ENVIADO', 'ENTREGADO', 'LEIDO')
-                     AND %3$s >= :from AND %3$s < :to AND %5$s
+                     AND COALESCE(m.sent_at, m.created_at) >= :fromSrv AND COALESCE(m.sent_at, m.created_at) < :toSrv AND %5$s
                    GROUP BY m.contact_id, c.phone, c.customer_phone
                 ), f AS (
                   SELECT t.*, (t.first_local <= CAST(:now AS TIMESTAMP) - MAKE_INTERVAL(days => :days)) AS matured,
@@ -265,14 +280,14 @@ public class WaOriginResultsService {
                        COUNT(*) FILTER (WHERE matured AND replied) AS replied,
                        COUNT(*) FILTER (WHERE matured AND bought) AS bought
                   FROM f
-                """.formatted(ALL_SALES, P8, LOCAL, OFFERS, NOT_TEST), p)));
+                """.formatted(ALL_SALES, P8, LOCAL, OFFERS, NOT_TEST), p))));
 
-        out.put("chatFunnel", safe("embudo del chat", () -> named.queryForMap("""
+        blocks.put("chatFunnel", async(executor, () -> safe("embudo del chat", () -> named.queryForMap("""
                 WITH allsales AS (%1$s), w AS (
                   SELECT m.contact_id, %2$s AS p8, MIN(m.created_at) AS first_at
                     FROM wa_message m JOIN wa_contact c ON c.id = m.contact_id
-                   WHERE m.direction = 'IN' AND m.created_at + MAKE_INTERVAL(hours => :tz) >= :from
-                     AND m.created_at + MAKE_INTERVAL(hours => :tz) < :to AND %3$s
+                   WHERE m.direction = 'IN' AND m.created_at >= :fromSrv
+                     AND m.created_at < :toSrv AND %3$s
                    GROUP BY m.contact_id, c.phone, c.customer_phone
                 ), f AS (
                   SELECT w.contact_id,
@@ -292,16 +307,16 @@ public class WaOriginResultsService {
                        COUNT(*) FILTER (WHERE saw_products) AS saw_products,
                        COUNT(*) FILTER (WHERE ordered) AS ordered, COUNT(*) FILTER (WHERE bought) AS bought
                   FROM f
-                """.formatted(ALL_SALES, P8, NOT_TEST), p)));
+                """.formatted(ALL_SALES, P8, NOT_TEST), p))));
 
-        out.put("attention", safe("atención", () -> {
+        blocks.put("attention", async(executor, () -> safe("atención", () -> {
             Map<String, Object> a = named.queryForMap("""
                     WITH seq AS (
                       SELECT m.id, m.contact_id, m.direction, m.created_at,
                              LAG(m.direction) OVER (PARTITION BY m.contact_id ORDER BY m.created_at, m.id) AS prev_dir
                         FROM wa_message m JOIN wa_contact c ON c.id = m.contact_id
-                       WHERE m.created_at + MAKE_INTERVAL(hours => :tz) >= CAST(:from AS TIMESTAMP) - INTERVAL '1 day'
-                         AND m.created_at + MAKE_INTERVAL(hours => :tz) < :to AND %1$s
+                       WHERE m.created_at >= CAST(:fromSrv AS TIMESTAMP) - INTERVAL '1 day'
+                         AND m.created_at < :toSrv AND %1$s
                          AND (m.direction = 'IN' OR m.purpose IN ('CHATBOT', 'MANUAL', 'ASESORA_APP'))
                     ), turns AS (
                       SELECT s.contact_id, s.created_at,
@@ -333,18 +348,18 @@ public class WaOriginResultsService {
                      WHERE last_in IS NOT NULL AND (last_out IS NULL OR last_in > last_out)
                     """.formatted(NOW_SERVER, NOT_TEST), p));
             return a;
-        }));
+        })));
 
-        out.put("pendingOrders", safe("pedidos por confirmar", () -> named.queryForMap("""
+        blocks.put("pendingOrders", async(executor, () -> safe("pedidos por confirmar", () -> named.queryForMap("""
                 SELECT COUNT(*) AS pending, COALESCE(SUM(total), 0) AS amount,
                        COUNT(*) FILTER (WHERE created_at < %1$s - INTERVAL '24 hours') AS stale,
                        COALESCE(SUM(total) FILTER (WHERE created_at < %1$s - INTERVAL '24 hours'), 0) AS stale_amount,
                        EXTRACT(EPOCH FROM (%1$s - MIN(created_at))) / 3600.0 AS oldest_hours
                   FROM wa_order WHERE status = 'BORRADOR' AND (:includeTest OR NOT COALESCE(test_mode, FALSE))
-                """.formatted(NOW_SERVER), p)));
+                """.formatted(NOW_SERVER), p))));
 
         if (ads) {
-            out.put("ads", safe("anuncios", () -> named.queryForList("""
+            blocks.put("ads", async(executor, () -> safe("anuncios", () -> named.queryForList("""
                     WITH hits AS (
                       SELECT h.ad_id, h.contact_id, MIN(h.created_at) AS first_at
                         FROM wa_ad_hit h JOIN wa_contact c ON c.id = h.contact_id
@@ -362,8 +377,13 @@ public class WaOriginResultsService {
                            AND w.created_at <= h.first_at + MAKE_INTERVAL(days => :days) AND w.status <> 'DESCARTADO'
                      GROUP BY a.id, a.headline, a.body, a.source_id, a.platform, a.image_url
                      ORDER BY amount DESC, chats DESC LIMIT 30
-                    """.formatted(NOT_TEST), p)));
+                    """.formatted(NOT_TEST), p))));
         }
+        blocks.forEach((key, block) -> out.put(key, block.join()));
         return out;
+    }
+
+    private static CompletableFuture<Object> async(Executor executor, Supplier<Object> query) {
+        return CompletableFuture.supplyAsync(query, executor);
     }
 }

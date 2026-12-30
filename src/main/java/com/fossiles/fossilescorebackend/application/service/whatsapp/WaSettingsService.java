@@ -377,15 +377,23 @@ public class WaSettingsService {
     private final JdbcTemplate jdbc;
 
     public boolean tablesReady() {
+        // Una vez creadas, las tablas no desaparecen: se recuerda el «sí» y no se vuelve a consultar el catálogo
+        // (antes eran dos consultas por cada ajuste leído, en todas las pantallas y en cada mensaje del bot).
+        if (tablesExist) {
+            return true;
+        }
         try {
             Boolean exists = jdbc.queryForObject(
                     "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = 'wa_message')",
                     Boolean.class);
-            return Boolean.TRUE.equals(exists);
+            tablesExist = Boolean.TRUE.equals(exists);
+            return tablesExist;
         } catch (Exception ex) {
             return false;
         }
     }
+
+    private volatile boolean tablesExist;
 
     /** Todos los valores efectivos (los guardados encima de los valores por defecto). */
     public Map<String, String> all() {
