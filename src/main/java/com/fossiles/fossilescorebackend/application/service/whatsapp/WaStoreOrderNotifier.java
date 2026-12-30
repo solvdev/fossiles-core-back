@@ -36,9 +36,6 @@ public class WaStoreOrderNotifier {
     public static final String P_INVOICE = "FACTURA_LINEA";
     /** Dónde se ve una factura FEL certificada; el identificador va al final (botón de la plantilla). */
     static final String INVOICE_URL = "https://report.feel.com.gt/ingfacereport/ingfacereport_documento?uuid=";
-    static final String INVOICE_TEXT = "¡Hola {{1}}! 🧾 Aquí está la factura electrónica de tu compra en *Fossiles*.\n\n"
-            + "🧾 *Factura:* {{2}}\n💰 *Total:* {{3}}\n\n"
-            + "👉 Toca el botón para verla, descargarla o imprimirla.\n\n¡Gracias por tu compra! 🤎";
     static final String SOURCE_UNPAID = "STORE_ABANDONED";
     static final String SOURCE_ORDER = "STORE_ORDER";
     static final String SOURCE_SALE = "ONLINE_SALE";
@@ -447,7 +444,8 @@ public class WaStoreOrderNotifier {
                     .templateName(settings.get(WaSettingsService.STORE_INVOICE_TEMPLATE))
                     .templateLang(settings.get(WaSettingsService.STORE_TEMPLATE_LANG))
                     .templateParams(mapper.writeValueAsString(params))
-                    .body(WaStoreTemplateService.render(INVOICE_TEXT, body))
+                    .body(WaStoreTemplateService.render(
+                            WaStoreTemplateService.text(settings, WaSettingsService.STORE_INVOICE_TEMPLATE_TEXT), body))
                     .sourceType(SOURCE_SALE).sourceId(((Number) row.get("id")).longValue())
                     .build());
             queued++;
