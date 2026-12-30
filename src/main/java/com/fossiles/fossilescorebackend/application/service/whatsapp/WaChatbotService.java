@@ -275,9 +275,23 @@ public class WaChatbotService {
     /** Segundos sin mensajes nuevos antes de contestar: el cliente suele mandar 2 o 3 mensajes seguidos. */
     private static final int PAUSE_SECONDS = 7;
 
-    @Scheduled(fixedDelay = 5_000, initialDelay = 60_000)
+    /**
+     * Tareas del bot y de los avisos (WhatsApp, correos de la tienda). Con el bot en su propio proceso, el del ERP
+     * arranca con APP_JOBS_BOT=false para que no se manden dos veces. Por defecto encendidas: un solo proceso hace todo.
+     */
+    @org.springframework.beans.factory.annotation.Value("${app.jobs.bot:true}")
+    private boolean botJobs = true;
+
+    @Scheduled(fixedDelay = 5_000, initialDelay = 10_000)
     public void processPending() {
-        if (!settings.tablesReady() || !settings.getBool(WaSettingsService.AI_ENABLED)) {
+        if (!botJobs) {
+            return;
+        }
+        if (!settings.tablesReady()) {
+            return;
+        }
+        recoverInterrupted();
+        if (!settings.getBool(WaSettingsService.AI_ENABLED)) {
             return;
         }
         List<Long> contacts;
@@ -302,6 +316,39 @@ public class WaChatbotService {
                 log.warn("Chatbot: error respondiendo al contacto {}: {}", contactId, ex.getMessage());
                 jdbc.update("UPDATE wa_message SET bot_state = 'ERROR' WHERE contact_id = ? AND bot_state = 'PROCESANDO'", contactId);
             }
+        }
+    }
+
+    /** Minutos hacia atrás que se rescatan: lo más viejo ya no se contesta solo (sería una respuesta fuera de tiempo). */
+    private static final int RECOVER_MINUTES = 30;
+    private volatile boolean recovered;
+
+    /**
+     * Una sola vez al arrancar: los mensajes que un reinicio dejó a media respuesta (PROCESANDO) vuelven a PENDIENTE
+     * para que el bot los conteste. Solo los recientes y solo si después no salió nada en ese chat (si la respuesta
+     * alcanzó a salir, se dan por respondidos). Los viejos se marcan con error para que no queden trabados.
+     * Este proceso es el único que contesta (app.jobs.bot), así que al arrancar nadie más los está procesando.
+     */
+    private void recoverInterrupted() {
+        if (recovered) {
+            return;
+        }
+        recovered = true;
+        try {
+            Timestamp since = Timestamp.valueOf(LocalDateTime.now().minusMinutes(RECOVER_MINUTES));
+            int answered = jdbc.update("UPDATE wa_message m SET bot_state = 'RESPONDIDO' WHERE m.direction = 'IN' "
+                    + "AND m.bot_state = 'PROCESANDO' AND EXISTS (SELECT 1 FROM wa_message o WHERE o.contact_id = m.contact_id "
+                    + "AND o.direction = 'OUT' AND o.created_at > m.created_at)");
+            int old = jdbc.update("UPDATE wa_message SET bot_state = 'ERROR', error = 'Interrumpido por un reinicio' "
+                    + "WHERE direction = 'IN' AND bot_state = 'PROCESANDO' AND created_at < ?", since);
+            int back = jdbc.update("UPDATE wa_message SET bot_state = 'PENDIENTE' WHERE direction = 'IN' "
+                    + "AND bot_state = 'PROCESANDO'");
+            if (answered + old + back > 0) {
+                log.info("Chatbot: mensajes interrumpidos por el reinicio: {} vuelven a la cola, {} ya tenían respuesta, "
+                        + "{} eran viejos", back, answered, old);
+            }
+        } catch (Exception ex) {
+            log.warn("Chatbot: no se pudieron recuperar los mensajes interrumpidos: {}", ex.getMessage());
         }
     }
 

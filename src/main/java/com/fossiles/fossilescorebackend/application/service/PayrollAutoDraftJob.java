@@ -27,8 +27,17 @@ public class PayrollAutoDraftJob {
     @Value("${payroll.auto-draft.days-ahead:3}")
     private int daysAhead;
 
+    /**
+     * Tareas del ERP (no del bot). El proceso aparte del bot arranca con APP_JOBS_ERP=false para que no corran dos veces.
+     */
+    @org.springframework.beans.factory.annotation.Value("${app.jobs.erp:true}")
+    private boolean erpJobs = true;
+
     @Scheduled(cron = "0 0 6 * * *", zone = "America/Guatemala")
     public void prepareUpcomingDrafts() {
+        if (!erpJobs) {
+            return;
+        }
         if (enabled) {
             prepareDraftsFor(GuatemalaDateTime.today());
         }
