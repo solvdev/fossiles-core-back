@@ -81,6 +81,8 @@ public class WaBotTools {
         final List<Map<String, Object>> trace = new ArrayList<>();
         boolean handoff;
         String handoffReason;
+        /** Colores que pidió ver y que todavía no tienen foto (en este turno sale la de referencia). */
+        final Set<String> noPhotoColors = new LinkedHashSet<>();
         /** Resumen del pedido que dejó listo el bot (registrar_pedido), para que el asesor lo confirme. */
         String order;
         /** El mismo pedido con productos, colores y tallas ya resueltos contra el sistema (para crear la venta). */
@@ -107,6 +109,18 @@ public class WaBotTools {
             return nativeCatalog;
         }
 
+
+        public Set<String> noPhotoColors() {
+            return noPhotoColors;
+        }
+
+        /** El candado de la respuesta pasa el chat a una persona (prometió algo que el bot no puede hacer). */
+        public void forceHandoff(String reason) {
+            handoff = true;
+            if (handoffReason == null) {
+                handoffReason = reason;
+            }
+        }
 
         public String order() {
             return order;
@@ -1284,8 +1298,9 @@ public class WaBotTools {
                     moreSides |= ofColor.size() > 1;
                     continue;
                 }
-                missing.add(p0.get("name") + " en " + color + " (todavía no hay foto de ese color; va la de referencia, "
-                        + "dilo así)");
+                session.noPhotoColors.add(WaChatbotService.plain(color));
+                missing.add(p0.get("name") + " en " + color + " (todavía NO hay foto de ese color: la que sale es de "
+                        + "referencia, en OTRO color. Dile eso mismo; nunca escribas «mira el color " + color + " 👇»)");
             }
             // Un mismo nombre puede tener varios códigos (colores/variantes): hasta 3 fotos distintas.
             Set<String> urls = new LinkedHashSet<>();
@@ -1410,22 +1425,66 @@ public class WaBotTools {
 
     // ------------------------------------------------------------------ kioscos
 
+    /** Palabras que la gente pone junto al lugar y no lo distinguen («centro comercial», «kiosco»…). */
+    private static final Set<String> KIOSK_NOISE = Set.of("centro", "comercial", "kiosco", "kiosko", "quiosco", "tienda",
+            "sucursal", "mall", "departamento", "municipio", "guatemala", "fossile", "fossiles");
+
     String kiosks(String place, String code) {
+        return kiosks(place, code, false);
+    }
+
+    /**
+     * El lugar tiene que coincidir COMPLETO («Puerto Barrios» no es «Barrio San Francisco» de Jalapa): primero contra
+     * nombre, municipio, departamento y zona; solo si no sale nada, también contra la dirección. Si no hay kiosco en ese
+     * lugar se dice así, y con producto se listan aparte los kioscos de OTROS lugares que lo tienen.
+     */
+    private String kiosks(String place, String code, boolean elsewhere) {
         List<Object> args = new ArrayList<>();
         StringBuilder where = new StringBuilder(realKiosk());
-        Set<String> words = WaChatbotService.keywords(place);
+        Set<String> words = new LinkedHashSet<>(WaChatbotService.keywords(place));
+        if (words.size() > 1) {
+            Set<String> specific = new LinkedHashSet<>(words);
+            specific.removeAll(KIOSK_NOISE);
+            if (!specific.isEmpty()) {
+                words = specific;
+            }
+        }
         if (place != null && words.isEmpty()) {
             words = new LinkedHashSet<>(List.of(WaChatbotService.plain(place.trim())));
         }
         if (!words.isEmpty()) {
-            String haystack = String.format(NORM, "CONCAT_WS(' ', l.name, l.departamento, l.municipio, l.fel_municipio, "
-                    + "l.fel_departamento, l.fel_address_line, 'zona ' || l.zona)");
-            List<String> ors = new ArrayList<>();
-            for (String w : words) {
-                ors.add(haystack + " LIKE ?");
-                args.add("%" + w + "%");
+            String base = "l.name, l.departamento, l.municipio, l.fel_municipio, l.fel_departamento, 'zona ' || l.zona";
+            String placeFilter = null;
+            for (String fields : List.of(base, base + ", l.fel_address_line")) {
+                String haystack = String.format(NORM, "CONCAT_WS(' ', " + fields + ")");
+                List<String> ands = new ArrayList<>();
+                List<Object> likeArgs = new ArrayList<>();
+                for (String w : words) {
+                    ands.add(haystack + " LIKE ?");
+                    likeArgs.add("%" + w + "%");
+                }
+                String candidate = "(" + String.join(" AND ", ands) + ")";
+                Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM locations l WHERE " + realKiosk() + " AND " + candidate,
+                        Integer.class, likeArgs.toArray());
+                if (n != null && n > 0) {
+                    placeFilter = candidate;
+                    args.addAll(likeArgs);
+                    break;
+                }
             }
-            where.append(" AND (").append(String.join(" OR ", ors)).append(")");
+            if (placeFilter == null) {
+                String none = "NO hay ningún kiosco de Fossiles en «" + place + "». Díselo claro al cliente; no digas que "
+                        + "otro kiosco queda ahí ni le des la dirección de otro lugar como si fuera de ahí.";
+                if (code != null) {
+                    String others = kiosks(null, code, true);
+                    return none + (others.startsWith("Ningún") || others.startsWith("No encontré")
+                            ? " " + others
+                            : "\nEn OTROS lugares (dile en cuál municipio y departamento queda cada uno) — " + others)
+                            + "\nTambién se lo puedes enviar a domicilio a todo el país.";
+                }
+                return none + " Ofrécele envío a domicilio a todo el país o usa buscar_kioscos sin lugar para ver dónde sí hay.";
+            }
+            where.append(" AND ").append(placeFilter);
         }
         Long[] productIds = null;
         String productName = null;
@@ -1479,6 +1538,10 @@ public class WaBotTools {
         }
         if (!withAddress) {
             sb.append("\n(Para la dirección exacta, busca con el lugar.)");
+        }
+        if (!elsewhere) {
+            sb.append("\nCada kiosco queda en el municipio y departamento que va entre paréntesis: dilo tal cual, nunca "
+                    + "lo cambies por el lugar que mencionó el cliente.");
         }
         return sb.toString();
     }
@@ -2116,6 +2179,8 @@ public class WaBotTools {
             items = priced;
         }
         Map<String, String> fields = new LinkedHashMap<>();
+        // «[Dirección exacta]», «(municipio y departamento)»: el formulario copiado tal cual no es un dato del cliente.
+        args = withoutPlaceholders(args, "nombre", "direccion", "departamento", "indicaciones", "correo", "notas");
         fields.put("Nombre", text(args, "nombre"));
         fields.put("Productos", items.isEmpty() ? null : orderLines(items));
         fields.put("Promoción", promo == null ? null : promo.name() + " (−" + money(promo.discount()) + ", ya aplicada en los precios)");
@@ -2153,7 +2218,9 @@ public class WaBotTools {
                     + "y vuelve a usar registrar_pedido con todo.";
         }
         if (!missing.isEmpty()) {
-            return "Faltan datos para registrar el pedido: " + String.join(", ", missing) + ". Pídeselos al cliente.";
+            return "Faltan datos para registrar el pedido: " + String.join(", ", missing) + ". Pídeselos al cliente. "
+                    + "El pedido NO quedó registrado: no le digas que sí. Solo valen los datos que el cliente escribió en "
+                    + "este chat; no pongas el texto del formulario ni datos inventados.";
         }
         // NIT: si no es CF se consulta en la SAT (por el certificador FEL) y el cliente confirma el nombre antes de registrar.
         NitCheck nit = checkNit(text(args, "nit"));
@@ -2935,6 +3002,40 @@ public class WaBotTools {
     private static String singular(String word) {
         String w = word.trim();
         return w.length() > 4 && (w.endsWith("s") || w.endsWith("S")) ? w.substring(0, w.length() - 1) : w;
+    }
+
+    /** Etiquetas del formulario de pedido: si un dato es solo esto, el cliente no lo dio. */
+    private static final java.util.regex.Pattern FORM_LABEL = java.util.regex.Pattern.compile(
+            "^(?:nombre(?: completo)?|direccion(?: exacta| completa)?|municipio(?: y departamento)?|departamento|"
+                    + "indicaciones(?: de entrega)?|referencias?|correo(?: electronico)?|celular(?: 1| 2)?|telefonos?|"
+                    + "por confirmar|pendiente|no (?:indicado|proporcionado|especificado)|sin (?:dato|datos|especificar)|"
+                    + "n/?a|x+|-+|\\?+)$");
+
+    /** ¿Es texto de relleno? Corchetes o llaves de plantilla, o la pura etiqueta del formulario. */
+    static boolean placeholder(String value) {
+        if (value == null) {
+            return false;
+        }
+        String v = value.trim();
+        if (v.matches(".*[\\[\\]{}<>].*")) {
+            return true;
+        }
+        String plain = WaChatbotService.plain(v).replaceAll("[():*_.]", " ").replaceAll("\\s+", " ").trim();
+        return plain.isEmpty() || FORM_LABEL.matcher(plain).matches();
+    }
+
+    /** Copia de los argumentos sin los campos que traen texto de relleno. */
+    private static JsonNode withoutPlaceholders(JsonNode args, String... fields) {
+        if (args == null || !args.isObject()) {
+            return args;
+        }
+        com.fasterxml.jackson.databind.node.ObjectNode copy = ((com.fasterxml.jackson.databind.node.ObjectNode) args).deepCopy();
+        for (String f : fields) {
+            if (placeholder(text(copy, f))) {
+                copy.remove(f);
+            }
+        }
+        return copy;
     }
 
     private static String text(JsonNode args, String field) {
