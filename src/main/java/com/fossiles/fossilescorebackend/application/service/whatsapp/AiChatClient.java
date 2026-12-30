@@ -34,7 +34,8 @@ public class AiChatClient {
 
     static final String OPENAI_BASE = "https://api.openai.com/v1";
     static final String ANTHROPIC_BASE = "https://api.anthropic.com";
-    static final String DEFAULT_OPENAI_MODEL = "gpt-4o-mini";
+    /** gpt-4o-mini se apaga el 2027-01-14 (aviso de OpenAI); el mini vigente es gpt-5.4-mini. */
+    static final String DEFAULT_OPENAI_MODEL = "gpt-5.4-mini";
     static final String DEFAULT_CLAUDE_MODEL = "claude-opus-5-5";
     /** Vueltas de herramientas por respuesta: suficiente para buscar, ver detalle y mandar fotos. */
     static final int MAX_TOOL_ROUNDS = 6;
@@ -371,7 +372,8 @@ public class AiChatClient {
     /** Los modelos de razonamiento de OpenAI (o1, o3, o4, gpt-5…) rechazan temperature distinto de 1. */
     private static boolean acceptsTemperature(String model) {
         String m = model == null ? "" : model.toLowerCase(Locale.ROOT);
-        return !(m.startsWith("o1") || m.startsWith("o3") || m.startsWith("o4") || m.startsWith("gpt-5"));
+        return !(m.startsWith("o1") || m.startsWith("o3") || m.startsWith("o4") || m.startsWith("gpt-5")
+                || m.startsWith("gpt-6"));
     }
 
     private static boolean supportsEffortAndFallbacks(String model) {
