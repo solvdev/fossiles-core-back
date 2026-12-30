@@ -52,6 +52,8 @@ public class ProductionOrderListItemResponse {
     /** Avance en porcentaje entero, 0 cuando no hay nada planificado. */
     private int progressPct;
     private int itemCount;
+    /** Piezas paradas que se pueden reanudar (0 si la orden no se ha parado). */
+    private int stoppedQty;
 
     /** Etapa del proceso resuelta en servidor. */
     private ProcessStage processStage;
