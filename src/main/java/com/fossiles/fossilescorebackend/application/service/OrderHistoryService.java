@@ -272,6 +272,16 @@ public class OrderHistoryService {
                     "Generó la orden " + str(order.get("code")), null, "OK", null, null));
         }
 
+        // Orden parada o reanudada (lo que se quitó o regresó a cada línea, con su motivo).
+        if (order != null) {
+            for (Map<String, Object> s : stopMovements(asLong(order.get("id")))) {
+                boolean stop = "STOP".equals(str(s.get("kind")));
+                raws.add(new Raw(time(s.get("created_at")), fullName(s), "PRODUCCION",
+                        (stop ? "Paró " : "Reanudó ") + s.get("total_units") + " piezas de la orden",
+                        str(s.get("detail")), "OK", str(s.get("reason")), null));
+            }
+        }
+
         // Eventos de las tareas (inicio, pausa, término, piezas que llegaron).
         List<Map<String, Object>> taskEvents = allTaskIds.isEmpty() ? List.of() : jdbc.queryForList("""
                 SELECT e.task_id, e.event_type, e.reason, e.detail, e.created_at,
@@ -460,7 +470,14 @@ public class OrderHistoryService {
                 }
             } else {
                 area = "PRODUCCION";
-                if ("DELETE".equals(method)) {
+                if (path.matches(".*/production-orders/\\d+/stop(/resume)?$")) {
+                    if (!"REJECTED".equals(outcome)) {
+                        continue; // ya está como movimiento de parar o reanudar, con su detalle
+                    }
+                    done = "Paró piezas de la orden";
+                    attempt = path.endsWith("/resume") ? "Intentó reanudar piezas de la orden"
+                            : "Intentó parar piezas de la orden";
+                } else if ("DELETE".equals(method)) {
                     done = "Eliminó en la orden";
                     attempt = "Intentó eliminar en la orden";
                 } else if (path.matches(".*/production-orders/\\d+$")) {
@@ -655,6 +672,23 @@ public class OrderHistoryService {
                 first.outcome(), first.reason(), count);
     }
 
+    /** Sin la tabla (SQL aún sin correr) el historial sigue saliendo, solo sin estos movimientos. */
+    private List<Map<String, Object>> stopMovements(Long orderId) {
+        if (orderId == null) {
+            return List.of();
+        }
+        try {
+            return jdbc.queryForList("""
+                    SELECT s.kind, s.reason, s.detail, s.total_units, s.created_at,
+                           u.first_name, u.last_name, u.username
+                    FROM production_order_stop s LEFT JOIN users u ON u.id = s.created_by
+                    WHERE s.production_order_id = :id ORDER BY s.created_at, s.id
+                    """, new MapSqlParameterSource("id", orderId));
+        } catch (org.springframework.dao.DataAccessException e) {
+            return List.of();
+        }
+    }
+
     private static String taskEventTitle(String type, String label) {
         if (type == null) {
             return "Movimiento en " + label;
@@ -669,6 +703,7 @@ public class OrderHistoryService {
             case TaskEventEntity.RESET -> "Regresó a pendiente " + label;
             case TaskEventEntity.ITEMS_ADDED -> "Agregó piezas a " + label;
             case TaskEventEntity.ITEM_MOVED -> "Movió la pieza a " + label;
+            case TaskEventEntity.ITEMS_STOPPED -> "Quitó piezas de " + label;
             case TaskEventEntity.DELAY_MARKED -> "Se marcó atraso en " + label;
             case TaskEventEntity.DELAY_FORGIVEN -> "Perdonó el atraso de " + label;
             default -> "Movimiento en " + label;

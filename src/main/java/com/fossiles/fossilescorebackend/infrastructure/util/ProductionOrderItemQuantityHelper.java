@@ -38,6 +38,10 @@ public final class ProductionOrderItemQuantityHelper {
                 // quantity como fallback si el JSON está mal
             }
         }
+        if (item.getQuantity() != null && item.getQuantity() == 0) {
+            // Cero puesto a propósito: la línea se paró completa (ver ProductionOrderStopService).
+            return 0;
+        }
         int qty = item.getQuantity() != null ? Math.max(item.getQuantity(), 0) : 0;
         return Math.max(qty, 1);
     }

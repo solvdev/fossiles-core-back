@@ -53,7 +53,11 @@ public class SalesHistoryOrderService {
     public record Line(Long productId, String productCode, String productName, Long colorId, String colorName,
                        String size, boolean cincho, boolean inactive, int historySold, BigDecimal recentMonthly,
                        int warehouseStock, int kioskStock, int inProduction, int demand, int available,
-                       int suggested, String abc, String trend, String basis) {
+                       int suggested, String abc, String trend, String basis, List<OrderInProduction> orders) {
+    }
+
+    /** Una orden sin terminar que aporta a «en producción» de la línea: de ahí se puede parar. */
+    public record OrderInProduction(Long orderId, String code, int pending) {
     }
 
     public record Suggestion(int periodYear, int periodMonth, boolean hasHistory, String fileName,
@@ -71,6 +75,15 @@ public class SalesHistoryOrderService {
         int warehouse;
         int kiosks;
         int inProduction;
+        final Map<Long, OrderInProduction> orders = new LinkedHashMap<>();
+
+        void addInProduction(Long orderId, String code, int pending) {
+            inProduction += pending;
+            if (pending > 0) {
+                orders.merge(orderId, new OrderInProduction(orderId, code, pending),
+                        (a, b) -> new OrderInProduction(orderId, code, a.pending() + b.pending()));
+            }
+        }
 
         Agg(Long productId, Long colorId, String size) {
             this.productId = productId;
@@ -164,7 +177,8 @@ public class SalesHistoryOrderService {
                     color == null ? null : color.getName(), a.size, cincho,
                     status.equals("INACTIVE") || status.equals("INACTIVO"),
                     a.history, a.recent, a.warehouse, a.kiosks, a.inProduction,
-                    plan.demand(), plan.available(), plan.suggested(), abc[i], plan.trend().name(), plan.basis()));
+                    plan.demand(), plan.available(), plan.suggested(), abc[i], plan.trend().name(), plan.basis(),
+                    List.copyOf(a.orders.values())));
             totalHistory += a.history;
             totalDemand += plan.demand();
             totalAvailable += plan.available();
@@ -282,7 +296,8 @@ public class SalesHistoryOrderService {
      */
     private void loadInProduction(Lines lines) {
         String sql = """
-                SELECT i.product_id, i.color_id, i.quantity, i.warehouse_received_qty, i.sizes_data
+                SELECT o.id AS order_id, o.code, i.product_id, i.color_id, i.quantity, i.warehouse_received_qty,
+                       i.sizes_data
                 FROM production_order_item i
                 JOIN production_order o ON o.id = i.production_order_id
                 WHERE o.status IN ('PENDING', 'IN_PROGRESS', 'IN_QA')
@@ -292,6 +307,8 @@ public class SalesHistoryOrderService {
                            AND UPPER(COALESCE(o.customer_name, '')) LIKE '%KIOSCO%'))
                 """;
         jdbc.query(sql, new MapSqlParameterSource(), rs -> {
+            Long orderId = rs.getLong("order_id");
+            String code = rs.getString("code");
             Long productId = rs.getLong("product_id");
             Long colorId = nullableLong(rs.getObject("color_id"));
             int received = Math.max(0, rs.getInt("warehouse_received_qty"));
@@ -302,14 +319,14 @@ public class SalesHistoryOrderService {
                 for (Map.Entry<String, BigDecimal> e : sizes.entrySet()) {
                     int qty = e.getValue() == null ? 0 : e.getValue().intValue();
                     if (qty > 0) {
-                        lines.get(productId, colorId, e.getKey()).inProduction +=
-                                (int) Math.round(qty * (double) pendingTotal / sizesTotal);
+                        lines.get(productId, colorId, e.getKey()).addInProduction(orderId, code,
+                                (int) Math.round(qty * (double) pendingTotal / sizesTotal));
                     }
                 }
             } else {
                 int pending = Math.max(0, rs.getInt("quantity") - received);
                 if (pending > 0) {
-                    lines.get(productId, colorId, "").inProduction += pending;
+                    lines.get(productId, colorId, "").addInProduction(orderId, code, pending);
                 }
             }
         });
