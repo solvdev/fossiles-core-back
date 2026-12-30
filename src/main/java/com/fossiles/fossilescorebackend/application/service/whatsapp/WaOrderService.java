@@ -38,6 +38,9 @@ public class WaOrderService {
 
     static final ZoneId GT = ZoneId.of("America/Guatemala");
     static final Set<String> METHODS = Set.of("CONTRA_ENTREGA", "DEPOSITO", "VISALINK");
+    /** Recordatorio de pago de un pedido del bot: propósito y origen del mensaje en wa_message. */
+    public static final String P_ASK_PAY = "PIDE_PAGO";
+    static final String SOURCE_ORDER = "WA_ORDER";
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -46,6 +49,7 @@ public class WaOrderService {
     private final OnlineSaleService onlineSales;
     private final SecurityUtil securityUtil;
     private final WaStore store;
+    private final WaStoreTemplateService templates;
     /** Diferido: el bot ya depende de este servicio para guardar sus pedidos. */
     private final ObjectProvider<WaChatbotService> chatbot;
 
@@ -91,7 +95,9 @@ public class WaOrderService {
         String st = status == null || status.isBlank() ? "BORRADOR" : status.trim().toUpperCase();
         List<Map<String, Object>> rows = jdbc.queryForList("SELECT o.id, o.contact_id, o.phone, o.status, o.payment_method, "
                 + "o.customer_name, o.data, o.total, o.test_mode, o.online_sale_id, o.reference, o.note, o.error, o.created_at, "
-                + "o.resolved_at, s.sale_number FROM wa_order o LEFT JOIN online_sale s ON s.id = o.online_sale_id "
+                + "o.resolved_at, s.sale_number, (SELECT MAX(m.created_at) FROM wa_message m WHERE m.source_type = '"
+                + SOURCE_ORDER + "' AND m.source_id = o.id AND m.purpose = '" + P_ASK_PAY + "') AS asked_at "
+                + "FROM wa_order o LEFT JOIN online_sale s ON s.id = o.online_sale_id "
                 + "WHERE o.status = ? ORDER BY o.created_at DESC LIMIT 100", st);
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> r : rows) {
@@ -144,6 +150,70 @@ public class WaOrderService {
         } catch (Exception ex) {
             jdbc.update("UPDATE wa_order SET status = 'BORRADOR', error = ? WHERE id = ?", ex.getMessage(), id);
             throw new BusinessException("No se pudo crear la venta: " + ex.getMessage());
+        }
+    }
+
+    /**
+     * El asesor le pide al cliente, desde la tarjeta del pedido, el número de boleta o transferencia (o la autorización
+     * de la tarjeta) que nunca mandó. Va como plantilla; si Meta no la tiene aprobada sale como mensaje normal cuando
+     * el cliente escribió hace menos de 24 h. Si no se puede mandar, dice por qué.
+     */
+    public void askPayment(long id) throws BusinessException {
+        Map<String, Object> row = row(id);
+        if (!"BORRADOR".equals(row.get("status"))) {
+            throw new BusinessException("Este pedido ya fue confirmado o descartado. Actualiza la lista.");
+        }
+        String method = String.valueOf(row.get("payment_method"));
+        if ("CONTRA_ENTREGA".equals(method)) {
+            throw new BusinessException("Este pedido es contra entrega: no hay boleta que pedir.");
+        }
+        if ("OFF".equals(settings.sendMode())) {
+            throw new BusinessException("El envío de WhatsApp está apagado (Marketing > WhatsApp > Configuración).");
+        }
+        Map<String, Object> contact = row.get("contact_id") instanceof Number n ? store.contact(n.longValue()) : null;
+        if (contact == null || contact.get("phone") == null) {
+            throw new BusinessException("Este pedido no tiene un chat de WhatsApp al cual escribirle.");
+        }
+        if (contact.get("blocked_at") != null || contact.get("opt_out_at") != null) {
+            throw new BusinessException("Este cliente pidió no recibir mensajes o está bloqueado.");
+        }
+        long contactId = ((Number) contact.get("id")).longValue();
+        Integer recent = jdbc.queryForObject("SELECT COUNT(*) FROM wa_message WHERE source_type = ? AND source_id = ? "
+                        + "AND purpose = ? AND created_at > ?", Integer.class, SOURCE_ORDER, id, P_ASK_PAY,
+                java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusMinutes(10)));
+        if (recent != null && recent > 0) {
+            throw new BusinessException("Ya se le pidió hace un momento. Espera unos minutos antes de volver a pedirlo.");
+        }
+        // Sin plantilla aprobada solo llega si el cliente escribió en las últimas 24 h (mensaje normal).
+        String notReady = templates.notReady("ASK_PAY");
+        if (notReady != null) {
+            Object last = contact.get("last_inbound_at");
+            boolean open = last instanceof java.sql.Timestamp ts
+                    && ts.toLocalDateTime().isAfter(java.time.LocalDateTime.now().minusHours(23).minusMinutes(50));
+            if (!open) {
+                throw new BusinessException(notReady + " Y el cliente no ha escrito en las últimas 24 horas, así que "
+                        + "WhatsApp no deja mandarle un mensaje normal.");
+            }
+        }
+        String name = row.get("customer_name") == null ? "" : String.valueOf(row.get("customer_name")).trim().split("\\s+")[0];
+        java.math.BigDecimal total = row.get("total") instanceof java.math.BigDecimal t ? t : java.math.BigDecimal.ZERO;
+        List<String> params = List.of(name.isEmpty() ? "cliente" : name, WaKioskRemarketingService.money(total),
+                "DEPOSITO".equals(method) ? "número de boleta o de transferencia" : "número de autorización de tu pago con tarjeta");
+        try {
+            store.enqueue(WaStore.Draft.builder()
+                    .contactId(contactId).phone(String.valueOf(contact.get("phone")))
+                    .channel(contact.get("last_channel") == null ? WaStore.CH_VENTA_LINEA : String.valueOf(contact.get("last_channel")))
+                    .purpose(P_ASK_PAY).msgType("TEMPLATE")
+                    .templateName(settings.get(WaSettingsService.STORE_ASK_PAY_TEMPLATE))
+                    .templateLang(settings.get(WaSettingsService.STORE_TEMPLATE_LANG))
+                    .templateParams(JSON.writeValueAsString(params))
+                    .body(WaStoreTemplateService.render(
+                            WaStoreTemplateService.text(settings, WaSettingsService.STORE_ASK_PAY_TEMPLATE_TEXT), params))
+                    .sourceType(SOURCE_ORDER).sourceId(id)
+                    .createdBy(securityUtil.getCurrentUserId())
+                    .build());
+        } catch (Exception ex) {
+            throw new BusinessException("No se pudo poner el mensaje en cola: " + ex.getMessage());
         }
     }
 

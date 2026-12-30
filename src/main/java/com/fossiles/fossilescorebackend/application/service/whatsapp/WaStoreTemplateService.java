@@ -60,6 +60,11 @@ public class WaStoreTemplateService {
             + "{{3}}\n\n"
             + "¿Tienes alguna duda de talla, color o envío? Responde este mensaje y con gusto te ayudamos 😊";
 
+    public static final String DEFAULT_ASK_PAY_TEXT = "¡Hola {{1}}! 👋 Te saludamos de *Fossiles* 🤎\n\n"
+            + "Tu pedido por *{{2}}* ya está registrado y solo falta confirmar tu pago 🛍️\n\n"
+            + "Para confirmarlo, respóndenos por aquí con el *{{3}}* o la foto de tu comprobante 🧾\n\n"
+            + "Si todavía no has hecho el pago, escríbenos y con gusto te ayudamos 😊";
+
     private static final List<Def> DEFS = List.of(
             new Def("ORDER", "Recibimos tu pedido", WaSettingsService.STORE_ORDER_TEMPLATE,
                     WaSettingsService.STORE_ORDER_TEMPLATE_TEXT,
@@ -88,7 +93,11 @@ public class WaStoreTemplateService {
             new Def("UNPAID", "Dejaste tu pedido sin terminar", WaSettingsService.STORE_UNPAID_TEMPLATE,
                     WaSettingsService.STORE_UNPAID_TEMPLATE_TEXT,
                     List.of("nombre", "productos", "enlace para terminar el pedido"),
-                    List.of("María", "Bolso Dama Angela, Billetera Edward", "https://fossilescorp.com/carrito"), "MARKETING"));
+                    List.of("María", "Bolso Dama Angela, Billetera Edward", "https://fossilescorp.com/carrito"), "MARKETING"),
+            new Def("ASK_PAY", "Pedir la boleta o la autorización", WaSettingsService.STORE_ASK_PAY_TEMPLATE,
+                    WaSettingsService.STORE_ASK_PAY_TEMPLATE_TEXT,
+                    List.of("nombre", "total", "qué número falta"),
+                    List.of("María", "Q 317.00", "número de boleta o de transferencia")));
 
     private static final Pattern VARIABLE = Pattern.compile("\\{\\{\\s*(\\d+)\\s*}}");
 
@@ -121,6 +130,9 @@ public class WaStoreTemplateService {
         }
         if (WaSettingsService.STORE_UNPAID_TEMPLATE_TEXT.equals(textSetting)) {
             return DEFAULT_UNPAID_TEXT;
+        }
+        if (WaSettingsService.STORE_ASK_PAY_TEMPLATE_TEXT.equals(textSetting)) {
+            return DEFAULT_ASK_PAY_TEXT;
         }
         if (WaSettingsService.STORE_CANCELLED_TEMPLATE_TEXT.equals(textSetting)) {
             return DEFAULT_CANCELLED_TEXT;
