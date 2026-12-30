@@ -584,6 +584,128 @@ public class WaChatbotService {
      */
     private AiChatClient.AiResult chatChecked(String system, List<AiChatClient.AiMessage> history, WaBotTools.Session session,
                                               String purpose) {
+        return guardClaims(chatBase(system, history, session, purpose), system, history, session, purpose);
+    }
+
+    /** «Tu pedido quedó registrado», «detalle final de tu orden»: frases que solo valen si registrar_pedido corrió. */
+    private static final java.util.regex.Pattern ORDER_CLAIM = java.util.regex.Pattern.compile(
+            "\\b(?:pedido|orden|compra)\\b[^.\\n]{0,60}\\b(?:ha quedado|qued[oó]|queda|est[aá]|fue|ha sido)\\s+(?:ya\\s+)?registrad[oa]"
+                    + "|\\bregistrad[oa] con [eé]xito\\b|\\bDETALLE FINAL DE TU ORDEN\\b",
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
+
+    /** «Procederé a cancelar tu pedido», «ya quedó cancelado»: el bot no puede cancelar ni cambiar pedidos. */
+    private static final java.util.regex.Pattern CANCEL_PROMISE = java.util.regex.Pattern.compile(
+            "\\b(?:proceder[eé]|procedo|voy|vamos|gestion\\w*|me encargo|con (?:mucho )?gusto)\\b[^.\\n]{0,50}\\bcancel\\w*"
+                    + "|\\b(?:ha sido|qued[oó]|fue|ya est[aá])\\s+cancelad[oa]\\b"
+                    + "|\\bcancel(?:ar[eé]|o|amos|aremos)\\b[^.\\n]{0,30}\\b(?:pedido|orden|compra)\\b",
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
+
+    static boolean claimsOrder(String text) {
+        return text != null && ORDER_CLAIM.matcher(text).find();
+    }
+
+    static boolean promisesCancel(String text) {
+        return text != null && CANCEL_PROMISE.matcher(text).find();
+    }
+
+    /** ¿Anuncia («mira… 👇», «aquí tienes…») la foto de un color que no tiene foto? Devuelve ese color o null. */
+    static String announcesMissingColor(String text, Set<String> noPhotoColors) {
+        if (text == null || noPhotoColors == null || noPhotoColors.isEmpty()) {
+            return null;
+        }
+        for (String line : text.split("[\\n.!?]+")) {
+            String p = plain(line);
+            boolean announces = line.contains("\uD83D\uDC47") || p.matches(".*\\b(mira|aqui (tienes|va|esta|te muestro|te mando|te envio)|te muestro)\\b.*");
+            if (!announces || p.matches(".*\\b(no (tengo|hay|tenemos)|todavia no|referencia|otro color)\\b.*")) {
+                continue;
+            }
+            for (String color : noPhotoColors) {
+                if (!color.isBlank() && p.matches(".*\\b" + java.util.regex.Pattern.quote(color) + "\\b.*")) {
+                    return color;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static AiChatClient.AiResult withText(AiChatClient.AiResult r, String text) {
+        return new AiChatClient.AiResult(r.ok(), text, r.error(), r.provider(), r.model(), r.inputTokens(), r.outputTokens(),
+                r.rounds());
+    }
+
+    private static boolean consulted(WaBotTools.Session session, String tool) {
+        return session.trace().stream().anyMatch(t -> tool.equals(String.valueOf(t.get("tool"))));
+    }
+
+    /** Pedido que el bot o una asesora ya guardó para este chat en los últimos días. */
+    private boolean recentOrder(Long contactId) {
+        if (contactId == null) {
+            return false;
+        }
+        Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM wa_order WHERE contact_id = ? AND created_at > NOW() - INTERVAL '5 days'",
+                Integer.class, contactId);
+        return n != null && n > 0;
+    }
+
+    /**
+     * Candados sobre lo que el bot AFIRMA (chats reales del 2026-12-27 al 29): decir «pedido registrado» sin haberlo
+     * registrado, prometer una cancelación que no puede hacer, y «mira el color negro 👇» cuando la foto que sale es de
+     * otro color. Primero se le pide corregir; si insiste, sale un texto fijo y el chat pasa a una persona.
+     */
+    private AiChatClient.AiResult guardClaims(AiChatClient.AiResult result, String system, List<AiChatClient.AiMessage> history,
+                                              WaBotTools.Session session, String purpose) {
+        if (!result.ok() || result.text() == null) {
+            return result;
+        }
+        if (claimsOrder(result.text()) && session.order() == null && !consulted(session, "pedidos_del_cliente")
+                && !recentOrder(session.contactId)) {
+            log.warn("Chatbot: iba a decir «pedido registrado» sin registrarlo («{}»)", result.text());
+            usage.record(purpose, session.contactId, result);
+            AiChatClient.AiResult retry = ai.chat(system + "\n\nCORRECCIÓN: ibas a contestar «" + result.text() + "», pero NO "
+                    + "registraste ningún pedido: eso solo pasa con registrar_pedido. Si el cliente ya escribió en este chat "
+                    + "su nombre, dirección y forma de pago, usa registrar_pedido ahora con esos datos (nunca con el texto "
+                    + "del formulario ni datos inventados). Si falta alguno, pídele SOLO lo que falta en una o dos líneas, "
+                    + "sin decir que el pedido quedó registrado y sin repetir el formulario completo.", history,
+                    tools.definitions(), (n, a) -> tools.run(session, n, a));
+            if (retry.ok() && retry.text() != null && !retry.text().isBlank()) {
+                result = retry;
+            }
+            if (claimsOrder(result.text()) && session.order() == null) {
+                session.forceHandoff("Dijo «pedido registrado» sin registrarlo: tomar el pedido");
+                result = withText(result, "¡Gracias! 😊 Ya tengo tus datos. Un asesor revisa tu pedido y te lo confirma por aquí "
+                        + "en un momento.");
+            }
+        }
+        if (promisesCancel(result.text()) && !session.handoff()) {
+            // El bot no cancela ni cambia pedidos: sin esto el cliente se queda esperando algo que nadie hace.
+            log.warn("Chatbot: prometió cancelar un pedido («{}»); pasa a asesor", result.text());
+            session.forceHandoff("Pide cancelar su pedido");
+            result = withText(result, "Con gusto 😊 Ya le avisé a un asesor: él revisa tu pedido y te confirma la cancelación "
+                    + "por aquí.");
+        }
+        String color = announcesMissingColor(result.text(), session.noPhotoColors());
+        if (color != null) {
+            log.warn("Chatbot: anunció foto del color {} sin tenerla («{}»)", color, result.text());
+            usage.record(purpose, session.contactId, result);
+            AiChatClient.AiResult retry = ai.chat(system + "\n\nCORRECCIÓN: ibas a contestar «" + result.text() + "», pero del "
+                    + "color " + color + " todavía NO hay foto: la foto que sale en este mensaje es de referencia, en otro "
+                    + "color. Escribe de nuevo en una o dos líneas: di que sí se fabrica en " + color + " (si es así), que "
+                    + "de ese color aún no tienes foto y que la que va es de referencia en otro color; ofrece que un asesor "
+                    + "le consiga la foto. No escribas «mira el color " + color + "». Responde solo con el texto para el "
+                    + "cliente.", history);
+            if (retry.ok() && retry.text() != null && !retry.text().isBlank()
+                    && announcesMissingColor(retry.text(), session.noPhotoColors()) == null) {
+                result = withText(retry, retry.text());
+            } else {
+                result = withText(result, "De ese modelo en color " + color + " todavía no tengo foto 😊 La que te mando es de "
+                        + "referencia, en otro color. Si quieres, le pido a un asesor que te consiga la foto en " + color + ".");
+            }
+        }
+        return result;
+    }
+
+    private AiChatClient.AiResult chatBase(String system, List<AiChatClient.AiMessage> history, WaBotTools.Session session,
+                                           String purpose) {
         AiChatClient.AiResult result = ai.chat(system, history, tools.definitions(), (n, a) -> tools.run(session, n, a));
         if (!result.ok() || result.text() == null) {
             return result;
@@ -667,6 +789,9 @@ public class WaChatbotService {
      */
     private void deliver(long contactId, String phone, String channel, String reply, WaBotTools.Session session) {
         String text = reply == null ? "" : reply;
+        if (session.nativeCatalog() != null) {
+            text = catalogBody(text);
+        }
         if (session.nativeCatalog() != null && text.length() <= MAX_CATALOG_BODY
                 && sendNativeCatalog(contactId, phone, channel, session.nativeCatalog(), text)) {
             return;
@@ -678,6 +803,56 @@ public class WaChatbotService {
             replyNow(contactId, phone, channel, followUp);
         }
         sendPhotos(contactId, phone, channel, session.photos());
+    }
+
+    /**
+     * Texto que acompaña al catálogo nativo. Las tarjetas ya traen nombre, foto y precio, así que el listado que a veces
+     * escribe la IA sobra: se quitan sus renglones (viñetas o numerados, salvo los que llevan un enlace) y los títulos
+     * que los encabezaban («Billeteras de dama:»). Sin esto un listado largo pasaba el límite de WhatsApp y el catálogo
+     * no salía. Si aun así no cabe, se corta en el último renglón que entra.
+     */
+    static String catalogBody(String text) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        String[] lines = text.strip().split("\\R");
+        boolean[] drop = new boolean[lines.length];
+        for (int i = 0; i < lines.length; i++) {
+            drop[i] = lines[i].matches("^\\s*([-•·*▪◦–—]|\\d{1,2}[.)])\\s+.*") && !lines[i].contains("http");
+        }
+        for (int i = 0; i < lines.length; i++) {
+            if (!lines[i].strip().endsWith(":")) {
+                continue;
+            }
+            int next = i + 1;
+            while (next < lines.length && lines[next].isBlank()) {
+                next++;
+            }
+            if (next < lines.length && drop[next]) {
+                drop[i] = true;
+            }
+        }
+        StringBuilder out = new StringBuilder();
+        boolean blank = false;
+        for (int i = 0; i < lines.length; i++) {
+            if (drop[i]) {
+                continue;
+            }
+            if (lines[i].isBlank()) {
+                blank = out.length() > 0;
+                continue;
+            }
+            String line = lines[i].strip();
+            if (out.length() + line.length() + 2 > MAX_CATALOG_BODY) {
+                break;
+            }
+            if (out.length() > 0) {
+                out.append(blank ? "\n\n" : "\n");
+            }
+            out.append(line);
+            blank = false;
+        }
+        return out.toString();
     }
 
     /**
@@ -1079,6 +1254,14 @@ public class WaChatbotService {
             - Nunca hables de bodega, existencias, «se fabrica» o «bajo pedido»: todo se puede pedir. El tiempo de entrega \
             solo cuando va a comprar o pregunta cuándo le llega (formas_pago_y_envio).
             - Colores y tallas: solo los de ver_producto o ver_colores, y solo si los pregunta o va a comprar.
+            - MEDIDAS: primero separa QUÉ medida pide. (a) Tamaño de un producto que no es cincho («¿cuánto mide la \
+            bolsa?», «medidas de la billetera», «¿le cabe una laptop?», «¿es grande?»): ver_producto de ESE producto y \
+            le dices las medidas que trae (alto, ancho, fondo). Si ver_producto dice que no están cargadas, dile que \
+            de ese modelo no tienes la medida exacta y ofrécele que un asesor se la confirme. (b) Talla o largo de un \
+            cincho («¿qué talla pido?», «¿cuánto mide la talla 36?»): info_tienda «Guía de tallas». (c) Si dice solo \
+            «medidas» o «¿qué medidas tiene?», toma el producto del que vienen hablando en la conversación; si no hay \
+            ninguno, pregúntale de qué producto. NUNCA contestes con tallas de cincho ni mandes la guía de tallas \
+            cuando el producto es bolso, billetera, mochila, maletín u otro que no sea cincho.
             - Ofertas: promociones_vigentes. «¿Qué me recomiendas?» o «algo parecido»: recomendar. Lo más pedido o ideas \
             de regalo: mas_vendidos (sin cifras), y manda las fotos. «¿Cuánto sería todo?»: cotizar.
             - PEDIDOS: cuando quiera comprar o pregunte qué datos necesitas, manda el FORMULARIO DE PEDIDO de abajo tal \
@@ -1094,7 +1277,7 @@ public class WaChatbotService {
             le avisa al cliente por este chat. Tú NUNCA digas «pedido confirmado», «pago recibido» ni «ya está en \
             proceso» si PEDIDOS DE ESTE CLIENTE no dice CONFIRMADO. Si manda el número o la foto del comprobante, \
             agradécele y dile que un asesor lo valida y le confirma. Nunca pidas números de tarjeta.
-            - TEMAS DE LA TIENDA (tallas, términos, cuentas, garantía…): info_tienda, y responde corto.
+            - TEMAS DE LA TIENDA (tallas de cincho, términos, cuentas, garantía…): info_tienda, y responde corto.
             - Nunca escribas códigos de producto (B-14, FOSS-19…): son solo para las herramientas.
 
             CÓMO ESCRIBES (WhatsApp):

@@ -56,6 +56,10 @@ public class WaAiUsageService {
             {"gpt-4o-mini-transcribe", "3.00", "5.00"},
             {"gpt-4o-transcribe", "6.00", "10.00"},
             {"gpt-4o-mini", "0.15", "0.60"},
+            // Consultados el 2026-12-29.
+            {"gpt-5.4-mini", "0.75", "4.50"},
+            {"gpt-6.1-terra", "1.00", "5.00"},
+            {"gpt-6-luna", "0.10", "0.50"},
     };
 
     private static String[] listPrice(String model) {
