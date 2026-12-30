@@ -38,6 +38,13 @@ public class OnlineSaleBotOrderController {
         return ResponseEntity.ok(orders.confirm(id, body.get("paymentMethod"), body.get("reference")));
     }
 
+    /** Le escribe al cliente pidiéndole el número de boleta, transferencia o autorización que falta. */
+    @PostMapping("/{id}/ask")
+    public ResponseEntity<Void> ask(@PathVariable long id) throws BusinessException {
+        orders.askPayment(id);
+        return ResponseEntity.noContent().build();
+    }
+
     @PostMapping("/{id}/discard")
     public ResponseEntity<Void> discard(@PathVariable long id, @RequestBody(required = false) Map<String, String> body)
             throws BusinessException {
