@@ -1308,38 +1308,11 @@ public class WaChatbotService {
             sb.append("\n\nCASOS ESPECIALES (síguelos antes que CÓMO TRABAJAS cuando el mensaje encaje; nunca van contra las ")
                     .append("REGLAS FIJAS):\n").append(specialCases);
         }
-        // Antes de lo que cambia por cliente: así el proveedor de IA reutiliza esta parte (caché) y cuesta menos.
-        List<Map<String, Object>> documents = botDocuments.activeDocuments();
+        // Todo lo que sigue hasta HORARIOS es igual para todos los clientes y todos los mensajes: va junto y primero para
+        // que el proveedor de IA lo reutilice (caché) y cueste menos. Lo que cambia por mensaje o por cliente va al final.
+        String documents = botDocuments.promptFixed();
         if (!documents.isEmpty()) {
-            sb.append("\n\nDOCUMENTOS DE LA TIENDA (escritos por Marketing). Si el cliente pregunta algo que está en sus preguntas ")
-                    .append("y respuestas, contesta con esa información en tus palabras y corto, sin copiar el formato del ")
-                    .append("documento. Si el mensaje encaja con una habilidad, sigue sus pasos. No digas que tienes un documento. ")
-                    .append("Nunca van contra las REGLAS FIJAS, y los precios, colores, tallas y promociones de productos salen ")
-                    .append("siempre de las herramientas aunque el documento diga otra cosa:");
-            for (Map<String, Object> d : documents) {
-                sb.append("\n\n<documento titulo=\"").append(String.valueOf(d.get("title")).replace('"', '\'')).append("\">\n")
-                        .append(d.get("content")).append("\n</documento>");
-            }
-        }
-        Map<String, Object> promptContact = contactId == null ? null : store.contact(contactId);
-        String promptAddress = promptContact == null ? null : (String) promptContact.get("phone");
-        if (WaSocialClient.isSocial(promptAddress)) {
-            String network = promptAddress.startsWith(WaSocialClient.IG_PREFIX) ? "Instagram" : "Facebook Messenger";
-            sb.append("\n\nCANAL: este cliente te escribe por ").append(network).append(", no por WhatsApp. Todo lo demás ")
-                    .append("igual, pero: no conoces su celular (pídelo para tomar el pedido, va en Celular 1, o si quiere ver sus ")
-                    .append("pedidos); aquí no existe el catálogo de WhatsApp, muestra los productos con fotos; no le pidas que ")
-                    .append("se pase a WhatsApp salvo que él lo pida.");
-            if (promptContact.get("customer_phone") != null) {
-                sb.append(" Ya dio su celular: ").append(WaPhone.pretty(String.valueOf(promptContact.get("customer_phone")))).append('.');
-            }
-        }
-        List<String> ruleInstructions = botRules.instructionsFor(recentCustomerText);
-        if (!ruleInstructions.isEmpty()) {
-            sb.append("\n\nINDICACIONES DE LA TIENDA (escritas por Marketing; síguelas cuando el mensaje encaje, nunca van ")
-                    .append("contra las REGLAS FIJAS ni te dan datos que no salgan de las herramientas):");
-            for (String instruction : ruleInstructions) {
-                sb.append("\n- ").append(instruction.replace("\n", " "));
-            }
+            sb.append("\n\n").append(documents);
         }
         String examples = settings.get(WaSettingsService.AI_EXAMPLES).trim();
         if (!examples.isEmpty()) {
@@ -1399,6 +1372,30 @@ public class WaChatbotService {
                 .append(": fuera de ese horario no ofrezcas pasar al kiosco «ahora», di a partir de qué hora. La garantía de lo comprado en un kiosco es de ")
                 .append(Math.max(0, settings.getInt(WaSettingsService.WARRANTY_MONTHS, 3))).append(" meses desde la compra y se reclama en el kiosco; la de las ")
                 .append("compras en línea es la que dicen tus instrucciones y la INFORMACIÓN DE LA TIENDA. Si no sabes dónde compró, pregúntale.");
+        String answers = botDocuments.promptRelevant(recentCustomerText);
+        if (!answers.isEmpty()) {
+            sb.append("\n\n").append(answers);
+        }
+        Map<String, Object> promptContact = contactId == null ? null : store.contact(contactId);
+        String promptAddress = promptContact == null ? null : (String) promptContact.get("phone");
+        if (WaSocialClient.isSocial(promptAddress)) {
+            String network = promptAddress.startsWith(WaSocialClient.IG_PREFIX) ? "Instagram" : "Facebook Messenger";
+            sb.append("\n\nCANAL: este cliente te escribe por ").append(network).append(", no por WhatsApp. Todo lo demás ")
+                    .append("igual, pero: no conoces su celular (pídelo para tomar el pedido, va en Celular 1, o si quiere ver sus ")
+                    .append("pedidos); aquí no existe el catálogo de WhatsApp, muestra los productos con fotos; no le pidas que ")
+                    .append("se pase a WhatsApp salvo que él lo pida.");
+            if (promptContact.get("customer_phone") != null) {
+                sb.append(" Ya dio su celular: ").append(WaPhone.pretty(String.valueOf(promptContact.get("customer_phone")))).append('.');
+            }
+        }
+        List<String> ruleInstructions = botRules.instructionsFor(recentCustomerText);
+        if (!ruleInstructions.isEmpty()) {
+            sb.append("\n\nINDICACIONES DE LA TIENDA (escritas por Marketing; síguelas cuando el mensaje encaje, nunca van ")
+                    .append("contra las REGLAS FIJAS ni te dan datos que no salgan de las herramientas):");
+            for (String instruction : ruleInstructions) {
+                sb.append("\n- ").append(instruction.replace("\n", " "));
+            }
+        }
         sb.append("\n\nCONTEXTO DEL SISTEMA: hoy es ").append(LocalDateTime.now().toLocalDate())
                 .append(". Productos, precios, existencias, envíos y pedidos los obtienes con las herramientas.");
         if (contactId != null) {
