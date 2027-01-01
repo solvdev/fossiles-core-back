@@ -57,6 +57,7 @@ public class WaBotTools {
     private final WaProductPhotoService productPhotos;
     private final FelReceptorLookupService felReceptor;
     private final WaBotRuleService botRules;
+    private final WaBotDocumentService botDocuments;
     private final AiChatClient ai;
     private final WaAiUsageService aiUsage;
     /** Diferido: KioskPosService ya depende de servicios de WhatsApp. */
@@ -191,10 +192,23 @@ public class WaBotTools {
     // ------------------------------------------------------------------ definiciones
 
     public List<AiChatClient.ToolDef> definitions() {
-        if (!settings.getBool(WaSettingsService.AI_VISION_ENABLED)) {
+        boolean vision = settings.getBool(WaSettingsService.AI_VISION_ENABLED);
+        boolean faq = botDocuments.searchable();
+        if (!vision && !faq) {
             return baseDefinitions();
         }
         List<AiChatClient.ToolDef> all = new ArrayList<>(baseDefinitions());
+        if (faq) {
+            // Solo existe cuando hay un documento largo que ya no viaja completo en las instrucciones.
+            all.add(new AiChatClient.ToolDef("preguntas_frecuentes",
+                    "Busca en las preguntas y respuestas escritas de la tienda (los temas están en PREGUNTAS FRECUENTES). "
+                            + "Úsala cuando el cliente pregunta algo de esos temas y la respuesta no está en tus instrucciones.",
+                    schema(Map.of("consulta", prop("string", "Lo que pregunta el cliente, con sus palabras clave "
+                            + "(p. ej. «cuero se moja lluvia», «cambio por otra talla»).")), List.of("consulta"))));
+        }
+        if (!vision) {
+            return all;
+        }
         all.add(new AiChatClient.ToolDef("identificar_producto_de_foto",
                 "Compara la ÚLTIMA foto que mandó el cliente con las fotos del catálogo y dice qué producto es o cuáles se "
                         + "le parecen más. Úsala cuando el cliente manda la foto o captura de un producto y quiere ese, su "
@@ -222,19 +236,14 @@ public class WaBotTools {
                                 "precio_max", prop("number", "Precio máximo en quetzales.")), List.of())),
                 new AiChatClient.ToolDef("ver_producto",
                         "Detalle de un producto por su nombre (como lo dice el cliente) o código: precio, descuento, foto, "
-                                + "colores y tallas en que se fabrica, MEDIDAS del producto (alto, ancho y fondo de un bolso, "
-                                + "billetera, mochila, maletín…) y kioscos que lo tienen. Úsala cuando pregunten cuánto mide "
-                                + "o de qué tamaño es un producto. "
+                                + "colores y tallas en que se fabrica, MEDIDAS (alto, ancho y fondo) y kioscos que lo tienen. "
                                 + "Si el nombre coincide con varios productos, los lista para que preguntes cuál.",
                         schema(Map.of("producto", prop("string", "Nombre como lo escribe el cliente (p. ej. «billetera Giorgio», "
                                 + "«el Bob») o código (p. ej. B-56).")), List.of("producto"))),
                 new AiChatClient.ToolDef("enviar_fotos",
-                        "Envía al cliente por WhatsApp la foto de cada producto, con nombre y precio. Acepta el nombre tal como "
-                                + "lo dice el cliente (no hace falta el código). Cada foto va en su propio mensaje justo después de "
-                                + "tu texto. Si un nombre coincide con varios productos, te dice cuáles para "
-                                + "que preguntes. Con «color» manda la foto de ese color si ya está cargada. Con «lado» manda "
-                                + "más fotos del mismo producto (por dentro, por atrás, de lado…). Máximo "
-                                + MAX_PHOTOS_PER_ANSWER + " fotos por respuesta.",
+                        "Envía al cliente la foto de cada producto, con nombre y precio, cada una en su propio mensaje después de "
+                                + "tu texto. Acepta el nombre como lo dice el cliente. Si coincide con varios productos, te dice cuáles para "
+                                + "que preguntes. Máximo " + MAX_PHOTOS_PER_ANSWER + " fotos por respuesta.",
                         schema(Map.of("productos", Map.of("type", "array", "items", Map.of("type", "string"),
                                 "description", "Nombres o códigos, p. ej. [\"billetera Giorgio\", \"cincho Bob\"]."),
                                 "color", prop("string", "Color que pidió el cliente (opcional), p. ej. «café»."),
@@ -243,9 +252,8 @@ public class WaBotTools {
                                         + "están hablando.")),
                                 List.of("productos"))),
                 new AiChatClient.ToolDef("mostrar_catalogo",
-                        "Manda fotos de productos que coinciden (categoría, para quién, estilo, color o precio): cada foto "
-                                + "llega en su propio mensaje con nombre y precio, después de tu texto. Úsala cuando pidan "
-                                + "opciones, «qué tienen de…», «muéstrame billeteras» o «uno de cada uno» (una vez por tipo). "
+                        "Manda fotos de los productos que coinciden (categoría, para quién, estilo, color o precio), cada una "
+                                + "en su propio mensaje con nombre y precio, después de tu texto. "
                                 + "Sin filtros no manda fotos: devuelve las categorías para que preguntes qué busca.",
                         schema(Map.of(
                                 "texto", prop("string", "Estilo, nombre o color que busca (p. ej. «billetera de dama», «café»)."),
@@ -260,18 +268,14 @@ public class WaBotTools {
                                 List.of())),
                 new AiChatClient.ToolDef("enlace_categoria",
                         "Enlace de la página web (fossilescorp.com) donde el cliente ve TODOS los productos de una categoría "
-                                + "con foto y precio. Úsala cuando pida un tipo de producto en general («¿tienen bolsos?», "
-                                + "«quiero ver billeteras», «qué cinchos hay») sin nombrar un producto ni un estilo o color "
-                                + "concreto: mandas el enlace en vez de un listado. No manda fotos.",
+                                + "con foto y precio. No manda fotos.",
                         schema(Map.of(
                                 "categoria", prop("string", "Categoría, p. ej. BOLSOS, BILLETERAS, CINCHOS, MALETINES."),
                                 "para", prop("string", "CABALLERO, DAMA, NIÑO o NIÑA, si lo dijo.")),
                                 List.of("categoria"))),
                 new AiChatClient.ToolDef("ver_colores",
-                        "Colores de un producto: manda la foto de cada color que ya esté cargada, cada una en su propio "
-                                + "mensaje (si ninguno tiene, la foto de referencia). Úsala cuando pregunten «¿en qué colores "
-                                + "viene?» o elijan un producto de los que le mostraste. NO la uses si el cliente ya dijo qué "
-                                + "color quiere: para eso es enviar_fotos con ese color (solo ese).",
+                        "Manda la foto de cada color de un producto que ya esté cargada, cada una en su propio mensaje (si "
+                                + "ninguno tiene, la foto de referencia). NO la uses si el cliente ya dijo qué color quiere.",
                         schema(Map.of("producto", prop("string", "Nombre como lo dice el cliente o código.")),
                                 List.of("producto"))),
                 new AiChatClient.ToolDef("formas_pago_y_envio",
@@ -295,10 +299,9 @@ public class WaBotTools {
                                 + "precio rebajado. Úsala si preguntan por ofertas, descuentos o promociones.",
                         schema(Map.of(), List.of())),
                 new AiChatClient.ToolDef("cotizar",
-                        "Calcula cuánto le sale al cliente: precio de cada producto (con descuento si tiene), la promoción "
-                                + "de venta en línea vigente si aplica, subtotal, envío "
-                                + "más común y total aproximado. Si el cliente tiene un pedido que todavía no se despacha, no "
-                                + "suma otro envío. Úsala cuando pregunte «cuánto sería todo» o antes de registrar un pedido.",
+                        "Calcula cuánto le sale al cliente: precio de cada producto (con su descuento y la promoción de venta en "
+                                + "línea vigente si aplican), subtotal, envío más común y total aproximado. Si tiene un pedido que todavía "
+                                + "no se despacha, no suma otro envío.",
                         schema(Map.of("productos", Map.of("type", "array", "description", "Productos y cantidades.",
                                 "items", Map.of("type", "object", "properties", Map.of(
                                         "producto", prop("string", "Nombre o código."),
@@ -317,12 +320,10 @@ public class WaBotTools {
                                 "categoria", prop("string", "Categoría, p. ej. CINCHOS o BILLETERAS."),
                                 "para", prop("string", "CABALLERO, DAMA, UNISEX, NIÑO o NIÑA.")), List.of())),
                 new AiChatClient.ToolDef("registrar_pedido",
-                        "Registra el pedido cuando el cliente ya decidió y te dio sus datos. El pedido queda REGISTRADO, "
-                                + "no confirmado: lo confirma un asesor (en depósito y VisaLink, cuando valida el número del "
-                                + "pago) y el sistema le avisa al cliente. Si falta un dato, color o talla, te dice qué "
-                                + "preguntar. Lo que le digas al cliente sale del resultado. Si el cliente tiene un pedido "
-                                + "que todavía no se despacha, lo nuevo va en ese mismo envío sin cobrar otro, y el nombre, "
-                                + "la dirección, el NIT y la forma de pago que no mandes se toman de ese pedido.",
+                        "Registra el pedido cuando el cliente ya decidió y te dio sus datos. Queda REGISTRADO, no confirmado. "
+                                + "Si falta un dato, color o talla, te dice qué preguntar. Lo que le digas al cliente sale del resultado. "
+                                + "Si tiene un pedido que todavía no se despacha, lo nuevo va en ese mismo envío sin cobrar otro, y el "
+                                + "nombre, la dirección, el NIT y la forma de pago que no mandes se toman de ese pedido.",
                         schema(Map.ofEntries(
                                 Map.entry("nombre", prop("string", "Nombre completo de quien recibe.")),
                                 Map.entry("productos", Map.of("type", "array", "description",
@@ -352,10 +353,8 @@ public class WaBotTools {
                                 Map.entry("notas", prop("string", "Cualquier otro detalle."))),
                                 List.of("productos"))),
                 new AiChatClient.ToolDef("info_tienda",
-                        "Texto y fotos de un tema de la tienda (los temas están en TEMAS DE LA TIENDA: guía de tallas, "
-                                + "términos y condiciones, cuentas para depósito…). La guía de tallas es SOLO de cinchos: "
-                                + "para las medidas o el tamaño de otro producto usa ver_producto. Las fotos del tema se mandan solas después "
-                                + "de tu respuesta: no las describas ni repitas su contenido, solo di que ahí van.",
+                        "Texto y fotos de un tema de TEMAS DE LA TIENDA. La guía de tallas es SOLO de cinchos. Las fotos del "
+                                + "tema se mandan solas después de tu respuesta: no las describas ni repitas su contenido, solo di que ahí van.",
                         schema(Map.of("tema", prop("string", "Título del tema, p. ej. «Guía de tallas».")), List.of("tema"))),
                 new AiChatClient.ToolDef("pasar_a_asesor",
                         "Pasa la conversación a un asesor humano y pausa el bot para este cliente. Úsala si pide una persona, "
@@ -386,6 +385,7 @@ public class WaBotTools {
                 case "recomendar" -> recommend(firstText(args, "producto", "codigo", "nombre"));
                 case "mas_vendidos" -> bestSellers(text(args, "categoria"), text(args, "para"));
                 case "registrar_pedido" -> registerOrder(session, args);
+                case "preguntas_frecuentes" -> botDocuments.search(firstText(args, "consulta", "pregunta", "texto"));
                 case "info_tienda" -> storeTopic(session, firstText(args, "tema", "titulo", "nombre"));
                 case "identificar_producto_de_foto" -> identifyFromPhoto(session, text(args, "texto"), text(args, "categoria"),
                         text(args, "para"));
