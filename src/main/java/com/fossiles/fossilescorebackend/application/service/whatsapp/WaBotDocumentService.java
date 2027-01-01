@@ -39,9 +39,11 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Documentos que Marketing sube para el bot (preguntas y respuestas frecuentes, habilidades): se guarda solo el texto y
- * los activos van completos en las instrucciones de la IA. Por eso hay un tope de tamaño: cada mensaje los vuelve a leer.
- * Nunca se recorta un documento en silencio; si no cabe, se avisa.
+ * Documentos que Marketing sube para el bot (preguntas y respuestas frecuentes, habilidades): se guarda solo el texto.
+ * Los cortos van completos en las instrucciones de la IA; de los largos con secciones (un «100 preguntas frecuentes»)
+ * solo van las secciones que tienen que ver con lo que escribió el cliente, y el resto la IA lo busca con la
+ * herramienta preguntas_frecuentes ({@link WaBotDocumentIndex}). Al guardar nunca se recorta un documento en silencio;
+ * si no cabe, se avisa.
  */
 @Slf4j
 @Service
@@ -178,6 +180,7 @@ public class WaBotDocumentService {
                 throw new BusinessException("Ese documento ya no existe.");
             }
         }
+        cached = null;
         return jdbc.queryForList("SELECT " + COLUMNS + " FROM wa_bot_document WHERE id = ?", id).stream().findFirst().orElseThrow();
     }
 
@@ -185,19 +188,120 @@ public class WaBotDocumentService {
         guard.assertCanEdit();
         if (ready()) {
             jdbc.update("DELETE FROM wa_bot_document WHERE id = ?", id);
+            cached = null;
         }
     }
 
     // ------------------------------------------------------------------ bot
 
-    /** Documentos activos para el bot; sin tabla o con error, ninguno (el bot sigue funcionando). */
+    /** Cuántas secciones de los documentos largos van en las instrucciones, y cuántas devuelve la búsqueda. */
+    static final int PROMPT_SECTIONS = 5;
+    static final int SEARCH_SECTIONS = 5;
+    private static final long CACHE_MS = 30_000;
+
+    private volatile List<Map<String, Object>> cached;
+    private volatile long cachedAt;
+
+    /**
+     * Documentos activos para el bot; sin tabla o con error, ninguno (el bot sigue funcionando). Se guardan medio
+     * minuto en memoria: cada respuesta del bot los pide varias veces.
+     */
     List<Map<String, Object>> activeDocuments() {
+        List<Map<String, Object>> current = cached;
+        if (current != null && System.currentTimeMillis() - cachedAt < CACHE_MS) {
+            return current;
+        }
         try {
-            return ready() ? load(true) : List.of();
+            current = ready() ? load(true) : List.of();
+            cached = current;
+            cachedAt = System.currentTimeMillis();
+            return current;
         } catch (Exception ex) {
             log.warn("WhatsApp: no se pudieron leer los documentos del bot: {}", ex.getMessage());
             return List.of();
         }
+    }
+
+    private static String content(Map<String, Object> document) {
+        return document.get("content") == null ? "" : String.valueOf(document.get("content"));
+    }
+
+    private static String title(Map<String, Object> document) {
+        return String.valueOf(document.get("title")).replace('"', '\'');
+    }
+
+    /** ¿Hay algún documento largo que se manda por secciones? Entonces el bot tiene la herramienta para buscar en él. */
+    boolean searchable() {
+        return activeDocuments().stream().anyMatch(d -> WaBotDocumentIndex.splittable(content(d)));
+    }
+
+    /**
+     * Parte que no cambia de un mensaje a otro: los documentos cortos completos y, de los largos, de qué temas tienen
+     * respuestas. Va con el resto de las instrucciones fijas para que el proveedor de IA la reutilice (caché).
+     */
+    String promptFixed() {
+        List<Map<String, Object>> documents = activeDocuments();
+        if (documents.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder("DOCUMENTOS DE LA TIENDA (escritos por Marketing). Si el cliente pregunta algo que "
+                + "está en sus preguntas y respuestas, contesta con esa información en tus palabras y corto, sin copiar el "
+                + "formato del documento. Si el mensaje encaja con una habilidad, sigue sus pasos. No digas que tienes un "
+                + "documento. Nunca van contra las REGLAS FIJAS, y los precios, colores, tallas y promociones de productos "
+                + "salen siempre de las herramientas aunque el documento diga otra cosa.");
+        List<String> topics = new ArrayList<>();
+        boolean split = false;
+        for (Map<String, Object> d : documents) {
+            String content = content(d);
+            if (!WaBotDocumentIndex.splittable(content)) {
+                sb.append("\n\n<documento titulo=\"").append(title(d)).append("\">\n").append(content).append("\n</documento>");
+                continue;
+            }
+            split = true;
+            List<String> groups = WaBotDocumentIndex.groups(WaBotDocumentIndex.sections(content));
+            topics.add(groups.isEmpty() ? title(d) : String.join("; ", groups));
+        }
+        if (split) {
+            sb.append("\n\nPREGUNTAS FRECUENTES: la tienda tiene respuestas escritas sobre ").append(String.join("; ", topics))
+                    .append(". Las que tienen que ver con lo que escribió el cliente te llegan más abajo en PREGUNTAS Y ")
+                    .append("RESPUESTAS PARA ESTE MENSAJE. Si pregunta algo de esos temas y la respuesta no está ahí ni en ")
+                    .append("el resto de estas instrucciones, búscala con preguntas_frecuentes antes de contestar o de ")
+                    .append("pasarlo a asesor; no la inventes.");
+        }
+        return sb.toString();
+    }
+
+    /** Las secciones de los documentos largos que tienen que ver con lo último que escribió el cliente; vacío si ninguna. */
+    String promptRelevant(String customerText) {
+        String found = pick(customerText, PROMPT_SECTIONS);
+        return found.isEmpty() ? "" : "PREGUNTAS Y RESPUESTAS PARA ESTE MENSAJE (de los documentos de la tienda; úsalas solo si "
+                + "contestan lo que pregunta):\n" + found;
+    }
+
+    /** Herramienta preguntas_frecuentes: lo que la IA busca cuando la respuesta no le llegó en las instrucciones. */
+    String search(String query) {
+        if (query == null || query.isBlank()) {
+            return "Dime qué buscar (p. ej. «cuidado del cuero», «tiempo de entrega»).";
+        }
+        String found = pick(query, SEARCH_SECTIONS);
+        return found.isEmpty() ? "No hay una respuesta escrita sobre eso. No la inventes: si no la resuelves con las otras "
+                + "herramientas, dile que un asesor se lo confirma y usa pasar_a_asesor."
+                : found + "\nContesta corto y en tus palabras, solo lo que preguntó.";
+    }
+
+    private String pick(String text, int max) {
+        List<WaBotDocumentIndex.Section> all = new ArrayList<>();
+        for (Map<String, Object> d : activeDocuments()) {
+            String content = content(d);
+            if (WaBotDocumentIndex.splittable(content)) {
+                all.addAll(WaBotDocumentIndex.sections(content));
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (WaBotDocumentIndex.Section s : WaBotDocumentIndex.best(all, text, max)) {
+            sb.append(sb.length() == 0 ? "" : "\n\n").append(s.text());
+        }
+        return sb.toString();
     }
 
     private List<Map<String, Object>> load(boolean onlyActive) {
