@@ -72,6 +72,18 @@ public class KioskMovementsAccountingResponse {
     private BigDecimal card2Amount;
     private BigDecimal card2VoucherAmount;
     private BigDecimal card2VoucherDifference;
+    private String card3AuthNumber;
+    private String card3Last4;
+    private String card3Brand;
+    private BigDecimal card3Amount;
+    private BigDecimal card3VoucherAmount;
+    private BigDecimal card3VoucherDifference;
+    private String card4AuthNumber;
+    private String card4Last4;
+    private String card4Brand;
+    private BigDecimal card4Amount;
+    private BigDecimal card4VoucherAmount;
+    private BigDecimal card4VoucherDifference;
 
     // — Metadata —
     private String motivo;

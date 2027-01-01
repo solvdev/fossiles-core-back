@@ -55,6 +55,7 @@ class SalesDashboardServicesTest {
     private KioskDailySalesHistRepository histRepository;
     private SalesDashboardCache cache;
     private CustomerAccountService customerAccountService;
+    private CustomerAccountService lfLedgerService;
 
     private SalesSourceLoader loader;
     private KioskSalesDashboardService kioskService;
@@ -95,8 +96,9 @@ class SalesDashboardServicesTest {
         kioskService = new KioskSalesDashboardService(loader, kioskSaleItemRepository, locationRepository,
                 kioskSiteRepository, new KioskSalesSourceResolver(posAggregateRepository, histRepository), cache);
         onlineService = new OnlineSalesDashboardService(loader, onlineSaleItemRepository, cache);
+        lfLedgerService = mock(CustomerAccountService.class);
         vendorService = new VendorSalesDashboardService(
-                loader, productionOrderItemRepository, customerRepository, customerAccountService, cache);
+                loader, productionOrderRepository, customerRepository, lfLedgerService, cache);
 
         when(locationRepository.findAllById(anyCollection())).thenReturn(List.of(
                 LocationEntity.builder().id(10L).code("K10").name("Kiosko Norte POS").build(),
@@ -388,53 +390,63 @@ class SalesDashboardServicesTest {
 
     // --------------------------------------------------------------- vendedor
 
-    private ProductionOrderEntity vendorOrder(long id, LocalDate date, String observations, String status) {
-        return ProductionOrderEntity.builder().id(id).code("OPV-" + id).sellerName("LUIS FELIPE").orderType("OPV")
-                .customerId(7L).customerName("Cliente Legacy").startDate(date).status(status)
-                .observations(observations).build();
+    private CustomerAccountEntryEntity lfEntry(long id, String type, LocalDate date, String amount, Long appliedTo) {
+        return CustomerAccountEntryEntity.builder().id(id).customerId(7L).entryType(type).entryDate(date)
+                .amount(new BigDecimal(amount)).appliedToEntryId(appliedTo).productionOrderId(type.equals("CHARGE") ? 100L + id : null)
+                .vendorShipmentNumber("ENVP-" + id).status("ACTIVE").build();
     }
 
-    private ProductionOrderItemEntity vendorItem(long id, long orderId, Long productId, int qty, String unitPrice) {
-        return ProductionOrderItemEntity.builder().id(id).productionOrderId(orderId).productId(productId)
-                .quantity(qty).unitPrice(new BigDecimal(unitPrice)).build();
+    private CustomerAccountService.LfLedgerEntry ledger(CustomerAccountEntryEntity entry, String kind) {
+        Long document = entry.getAppliedToEntryId() != null ? entry.getAppliedToEntryId() : entry.getId();
+        return new CustomerAccountService.LfLedgerEntry(entry, kind, document);
     }
 
+    /**
+     * Cartera LF: cargo de hoy 480 (4 billeteras a 100 + 80 de cajas) con 30 de envío y abono de 200; cargos de 100
+     * (periodo anterior) y 200 (tendencia), pagados; un cargo OPC de otra cartera ajena (sin cartera) no es venta.
+     */
     private void stubVendorData() {
-        when(productionOrderRepository.findVendorSalesDashboardOrders(any(), any())).thenReturn(List.of(
-                vendorOrder(1, today, "__OPV_PACKING__:[{\"quantity\":2,\"unitPrice\":10}]\n__OPV_SHIPPING__:30", "PENDING"),
-                vendorOrder(2, previousDay, null, "COMPLETED"),
-                vendorOrder(3, trendDay, null, "COMPLETED"),
-                ProductionOrderEntity.builder().id(4L).code("INT-4").sellerName("LUIS FELIPE").orderType("INTERNA")
-                        .startDate(today).status("PENDING").build(),
-                voided(vendorOrder(5, today, null, "PENDING"))));
-        when(productionOrderItemRepository.findByProductionOrderIdIn(anyCollection())).thenAnswer(inv -> {
-            List<ProductionOrderItemEntity> items = new ArrayList<>(List.of(
-                    vendorItem(10, 1, 1L, 4, "100.00"),
-                    vendorItem(11, 1, 90L, 3, "20.00"),
-                    vendorItem(12, 2, 1L, 1, "100.00"),
-                    vendorItem(13, 3, 1L, 2, "100.00")));
-            return items;
+        CustomerAccountEntryEntity today1 = lfEntry(1, "CHARGE", today, "480.00", null);
+        CustomerAccountEntryEntity shipping1 = lfEntry(2, "CHARGE_ADJUSTMENT", today, "30.00", 1L);
+        CustomerAccountEntryEntity payment1 = lfEntry(3, "PAYMENT", today, "200.00", 1L);
+        CustomerAccountEntryEntity previous = lfEntry(4, "CHARGE", previousDay, "100.00", null);
+        CustomerAccountEntryEntity previousPaid = lfEntry(5, "PAYMENT", previousDay, "100.00", 4L);
+        CustomerAccountEntryEntity trend = lfEntry(6, "CHARGE", trendDay, "200.00", null);
+        CustomerAccountEntryEntity trendPaid = lfEntry(7, "PAYMENT", trendDay, "200.00", 6L);
+        CustomerAccountEntryEntity foreign = lfEntry(8, "CHARGE", today, "999.00", null);
+        when(lfLedgerService.loadLfLedger()).thenReturn(List.of(
+                ledger(today1, "OPV"), ledger(shipping1, "OPV"), ledger(payment1, "OPV"),
+                ledger(previous, "OPV"), ledger(previousPaid, "OPV"),
+                ledger(trend, "OPC"), ledger(trendPaid, "OPC"),
+                ledger(foreign, null)));
+        when(lfLedgerService.resolveEntryAppliedCredit(any())).thenAnswer(inv ->
+                ((CustomerAccountEntryEntity) inv.getArgument(0)).getAmount());
+        when(lfLedgerService.dispatchedProductLines(any())).thenAnswer(inv -> {
+            CustomerAccountEntryEntity charge = inv.getArgument(0);
+            if (charge.getId() != 1L) {
+                return List.of();
+            }
+            return List.of(
+                    new CustomerAccountService.DispatchedProductLine(1L, null, new BigDecimal("4"), new BigDecimal("400.00")),
+                    new CustomerAccountService.DispatchedProductLine(90L, null, new BigDecimal("4"), new BigDecimal("80.00")));
         });
         when(productRepository.findAllById(anyCollection())).thenReturn(List.of(
                 ProductEntity.builder().id(1L).code("BIL-01").name("Billetera").build(),
                 ProductEntity.builder().id(90L).code("SUM-CAJA").name("Caja").build()));
+        when(productionOrderRepository.findAllById(anyCollection())).thenReturn(List.of(
+                ProductionOrderEntity.builder().id(101L).code("OPV-1").build()));
         when(customerRepository.findAllById(anyCollection())).thenReturn(List.of(
                 CustomerEntity.builder().id(7L).name("Tienda Centro").build()));
     }
 
-    private ProductionOrderEntity voided(ProductionOrderEntity order) {
-        order.setVendorShipmentVoidedAt(LocalDateTime.now());
-        return order;
-    }
-
     @Test
-    void vendorBreakdownSplitsPackagingShippingAndProduct() {
+    void vendorCountsDispatchChargesAndSplitsPackagingShippingAndProduct() {
         stubVendorData();
 
         SalesSourceDetailResponse result = vendorService.build(range);
         SourceKpis kpis = result.getKpis();
 
-        // Orden 1: 4 x 100 + 3 x 20 (empaque) + 2 x 10 (empaque en observaciones) + 30 envío.
+        // Cargo de hoy: 400 producto + 80 cajas, más 30 de envío ajustado al cargo.
         assertThat(kpis.getTotalAmount()).isEqualByComparingTo("510.00");
         assertThat(kpis.getProductAmount()).isEqualByComparingTo("400.00");
         assertThat(kpis.getPackagingAmount()).isEqualByComparingTo("80.00");
@@ -445,10 +457,12 @@ class SalesDashboardServicesTest {
         assertThat(result.getTopProducts()).hasSize(1);
         assertThat(result.getTopProducts().get(0).getProductName()).isEqualTo("Billetera");
         assertThat(result.getTopProducts().get(0).getAmount()).isEqualByComparingTo("400.00");
+        assertThat(result.getTopProductsByKind().get("OPV")).hasSize(1);
+        assertThat(result.getTopProductsByKind().get("OPC")).isEmpty();
     }
 
     @Test
-    void vendorExcludesNonLfAndVoidedOrdersAndComparesPreviousPeriod() {
+    void vendorComparesPreviousPeriodAndShowsWhatIsOwed() {
         stubVendorData();
 
         SalesSourceDetailResponse result = vendorService.build(range);
@@ -461,29 +475,28 @@ class SalesDashboardServicesTest {
         assertThat(result.getBreakdowns().get("byCustomer").get(0).getLabel()).isEqualTo("Tienda Centro");
         assertThat(result.getBreakdowns().get("byOrderType").get(0).getKey()).isEqualTo("OPV");
         assertThat(result.getBreakdowns().get("byOrderType").get(0).getLabel()).isEqualTo("OPV Fossiles");
-        assertThat(result.getRecentSales().get(0).getProductLabel()).isEqualTo("Billetera");
-        assertThat(result.getRecentSales().get(0).getParty()).isEqualTo("Tienda Centro");
+        assertThat(result.getBreakdowns().get("byStatus").get(0).getLabel()).isEqualTo("Abonado");
+        SalesSourceDetailResponse.SaleRow row = result.getRecentSales().get(0);
+        assertThat(row.getReference()).isEqualTo("ENVP-1");
+        assertThat(row.getProductLabel()).isEqualTo("OPV-1 · Billetera");
+        assertThat(row.getParty()).isEqualTo("Tienda Centro");
+        assertThat(row.getPendingAmount()).isEqualByComparingTo("310.00");
         assertThat(result.getMonthlyTrend()).hasSize(6);
         BigDecimal trendSum = result.getMonthlyTrend().stream()
                 .map(SalesSourceDetailResponse.TrendPoint::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
         assertThat(trendSum).isEqualByComparingTo("810.00");
         assertThat(result.getDailySeries()).hasSize(10);
-    }
 
-    @Test
-    void vendorLoadsItemsProductsAndCustomersInBatches() {
-        stubVendorData();
-
-        vendorService.build(range);
-
-        verify(productionOrderRepository, times(1)).findVendorSalesDashboardOrders(any(), any());
-        verify(productionOrderItemRepository, times(1)).findByProductionOrderIdIn(anyCollection());
-        verify(productionOrderItemRepository, never()).findByProductionOrderId(anyLong());
-        verify(productRepository, times(1)).findAllById(anyCollection());
-        verify(productRepository, never()).findById(anyLong());
-        verify(productRepository, never()).findAll();
-        verify(customerRepository, times(1)).findAllById(anyCollection());
-        verify(productionOrderRepository, never()).findActiveOrders();
+        // Deben hoy: 310 del cargo OPV más los 999 del cargo sin cartera LF en el saldo neto del cliente.
+        SalesSourceDetailResponse.VendorReceivables receivables = result.getReceivables();
+        assertThat(receivables.getBalanceDueOpv()).isEqualByComparingTo("310.00");
+        assertThat(receivables.getBalanceDueOpc()).isEqualByComparingTo("0");
+        assertThat(receivables.getBalanceDue()).isEqualByComparingTo("1309.00");
+        assertThat(receivables.getCollectedAmount()).isEqualByComparingTo("200.00");
+        assertThat(receivables.getPendingDocuments()).isEqualTo(1);
+        assertThat(result.getCustomers()).hasSize(1);
+        assertThat(result.getCustomers().get(0).getPurchasedOpv()).isEqualByComparingTo("510.00");
+        assertThat(result.getCustomers().get(0).getBalanceDueOpv()).isEqualByComparingTo("310.00");
     }
 
     // ------------------------------------------------------------ consolidado

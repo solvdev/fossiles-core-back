@@ -100,11 +100,31 @@ public class CustomerShipmentDispatchService {
             throw new BusinessException("Esta venta ya fue despachada. Estado actual: " + sale.getStatus());
         }
 
+        // No se envía lo que producción no ha terminado (caso OPL-1772: se marcó enviada con la tarea
+        // pendiente), salvo que bodega confirme que la surte de stock.
+        // El bloqueo se enciende con el interruptor bodega.envio.bloquear_sin_producir (apagado por defecto).
+        List<ProductionOrderWarehouseUnitService.UnproducedLine> unproduced =
+                productionOrderWarehouseUnitService.unproducedSaleLines(productionOrderId, onlineSaleId);
+        boolean fromStock = body != null && "true".equalsIgnoreCase(String.valueOf(body.get(FROM_STOCK_FLAG)).trim());
+        if (!unproduced.isEmpty()) {
+            String notProduced = productionOrderWarehouseUnitService.notProducedText(productionOrderId, unproduced);
+            if (fromStock) {
+                assertStockToFill(unproduced, notProduced);
+            } else if (productionOrderWarehouseUnitService.blocksUnproduced()) {
+                throw new BusinessException("No se puede enviar: " + notProduced
+                        + ". Si bodega la surte de stock, confirme «" + FROM_STOCK_LABEL + "».");
+            }
+            // Con el guardia apagado se envía como antes: lo no producido sale sin mover existencia.
+        }
+
         // Sin validar recepción PT completa: el despacho operativo no debe bloquearse por piezas pendientes.
         onlineSaleShipmentNumberService.assignIfMissing(sale);
         String shipmentNumber = sale.getShipmentNumber();
 
         deductInventoryForReceivedUnits(productionOrderId, sale);
+        if (!unproduced.isEmpty() && fromStock) {
+            fillUnproducedFromStock(sale, unproduced);
+        }
 
         String guideWarning = markDispatched(sale, body);
         onlineSaleRepository.save(sale);
@@ -132,6 +152,78 @@ public class CustomerShipmentDispatchService {
         result.put("allDispatched", allDispatched);
         putGuideWarning(result, guideWarning);
         return result;
+    }
+
+    /** Campo del cuerpo con el que bodega confirma que surte de stock lo que producción no ha hecho. */
+    public static final String FROM_STOCK_FLAG = "fromStock";
+    /** Texto del botón de confirmación; los clientes lo buscan en el mensaje de error para ofrecerlo. */
+    public static final String FROM_STOCK_LABEL = "Surtir de stock";
+
+    /** Antes de mover nada: debe haber existencia real (Devoluciones + Bodega PT) para lo que falta producir. */
+    private void assertStockToFill(List<ProductionOrderWarehouseUnitService.UnproducedLine> unproduced,
+                                   String notProduced) throws BusinessException {
+        for (ProductionOrderWarehouseUnitService.UnproducedLine line : unproduced) {
+            ProductionOrderItemEntity item = line.item();
+            if (item.getProductId() == null) {
+                continue;
+            }
+            BigDecimal available = productInventoryService.getAvailableQuantityAcrossDispatchWarehouses(
+                    item.getProductId(), item.getColorId(), saleItemSize(item));
+            if (available.compareTo(BigDecimal.valueOf(line.missing())) < 0) {
+                throw new BusinessException("No se puede enviar: " + notProduced
+                        + " y no hay existencia para surtir " + line.label() + " de stock (hay "
+                        + available.stripTrailingZeros().toPlainString() + ", se necesitan " + line.missing() + ").");
+            }
+        }
+    }
+
+    /**
+     * Bodega surte de stock lo que producción no hizo: sale de Devoluciones/Bodega PT con el mismo
+     * movimiento que «Preparar envío» (así «Anular envío» lo regresa) y sus tareas se cierran, porque
+     * esa pieza ya no se va a producir.
+     */
+    private void fillUnproducedFromStock(OnlineSaleEntity sale,
+                                         List<ProductionOrderWarehouseUnitService.UnproducedLine> unproduced)
+            throws BusinessException {
+        String ref = sale.getShipmentNumber() != null && !sale.getShipmentNumber().isBlank()
+                ? sale.getShipmentNumber()
+                : sale.getSaleNumber();
+        String description = "Despacho venta en línea " + (ref != null ? ref : "#" + sale.getId())
+                + customerSuffix(sale)
+                + " · bodega la surtió de stock: producción no había terminado la pieza";
+        for (ProductionOrderWarehouseUnitService.UnproducedLine line : unproduced) {
+            ProductionOrderItemEntity item = line.item();
+            if (item.getProductId() == null || line.missing() <= 0) {
+                continue;
+            }
+            productInventoryService.decrementFromDispatchWarehouses(
+                    item.getProductId(),
+                    item.getColorId(),
+                    saleItemSize(item),
+                    BigDecimal.valueOf(line.missing()),
+                    ProductInventoryService.REF_ONLINE_SALE_PREPARE,
+                    sale.getId(),
+                    sale.getSaleNumber(),
+                    description,
+                    ProductInventoryService.REF_ONLINE_SALE_PREPARE,
+                    item.getOnlineSaleItemId(),
+                    true,
+                    ProductInventoryService.DispatchSource.RETURNS_FIRST);
+        }
+        productionOrderWarehouseUnitService.closeTasksFilledFromStock(
+                unproduced.stream().map(l -> l.item().getId()).collect(Collectors.toList()),
+                ref != null ? ref : "#" + sale.getId());
+    }
+
+    /** Talla de la línea de la venta (los cinchos la exigen para mover inventario). */
+    private String saleItemSize(ProductionOrderItemEntity item) {
+        if (item.getOnlineSaleItemId() == null) {
+            return null;
+        }
+        return onlineSaleItemRepository.findById(item.getOnlineSaleItemId())
+                .map(OnlineSaleItemEntity::getSize)
+                .filter(sz -> sz != null && !sz.isBlank())
+                .orElse(null);
     }
 
     /** Transportistas que generan guía; sin ella la conciliación no puede ligar lo que liquidan con la venta. */
@@ -178,10 +270,10 @@ public class CustomerShipmentDispatchService {
         // no pertenecen a la OP, así que sin esto el envío salía y la pieza se quedaba en Bodega PT/Devoluciones.
         deductUnpreparedDispatchLines(sale);
 
-        if (productInventoryService.hasNetOutboundForReference(
-                ProductInventoryService.REF_ONLINE_SALE_PREPARE, sale.getId())) {
-            return;
-        }
+        // «Preparar envío» pudo sacar ya la venta del inventario; en una venta mixta solo sacó la línea de
+        // inventario y la pieza producida sigue en bodega: se descuenta aquí.
+        Map<Long, BigDecimal> coveredByPrepare = productInventoryService.producedUnitsCoveredByPrepare(
+                sale.getId(), dispatchRouteQtyByProduct(sale));
 
         List<ProductionOrderItemEntity> items = productionOrderItemRepository
                 .findByProductionOrderId(productionOrderId).stream()
@@ -222,6 +314,11 @@ public class CustomerShipmentDispatchService {
             if (item == null || item.getProductId() == null) {
                 continue;
             }
+            BigDecimal covered = coveredByPrepare.getOrDefault(item.getProductId(), BigDecimal.ZERO);
+            if (covered.compareTo(BigDecimal.ONE) >= 0) {
+                coveredByPrepare.put(item.getProductId(), covered.subtract(BigDecimal.ONE));
+                continue;
+            }
             String sizeLabel = unit.getSizeKey() == null || unit.getSizeKey().isBlank()
                     ? null
                     : unit.getSizeKey();
@@ -245,12 +342,10 @@ public class CustomerShipmentDispatchService {
     /**
      * Descuenta las líneas con ruta DISPATCH que todavía no tienen salida de inventario. Usa el mismo
      * movimiento y el mismo id de línea que «Preparar envío» ({@code ONLINE_SALE_PREPARE}), así que si ya
-     * se prepararon no vuelve a descontar. El despacho no se bloquea si falta stock.
+     * se prepararon no vuelve a descontar. Sale de la bodega elegida al revisar la venta o, si no se eligió,
+     * de Devoluciones primero. El despacho no se bloquea si falta stock.
      */
     private void deductUnpreparedDispatchLines(OnlineSaleEntity sale) throws BusinessException {
-        ProductInventoryService.DispatchSource source = OnlineSaleService.isExchangeSale(sale)
-                ? ProductInventoryService.DispatchSource.RETURNS_FIRST
-                : ProductInventoryService.DispatchSource.PT_FIRST;
         String ref = sale.getShipmentNumber() != null && !sale.getShipmentNumber().isBlank()
                 ? sale.getShipmentNumber()
                 : sale.getSaleNumber();
@@ -266,7 +361,7 @@ public class CustomerShipmentDispatchService {
             String description = "Despacho venta en línea " + (ref != null ? ref : "#" + sale.getId())
                     + customerSuffix(sale)
                     + " · línea marcada «despachar desde inventario» que no se había preparado; "
-                    + "se descuenta al despachar el envío";
+                    + "se descuenta al despachar el envío" + OnlineSaleService.stockLineSourceNote(item);
             productInventoryService.decrementFromDispatchWarehouses(
                     item.getProductId(),
                     item.getColorId(),
@@ -279,8 +374,24 @@ public class CustomerShipmentDispatchService {
                     ProductInventoryService.REF_ONLINE_SALE_PREPARE,
                     item.getId(),
                     false,
-                    source);
+                    OnlineSaleService.stockLineSource(item));
         }
+    }
+
+    /** Cantidad que la venta pidió despachar desde inventario (ruta DISPATCH), por producto. */
+    private Map<Long, BigDecimal> dispatchRouteQtyByProduct(OnlineSaleEntity sale) {
+        Map<Long, BigDecimal> byProduct = new java.util.HashMap<>();
+        for (OnlineSaleItemEntity item : onlineSaleItemRepository.findByOnlineSaleIdOrderByIdAsc(sale.getId())) {
+            if (item.getProductId() == null || item.getFulfillmentRoute() == null
+                    || !"DISPATCH".equalsIgnoreCase(item.getFulfillmentRoute().trim())) {
+                continue;
+            }
+            int qty = item.getQuantity() != null ? item.getQuantity() : 1;
+            if (qty > 0) {
+                byProduct.merge(item.getProductId(), BigDecimal.valueOf(qty), BigDecimal::add);
+            }
+        }
+        return byProduct;
     }
 
     private static String customerSuffix(OnlineSaleEntity sale) {

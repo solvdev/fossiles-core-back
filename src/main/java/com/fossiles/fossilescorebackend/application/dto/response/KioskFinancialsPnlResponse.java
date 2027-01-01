@@ -66,6 +66,12 @@ public class KioskFinancialsPnlResponse {
     @AllArgsConstructor
     public static class Variable {
         private BigDecimal productCost;
+        /** Parte del costo del producto que sale del costo real de lo vendido (POS × costo vigente). */
+        private BigDecimal productCostReal;
+        /** Parte estimada con el % de costo (histórico sin detalle o productos sin costo). */
+        private BigDecimal productCostEstimated;
+        /** Costo del producto / ventas. */
+        private BigDecimal productCostPct;
         private BigDecimal salesCommission;
         private BigDecimal cardCommission;
         private BigDecimal tax;

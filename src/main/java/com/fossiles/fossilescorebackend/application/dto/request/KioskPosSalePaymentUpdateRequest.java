@@ -25,4 +25,14 @@ public class KioskPosSalePaymentUpdateRequest {
     private String card2Last4;
     private String card2Brand;
     private BigDecimal card2VoucherAmount;
+    private BigDecimal card3Amount;
+    private String card3AuthNumber;
+    private String card3Last4;
+    private String card3Brand;
+    private BigDecimal card3VoucherAmount;
+    private BigDecimal card4Amount;
+    private String card4AuthNumber;
+    private String card4Last4;
+    private String card4Brand;
+    private BigDecimal card4VoucherAmount;
 }

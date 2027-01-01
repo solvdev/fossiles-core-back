@@ -143,6 +143,10 @@ public class InternalShipmentRequestService {
         if (employeePurchase) {
             employeeChargeService.assertChargeable(entity);
         }
+        boolean external = "EXTERNO".equalsIgnoreCase(safe(entity.getRequestType()));
+        if (external) {
+            registerExternalPayment(entity, request);
+        }
 
         // El envío solo se autoriza cuando hay stock (Devoluciones + Bodega PT). Si falta, Contabilidad
         // primero autoriza la producción del faltante (authorizeProduction) y espera su ingreso.
@@ -178,7 +182,7 @@ public class InternalShipmentRequestService {
                     entity.getRecipientName(),
                     entity.getRecipientPhone(),
                     entity.getRecipientTaxId(),
-                    entity.getNotes(),
+                    external ? externalShipmentNotes(entity) : entity.getNotes(),
                     entity.getDocumentDate(),
                     entity.getRequestType(),
                     entity.getDiscountPercent(),
@@ -435,7 +439,16 @@ public class InternalShipmentRequestService {
             YearMonth month = resolveRequestMonth(request.getDocumentDate());
             assertPlanillaMonthlyLimit(employeeId, month, null);
         } else if (recipient.isBlank()) {
-            throw new BusinessException("El nombre del colaborador es obligatorio.");
+            throw new BusinessException("EXTERNO".equals(requestType)
+                    ? "El nombre de la persona externa es obligatorio."
+                    : "El nombre del colaborador es obligatorio.");
+        }
+        String referredBy = null;
+        if ("EXTERNO".equals(requestType)) {
+            referredBy = trimToNull(request.getReferredBy());
+            if (referredBy == null) {
+                throw new BusinessException("Indique quién de la empresa refiere a la persona externa.");
+            }
         }
         if ("OPI".equals(requestType)) {
             throw new BusinessException("Las solicitudes OPI se crean automáticamente al registrar una orden INTERNA.");
@@ -452,6 +465,13 @@ public class InternalShipmentRequestService {
 
         java.math.BigDecimal discountPercent = null;
         java.math.BigDecimal discountAmount = null;
+        if ("EXTERNO".equals(requestType)) {
+            ProductDistributionService.ResolvedInternalDiscount resolved =
+                    ProductDistributionService.resolveInternalDiscount(
+                            requestType, request.getDiscountPercent(), request.getDiscountAmount());
+            discountPercent = resolved.discountPercent();
+            discountAmount = resolved.discountAmount();
+        }
         if ("DEFECTOS".equals(requestType)) {
             if (request.getDiscountAmount() != null
                     && request.getDiscountAmount().compareTo(java.math.BigDecimal.ZERO) > 0) {
@@ -465,10 +485,11 @@ public class InternalShipmentRequestService {
         InternalShipmentRequestEntity entity = InternalShipmentRequestEntity.builder()
                 .status("PENDIENTE")
                 .requestType(requestType)
-                .employeeId(employeeId)
+                .employeeId("EXTERNO".equals(requestType) ? null : employeeId)
                 .recipientName(recipient)
                 .recipientPhone(recipientPhone)
                 .recipientTaxId(recipientTaxId)
+                .referredBy(referredBy)
                 .slipNumber(normalizedSlip)
                 .notes(trimToNull(request.getNotes()))
                 .documentDate(trimToNull(request.getDocumentDate()))
@@ -512,15 +533,13 @@ public class InternalShipmentRequestService {
         if (shortages == null || shortages.isEmpty()) {
             return null;
         }
-        String requestTypeLabel = "PLANILLA".equalsIgnoreCase(safe(request.getRequestType()))
-                ? "Planilla"
-                : "Defectos";
+        String requestTypeLabel = requestTypeLabel(request);
         String recipient = request.getRecipientName() == null ? "Colaborador" : request.getRecipientName().trim();
         ProductionOrderEntity savedOrder = createDraftInternaOrder(
                 request,
                 "OPI generada por faltante de stock en Devoluciones. "
                         + "Solicitud ENVI #" + request.getId() + " (" + requestTypeLabel + "). "
-                        + "Colaborador: " + recipient + ".");
+                        + (isExternal(request) ? "Externo: " : "Colaborador: ") + recipient + ".");
 
         for (DispatchStockShortageResponse shortage : shortages) {
             int qty = shortage.getShortageQuantity() == null
@@ -551,9 +570,7 @@ public class InternalShipmentRequestService {
         if (validLines.isEmpty()) {
             throw new BusinessException("La solicitud no tiene cantidades válidas para generar la OPI.");
         }
-        String requestTypeLabel = "PLANILLA".equalsIgnoreCase(safe(request.getRequestType()))
-                ? "Planilla"
-                : "Defectos";
+        String requestTypeLabel = requestTypeLabel(request);
         String recipient = request.getRecipientName() == null ? "Colaborador" : request.getRecipientName().trim();
         String enviRef = request.getProductShipmentId() == null
                 ? ""
@@ -566,7 +583,7 @@ public class InternalShipmentRequestService {
                 request,
                 "OPI generada desde envío interno autorizado. "
                         + "Solicitud ENVI #" + request.getId() + " (" + requestTypeLabel + "). "
-                        + "Colaborador: " + recipient + "." + enviRef);
+                        + (isExternal(request) ? "Externo: " : "Colaborador: ") + recipient + "." + enviRef);
         for (InternalShipmentRequestLineEntity line : validLines) {
             int qty = line.getQuantity().intValue();
             saveOpiItem(
@@ -932,6 +949,10 @@ public class InternalShipmentRequestService {
                 .recipientPhone(entity.getRecipientPhone())
                 .recipientTaxId(entity.getRecipientTaxId())
                 .slipNumber(entity.getSlipNumber())
+                .referredBy(entity.getReferredBy())
+                .paymentMethod(entity.getPaymentMethod())
+                .paymentReference(entity.getPaymentReference())
+                .paymentAmount(entity.getPaymentAmount())
                 .notes(entity.getNotes())
                 .documentDate(entity.getDocumentDate())
                 .discountPercent(entity.getDiscountPercent())
@@ -980,6 +1001,90 @@ public class InternalShipmentRequestService {
                 .returnsAvailable(stockRow != null ? stockRow.getReturnsAvailable() : null)
                 .ptAvailable(stockRow != null ? stockRow.getPtAvailable() : null)
                 .build();
+    }
+
+    private static final Map<String, String> PAYMENT_METHOD_LABELS = Map.of(
+            "EFECTIVO", "Efectivo",
+            "DEPOSITO", "Depósito",
+            "TRANSFERENCIA", "Transferencia",
+            "TARJETA", "Tarjeta");
+
+    private static boolean isExternal(InternalShipmentRequestEntity request) {
+        return "EXTERNO".equalsIgnoreCase(safe(request.getRequestType()));
+    }
+
+    private static String requestTypeLabel(InternalShipmentRequestEntity request) {
+        return switch (safe(request.getRequestType())) {
+            case "PLANILLA" -> "Planilla";
+            case "EXTERNO" -> "Externo";
+            default -> "Defectos";
+        };
+    }
+
+    /** Deja en la solicitud el pago con el que la persona externa pagó; sin pago no se autoriza el envío. */
+    private void registerExternalPayment(InternalShipmentRequestEntity entity, InternalShipmentApproveRequest request)
+            throws BusinessException {
+        String method = request == null ? "" : safe(request.getPaymentMethod());
+        if (!PAYMENT_METHOD_LABELS.containsKey(method)) {
+            throw new BusinessException(
+                    "Indique la forma de pago del externo: efectivo, depósito, transferencia o tarjeta.");
+        }
+        String reference = trimToNull(request.getPaymentReference());
+        if (reference == null && !"EFECTIVO".equals(method)) {
+            throw new BusinessException("Indique el número de boleta o referencia del pago.");
+        }
+        if (reference != null && reference.length() > 100) {
+            throw new BusinessException("La referencia del pago no puede pasar de 100 caracteres.");
+        }
+        entity.setPaymentMethod(method);
+        entity.setPaymentReference(reference);
+        entity.setPaymentAmount(externalTotal(entity));
+    }
+
+    /** Total a cobrar: precio de lista, o el porcentaje / precio fijo acordado, por la cantidad de cada línea. */
+    private BigDecimal externalTotal(InternalShipmentRequestEntity entity) {
+        BigDecimal total = BigDecimal.ZERO;
+        for (InternalShipmentRequestLineEntity line : entity.getLines()) {
+            if (line.getProductId() == null || line.getQuantity() == null) {
+                continue;
+            }
+            BigDecimal unit;
+            if (entity.getDiscountAmount() != null) {
+                unit = entity.getDiscountAmount();
+            } else {
+                BigDecimal catalog = productRepository.findById(line.getProductId())
+                        .map(ProductEntity::getSalePrice)
+                        .orElse(null);
+                if (catalog == null) {
+                    continue;
+                }
+                unit = entity.getDiscountPercent() == null
+                        ? catalog
+                        : catalog.multiply(entity.getDiscountPercent()).divide(BigDecimal.valueOf(100));
+            }
+            total = total.add(unit.multiply(line.getQuantity()));
+        }
+        return total.setScale(2, java.math.RoundingMode.HALF_UP);
+    }
+
+    /** Observaciones del ENVI de un externo: las de la solicitud más quién lo refiere y cómo pagó (salen impresas). */
+    private String externalShipmentNotes(InternalShipmentRequestEntity entity) {
+        List<String> parts = new ArrayList<>();
+        if (trimToNull(entity.getNotes()) != null) {
+            parts.add(entity.getNotes().trim());
+        }
+        if (trimToNull(entity.getReferredBy()) != null) {
+            parts.add("Refiere: " + entity.getReferredBy().trim());
+        }
+        String payment = "Pago: " + PAYMENT_METHOD_LABELS.getOrDefault(safe(entity.getPaymentMethod()), "—");
+        if (entity.getPaymentReference() != null) {
+            payment += " · Ref. " + entity.getPaymentReference();
+        }
+        if (entity.getPaymentAmount() != null) {
+            payment += " · Q " + entity.getPaymentAmount().toPlainString();
+        }
+        parts.add(payment);
+        return String.join("\n", parts);
     }
 
     private void assertPlanillaMonthlyLimit(Long employeeId, YearMonth month, Long excludeRequestId)

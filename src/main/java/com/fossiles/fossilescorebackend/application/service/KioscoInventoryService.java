@@ -4648,7 +4648,11 @@ public class KioscoInventoryService {
         }
 
         if (entity.getReferenceId() != null) {
-            Optional<ProductShipmentEntity> shipmentOpt = productShipmentRepository.findById(entity.getReferenceId());
+            // reference_id solo es un envío en algunos tipos; en ventas, cambios, devoluciones del/al cliente
+            // y traslados es otra cosa (factura, traslado) y su id puede coincidir con el de un envío ajeno.
+            Optional<ProductShipmentEntity> shipmentOpt = referenceCanBeShipment(entity)
+                    ? productShipmentRepository.findById(entity.getReferenceId())
+                    : Optional.empty();
             if (shipmentOpt.isPresent()) {
                 ProductShipmentEntity shipment = shipmentOpt.get();
                 refType = "SHIPMENT";
@@ -4693,6 +4697,22 @@ public class KioscoInventoryService {
         }
 
         return new RouteContext(originId, destId, refType, refNumber);
+    }
+
+    /** Indica si el reference_id del movimiento puede ser el id de un envío (y no una factura o un traslado). */
+    private boolean referenceCanBeShipment(KioscoMovementEntity entity) {
+        KioscoMovementType type = entity.getMovementType();
+        if (type == null) {
+            return true;
+        }
+        return switch (type) {
+            case VENTA, ANULACION, CAMBIO, DEVOLUCION_CLIENTE, DEVOLUCION_A_CLIENTE,
+                 TRASLADO_ENTRADA, TRASLADO_SALIDA -> false;
+            // La merma solo apunta a un envío cuando es el cuadre de una recepción; si no, es la factura original.
+            case MERMA -> entity.getReason() != null
+                    && entity.getReason().toLowerCase(Locale.ROOT).contains("recepción envío");
+            default -> true;
+        };
     }
 
     private Long resolveShipmentOriginLocationId(ProductShipmentEntity shipment, Long productId, Long colorId) {
@@ -4823,6 +4843,86 @@ public class KioscoInventoryService {
                         "SELECT set_config(:key, 'false', false)")
                 .setParameter("key", ADMIN_MOVEMENT_MUTATION_KEY)
                 .getSingleResult();
+    }
+
+    /**
+     * Deshace movimientos como si nunca hubieran ocurrido (anulación de boleta de cambio):
+     * devuelve el stock (y la talla), recorre el saldo de los movimientos posteriores y borra el movimiento.
+     * Falla si el stock quedaría negativo (lo que ingresó ya salió del kiosko).
+     */
+    public int revertMovementsAsNeverHappened(java.util.Collection<Long> movementIds) throws BusinessException {
+        if (movementIds == null || movementIds.isEmpty()) {
+            return 0;
+        }
+        List<Long> ordered = movementIds.stream()
+                .filter(Objects::nonNull)
+                .distinct()
+                .sorted(java.util.Comparator.reverseOrder())
+                .toList();
+        if (ordered.isEmpty()) {
+            return 0;
+        }
+        entityManager.flush();
+        enableAdminMovementMutation();
+        try {
+            int reverted = 0;
+            for (Long movementId : ordered) {
+                KioscoMovementEntity movement = kioscoMovementRepository.findById(movementId).orElse(null);
+                if (movement == null) {
+                    continue;
+                }
+                int delta = safeInt(movement.getStockAfter()) - safeInt(movement.getStockBefore());
+                Long stockId = movement.getKioscoStockId();
+                String sizeKey = ProductInventorySizesJson.normalizeKey(movement.getSizeKey());
+                entityManager.detach(movement);
+
+                KioscoStockEntity stock = kioscoStockRepository.findById(stockId)
+                        .orElseThrow(() -> new BusinessException(
+                                "No se encontró el stock del movimiento #" + movementId + "."));
+                int newStock = safeInt(stock.getCurrentStock()) - delta;
+                if (newStock < 0) {
+                    throw new BusinessException(
+                            "No se puede anular: el producto que ingresó con esta boleta ya salió del kiosko "
+                                    + "(el stock quedaría negativo).");
+                }
+                Map<String, BigDecimal> sizes =
+                        new java.util.LinkedHashMap<>(ProductInventorySizesJson.parse(stock.getSizesData()));
+                if (!sizeKey.isEmpty() && !sizes.isEmpty()) {
+                    BigDecimal newSizeQty = sizes.getOrDefault(sizeKey, BigDecimal.ZERO)
+                            .subtract(BigDecimal.valueOf(delta));
+                    if (newSizeQty.compareTo(BigDecimal.ZERO) < 0) {
+                        throw new BusinessException(
+                                "No se puede anular: la talla " + sizeKey
+                                        + " del producto que ingresó ya salió del kiosko.");
+                    }
+                    sizes.put(sizeKey, newSizeQty);
+                    stock.setSizesData(ProductInventorySizesJson.serialize(sizes));
+                }
+                stock.setCurrentStock(newStock);
+                stock.setLastUpdatedAt(GuatemalaDateTime.now());
+                kioscoStockRepository.saveAndFlush(stock);
+
+                entityManager.createNativeQuery(
+                                "UPDATE kiosco_movement SET stock_before = stock_before - :delta, "
+                                        + "stock_after = stock_after - :delta "
+                                        + "WHERE kiosco_stock_id = :stockId AND id > :id")
+                        .setParameter("delta", delta)
+                        .setParameter("stockId", stockId)
+                        .setParameter("id", movementId)
+                        .executeUpdate();
+                int deleted = entityManager.createNativeQuery("DELETE FROM kiosco_movement WHERE id = :id")
+                        .setParameter("id", movementId)
+                        .executeUpdate();
+                if (deleted <= 0) {
+                    throw new BusinessException("No se pudo eliminar el movimiento #" + movementId + ".");
+                }
+                reverted++;
+            }
+            entityManager.flush();
+            return reverted;
+        } finally {
+            disableAdminMovementMutation();
+        }
     }
 
     public void deleteAdminMovement(KioscoMovementEntity movement) throws BusinessException {

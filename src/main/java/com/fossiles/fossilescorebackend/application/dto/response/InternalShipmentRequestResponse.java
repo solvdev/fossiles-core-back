@@ -26,6 +26,10 @@ public class InternalShipmentRequestResponse {
     private String slipNumber;
     private java.math.BigDecimal discountPercent;
     private java.math.BigDecimal discountAmount;
+    private String referredBy;
+    private String paymentMethod;
+    private String paymentReference;
+    private java.math.BigDecimal paymentAmount;
     private Long requestedBy;
     private LocalDateTime requestedAt;
     private Long reviewedBy;

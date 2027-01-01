@@ -1,5 +1,7 @@
 package com.fossiles.fossilescorebackend.application.service;
 
+import com.fossiles.fossilescorebackend.infrastructure.util.PayrollRules;
+
 import com.fossiles.fossilescorebackend.application.dto.request.EmployeeRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.PayrollChequeAssignRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.PayrollParameterRequest;
@@ -64,6 +66,7 @@ class PayrollEdgeCasesIntegrationTest {
 
     @BeforeEach
     void fixture() {
+        when(guard.requireRunSections()).thenReturn(PayrollRules.PAY_GROUPS);
         LocalDate from = LocalDate.of(2026, 1, 1);
         parameters.saveAll(List.of(
                 param(PayrollParameters.IGSS_LABORAL_PCT, "4.83", from), param(PayrollParameters.IGSS_PATRONAL_PCT, "10.67", from),
@@ -248,13 +251,14 @@ class PayrollEdgeCasesIntegrationTest {
     }
 
     @Test
-    void scheduledJobAlsoPreparesAdministrationWithoutAUser() {
-        assertThat(autoDraft.prepareDraftsFor(LocalDate.of(2026, 10, 28))).isEqualTo(1);
+    void scheduledJobPreparesSeparateAdministrationAndKioskRunsWithoutAUser() throws Exception {
+        assertThat(autoDraft.prepareDraftsFor(LocalDate.of(2026, 10, 28))).isEqualTo(2);
+        assertThat(runs.list()).extracting(PayrollRunResponse::getPayGroup).containsExactlyInAnyOrder("KIOSCOS", "ADMINISTRACION");
         PayrollRunResponse draft = runs.list().get(0);
-        assertThat(draft.getPayGroup()).isEqualTo("ADMINISTRACION");
         assertThat(draft.getScheduledDate()).isEqualTo(LocalDate.of(2026, 10, 31));
         assertThat(draft.getPayDate()).isEqualTo(LocalDate.of(2026, 10, 30));
-        assertThat(draft.getNotes()).contains("automáticamente");
+        assertThat(draft.getNotes()).isNull();
+        assertThat(runs.get(draft.getId()).getNotes()).contains("automáticamente");
     }
 
     @Test
@@ -281,7 +285,7 @@ class PayrollEdgeCasesIntegrationTest {
                 EmployeeRequest.builder().paymentMethod("tarjeta").build()))
                 .isInstanceOf(BusinessException.class).hasMessageContaining("Forma de pago");
         assertThatThrownBy(() -> employeeService.updateEmployee(created.getId(),
-                EmployeeRequest.builder().payGroup("kioscos").build()))
+                EmployeeRequest.builder().payGroup("desconocido").build()))
                 .isInstanceOf(BusinessException.class).hasMessageContaining("Grupo de pago");
     }
 

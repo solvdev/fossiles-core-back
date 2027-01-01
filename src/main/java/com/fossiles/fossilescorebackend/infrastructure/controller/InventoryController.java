@@ -16,7 +16,9 @@ import com.fossiles.fossilescorebackend.application.dto.response.InventoryTransf
 import com.fossiles.fossilescorebackend.application.dto.response.InventoryAdjustmentResponse;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.exception.ResourceNotFoundException;
+import com.fossiles.fossilescorebackend.application.dto.response.KardexValuedResponse;
 import com.fossiles.fossilescorebackend.application.service.InventoryService;
+import com.fossiles.fossilescorebackend.application.service.KardexValuationService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -24,6 +26,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
@@ -34,6 +37,7 @@ import java.util.List;
 public class InventoryController {
 
     private final InventoryService inventoryService;
+    private final KardexValuationService kardexValuationService;
 
     // ========== INVENTORY LOCATION ==========
 
@@ -193,6 +197,26 @@ public class InventoryController {
     }
 
     // ========== MATERIAL KARDEX (SIN UBICACIÓN) ==========
+
+    /**
+     * Kardex de materiales valorizado y paginado: filtros, totales y costo en SQL. Sin materialId, todos los materiales.
+     */
+    @GetMapping("/materials/kardex/page")
+    public ResponseEntity<KardexValuedResponse.Page> getMaterialKardexValued(
+            @RequestParam(required = false) Long materialId,
+            @RequestParam(required = false) String movementType,
+            @RequestParam(required = false) String direction,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(required = false) String q,
+            @RequestParam(defaultValue = "desc") String sort,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "100") int size,
+            @RequestParam(defaultValue = "false") boolean breaksOnly) throws BusinessException {
+        return ResponseEntity.ok(kardexValuationService.materials(new KardexValuationService.Filter(
+                materialId, null, movementType, direction, from, to, q, null, null,
+                "asc".equalsIgnoreCase(sort), page, size, breaksOnly)));
+    }
 
     @GetMapping("/materials/{materialId}/kardex")
     public ResponseEntity<?> getMaterialKardex(

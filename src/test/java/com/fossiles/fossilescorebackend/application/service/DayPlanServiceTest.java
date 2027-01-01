@@ -372,10 +372,10 @@ class DayPlanServiceTest {
     }
 
     @Test
-    @DisplayName("Las IN_PROGRESS de días previos se pliegan al primer día hábil")
+    @DisplayName("Las IN_PROGRESS del día hábil anterior se pliegan al primer día hábil")
     void carryOverSePliegaAlPrimerDia() throws Exception {
         numDesks = 1;
-        carryOver.add(existingTask(7, "IN_PROGRESS", 1, JUEVES.minusDays(2), 4.0));
+        carryOver.add(existingTask(7, "IN_PROGRESS", 1, JUEVES.minusDays(1), 4.0));
 
         DayPlanPreviewResponse preview = service.preview(plan(JUEVES, draft("t", 1, line(100, 1))));
 
@@ -384,6 +384,17 @@ class DayPlanServiceTest {
             assertThat(l.getDate()).isEqualTo(JUEVES);
             assertThat(l.getCurrentHours()).isEqualTo(4.0);
         });
+    }
+
+    @Test
+    @DisplayName("Las IN_PROGRESS de hace más de un día hábil no ocupan mesa (igual que el tablero)")
+    void carryOverViejoNoOcupaMesa() throws Exception {
+        numDesks = 1;
+        carryOver.add(existingTask(7, "IN_PROGRESS", 1, JUEVES.minusDays(2), 4.0));
+
+        DayPlanPreviewResponse preview = service.preview(plan(JUEVES, draft("t", 1, line(100, 1))));
+
+        assertThat(task(preview, "t").getProposedDate()).isEqualTo(JUEVES);
     }
 
     @Test
@@ -434,6 +445,18 @@ class DayPlanServiceTest {
                     assertThat(c.getTotalHours()).isEqualTo(20.0);
                 });
         assertThat(preview.getLeftovers()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("Lo fijo (OPL/OPCK) no bloquea por el tope del día; las demás órdenes sí cuando ya no caben")
+    void capacityOnlyBlocksOptionalHours() {
+        java.time.LocalDate day = java.time.LocalDate.of(2026, 12, 9);
+        // 2 mesas × 5 h = 10 h; ya hay 8 h y lo fijo pide 6 h: se pasa 4 h pero no bloquea.
+        assertThat(DayPlanService.capacityOf(day, 2, java.util.Map.of(1, 8.0), java.util.Map.of(2, 6.0), 0.0)
+                .getExcessHours()).isZero();
+        // Con 1 h de otra orden dentro de esas 6 h, el exceso sí cuenta.
+        assertThat(DayPlanService.capacityOf(day, 2, java.util.Map.of(1, 8.0), java.util.Map.of(2, 6.0), 1.0)
+                .getExcessHours()).isEqualTo(4.0);
     }
 
     @Test

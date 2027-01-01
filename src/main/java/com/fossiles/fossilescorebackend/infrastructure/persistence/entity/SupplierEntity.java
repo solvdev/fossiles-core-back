@@ -49,6 +49,11 @@ public class SupplierEntity {
     @lombok.Builder.Default
     private Integer creditDays = 30;
 
+    /** Verdadero: proveedor a crédito (lo normal en cuentas por pagar). Falso: se le paga de contado. */
+    @Column(name = "is_credit", nullable = false)
+    @lombok.Builder.Default
+    private Boolean credit = true;
+
     @Column(name = "created_at")
     private LocalDateTime createdAt;
 

@@ -3,6 +3,7 @@ package com.fossiles.fossilescorebackend.application.service;
 import com.fossiles.fossilescorebackend.application.dto.response.MaterialsCinchoOrderResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.MaterialsTaskViewResponse;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.BomEntity;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.BomItemColorVariantEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.BomItemEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.MaterialEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductEntity;
@@ -11,6 +12,7 @@ import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.Produc
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.TaskEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.TaskItemEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.TaskItemMaterialPickEntity;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.BomItemColorVariantRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.BomItemRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.BomRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.MaterialRepository;
@@ -60,6 +62,7 @@ public class MaterialsTaskViewService {
     private final BomItemRepository bomItemRepository;
     private final MaterialRepository materialRepository;
     private final TaskItemMaterialPickRepository taskItemMaterialPickRepository;
+    private final BomItemColorVariantRepository bomItemColorVariantRepository;
 
     public List<MaterialsTaskViewResponse> build(List<TaskEntity> tasks, boolean onlyPending) {
         if (tasks == null || tasks.isEmpty()) {
@@ -191,6 +194,8 @@ public class MaterialsTaskViewService {
         private Map<Long, List<BomEntity>> bomsByProduct = Map.of();
         private Map<Long, List<BomItemEntity>> bomItemsByBom = Map.of();
         private Map<Long, MaterialEntity> materialsById = Map.of();
+        /** Herrajes que cambian por color: línea de receta → color → variante. */
+        private Map<Long, Map<Long, BomItemColorVariantEntity>> variantsByItem = Map.of();
         private Map<Long, Map<Long, TaskItemMaterialPickEntity>> picksByItem = Map.of();
 
         private ViewData(
@@ -281,12 +286,23 @@ public class MaterialsTaskViewService {
                     .filter(item -> item.getBomId() != null)
                     .collect(Collectors.groupingBy(BomItemEntity::getBomId));
 
-            List<Long> materialIds = bomItemsByBom.values().stream()
+            List<Long> bomItemIds = bomItemsByBom.values().stream()
                     .flatMap(List::stream)
-                    .map(BomItemEntity::getMaterialId)
+                    .map(BomItemEntity::getId)
                     .filter(Objects::nonNull)
-                    .distinct()
                     .toList();
+            Map<Long, Map<Long, BomItemColorVariantEntity>> variants = new HashMap<>();
+            for (BomItemColorVariantEntity v : svc.byIds(bomItemIds, svc.bomItemColorVariantRepository::findByBomItemIdIn)) {
+                variants.computeIfAbsent(v.getBomItemId(), k -> new HashMap<>()).putIfAbsent(v.getColorId(), v);
+            }
+            variantsByItem = variants;
+
+            Set<Long> materialIdSet = new HashSet<>();
+            bomItemsByBom.values().stream().flatMap(List::stream)
+                    .map(BomItemEntity::getMaterialId).filter(Objects::nonNull).forEach(materialIdSet::add);
+            variants.values().stream().flatMap(m -> m.values().stream())
+                    .map(BomItemColorVariantEntity::getMaterialId).filter(Objects::nonNull).forEach(materialIdSet::add);
+            List<Long> materialIds = new ArrayList<>(materialIdSet);
             materialsById = svc.byIds(materialIds, ids -> {
                 List<MaterialEntity> found = new ArrayList<>();
                 svc.materialRepository.findAllById(ids).forEach(found::add);
@@ -412,7 +428,13 @@ public class MaterialsTaskViewService {
                         .orElse(boms.isEmpty() ? null : boms.get(0));
                 if (matched != null) {
                     recipe = bomItemsByBom.getOrDefault(matched.getId(), List.of()).stream()
-                            .map(bomItem -> recipeLine(bomItem, quantity, picks.get(bomItem.getMaterialId())))
+                            .map(bomItem -> {
+                                BomItemColorVariantEntity variant = colorId == null ? null
+                                        : variantsByItem.getOrDefault(bomItem.getId(), Map.of()).get(colorId);
+                                BomItemEntity effective = BomColorVariantService.apply(bomItem, variant);
+                                return recipeLine(effective, quantity, picks.get(effective.getMaterialId()),
+                                        variant != null ? bomItem : null);
+                            })
                             .toList();
                 }
             }
@@ -437,7 +459,9 @@ public class MaterialsTaskViewService {
         }
 
         private MaterialsTaskViewResponse.RecipeMaterial recipeLine(
-                BomItemEntity bomItem, int quantity, TaskItemMaterialPickEntity pick) {
+                BomItemEntity bomItem, int quantity, TaskItemMaterialPickEntity pick, BomItemEntity baseItem) {
+            MaterialEntity baseMaterial = baseItem != null && baseItem.getMaterialId() != null
+                    ? materialsById.get(baseItem.getMaterialId()) : null;
             MaterialEntity material = bomItem.getMaterialId() != null ? materialsById.get(bomItem.getMaterialId()) : null;
             BigDecimal totalQty = bomItem.getQuantity() != null
                     ? bomItem.getQuantity().multiply(BigDecimal.valueOf(quantity))
@@ -452,6 +476,8 @@ public class MaterialsTaskViewService {
                     .availableStock(available)
                     .sufficientStock(available.compareTo(totalQty) >= 0)
                     .measurementUnit(bomItem.getMeasurementUnit())
+                    .colorVariant(baseItem != null)
+                    .baseMaterialName(baseMaterial != null ? baseMaterial.getName() : null)
                     .picked(pick != null && Boolean.TRUE.equals(pick.getPicked()))
                     .pickedAt(pick != null ? pick.getPickedAt() : null)
                     .build();

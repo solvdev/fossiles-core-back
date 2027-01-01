@@ -19,11 +19,14 @@ public class InternalShipmentRequestCreateRequest {
     @NotBlank(message = "El tipo de solicitud es obligatorio")
     private String requestType;
 
-    @NotBlank(message = "El nombre del colaborador es obligatorio")
+    @NotBlank(message = "El nombre de quien recibe es obligatorio")
     private String recipientName;
 
     /** Empleado de planilla vinculado a la solicitud (opcional para DEFECTOS). */
     private Long employeeId;
+
+    /** EXTERNO: quién de la empresa refiere o responde por la persona externa. */
+    private String referredBy;
 
     private String recipientPhone;
 
@@ -36,10 +39,10 @@ public class InternalShipmentRequestCreateRequest {
     /** Correlativo de boleta física de solicitud (talonario BLS-nnnnn). Obligatorio para PLANILLA y DEFECTOS. */
     private String slipNumber;
 
-    /** DEFECTOS: porcentaje del precio catálogo. PLANILLA: omitir (50% fijo). */
+    /** DEFECTOS: porcentaje del precio catálogo que se cobra. EXTERNO: igual, opcional (sin él, precio de lista). PLANILLA: omitir. */
     private java.math.BigDecimal discountPercent;
 
-    /** DEFECTOS: precio unitario fijo Q. */
+    /** DEFECTOS y EXTERNO: precio unitario fijo Q. */
     private java.math.BigDecimal discountAmount;
 
     @NotEmpty(message = "Debe incluir al menos un producto")

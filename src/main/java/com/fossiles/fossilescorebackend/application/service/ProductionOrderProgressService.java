@@ -156,10 +156,19 @@ public class ProductionOrderProgressService {
                 List<Piece> pieces = piecesByLine.getOrDefault(line.getId(), List.of());
                 int[] raw = new int[4]; // por iniciar, en mesa, bodega/QA, terminadas
                 int extra = 0;
+                int rawDieCut = 0;  // por iniciar, ya troqueladas
+                int rawLeather = 0; // por iniciar, con cuero y sin troquelar
                 for (Piece p : pieces) {
                     int idx = stageIndex(p.task().getStatus());
                     if (idx >= 0) {
                         raw[idx] += p.qty();
+                    }
+                    if (idx == 0) {
+                        if (pieceDieCut(p)) {
+                            rawDieCut += p.qty();
+                        } else if (pieceLeather(p)) {
+                            rawLeather += p.qty();
+                        }
                     }
                     if (p.extra()) {
                         extra += p.qty();
@@ -168,7 +177,7 @@ public class ProductionOrderProgressService {
                 }
                 int units = ProductionOrderItemQuantityHelper.effectiveQuantityForBom(line);
                 int lineReceived = Math.max(nz(line.getWarehouseReceivedQty()), 0);
-                StageAcc lineAcc = StageAcc.of(units, raw, lineReceived);
+                StageAcc lineAcc = StageAcc.of(units, raw, lineReceived, rawDieCut, rawLeather);
                 orderAcc.add(lineAcc);
                 received += lineReceived;
 
@@ -367,6 +376,18 @@ public class ProductionOrderProgressService {
                 .allMatch(i -> Boolean.TRUE.equals(i.getMaterialsDelivered()));
     }
 
+    /** Troquel listo en la tarea o en el renglón de la tarea. */
+    private static boolean pieceDieCut(Piece p) {
+        return Boolean.TRUE.equals(p.task().getDieCutReady())
+                || (p.item() != null && Boolean.TRUE.equals(p.item().getDieCutReady()));
+    }
+
+    /** Cuero entregado en la tarea o en el renglón de la tarea. */
+    private static boolean pieceLeather(Piece p) {
+        return Boolean.TRUE.equals(p.task().getLeatherDelivered())
+                || (p.item() != null && Boolean.TRUE.equals(p.item().getLeatherDelivered()));
+    }
+
     /** 0 por iniciar, 1 en mesa, 2 bodega/QA, 3 terminada; -1 si no cuenta. */
     private static int stageIndex(String status) {
         if (PENDING.equals(status)) return 0;
@@ -398,6 +419,8 @@ public class ProductionOrderProgressService {
         int units;
         int noTask;
         int pending;
+        int pendingLeather;
+        int pendingDieCut;
         int inProgress;
         int warehouse;
         int done;
@@ -409,6 +432,14 @@ public class ProductionOrderProgressService {
          * de la etapa más avanzada a la más atrasada; lo que sobra es «sin tarea».
          */
         static StageAcc of(int units, int[] raw, int received) {
+            return of(units, raw, received, 0, 0);
+        }
+
+        /**
+         * rawDieCut y rawLeather parten las piezas «por iniciar»: ya troqueladas, y con cuero
+         * pero sin troquelar. Si «por iniciar» se recorta, se conservan primero las más avanzadas.
+         */
+        static StageAcc of(int units, int[] raw, int received, int rawDieCut, int rawLeather) {
             int pending = Math.max(raw[0], 0);
             int inProgress = Math.max(raw[1], 0);
             int warehouse = Math.max(raw[2], 0);
@@ -429,6 +460,8 @@ public class ProductionOrderProgressService {
             left -= acc.inProgress;
             acc.pending = Math.min(pending, left);
             left -= acc.pending;
+            acc.pendingDieCut = Math.min(Math.max(rawDieCut, 0), acc.pending);
+            acc.pendingLeather = Math.min(Math.max(rawLeather, 0), acc.pending - acc.pendingDieCut);
             acc.noTask = left;
             acc.over = Math.max(0, assigned - (units - left));
             return acc;
@@ -438,6 +471,8 @@ public class ProductionOrderProgressService {
             units += o.units;
             noTask += o.noTask;
             pending += o.pending;
+            pendingLeather += o.pendingLeather;
+            pendingDieCut += o.pendingDieCut;
             inProgress += o.inProgress;
             warehouse += o.warehouse;
             done += o.done;
@@ -449,6 +484,8 @@ public class ProductionOrderProgressService {
                     .units(units)
                     .noTask(noTask)
                     .pending(pending)
+                    .pendingLeather(pendingLeather)
+                    .pendingDieCut(pendingDieCut)
                     .inProgress(inProgress)
                     .warehouse(warehouse)
                     .done(done)

@@ -24,4 +24,11 @@ public class KioskPosPromotionEstimateResponse {
     private List<KioskPromotionLineDiscountResponse> lines;
     /** Promociones vigentes que casi aplican, p.ej. "Solo pagando con Tarjeta". */
     private List<String> hints;
+    /** Código de cliente: si se aplicó, cuánto descontó y el mensaje para la cajera (por qué no, si no aplicó). */
+    private Boolean customerCodeApplied;
+    private BigDecimal customerCodeDiscount;
+    private String customerCodeMessage;
+    private String customerCodeName;
+    /** true si el código no sirve (otro celular, vencido, usado…): la venta no puede cobrarse con él. */
+    private Boolean customerCodeBlocking;
 }

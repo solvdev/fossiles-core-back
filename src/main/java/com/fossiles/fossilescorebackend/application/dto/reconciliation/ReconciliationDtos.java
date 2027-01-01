@@ -91,7 +91,8 @@ public final class ReconciliationDtos {
     public record BulkResult(int done, List<InvalidCaseRef> skipped) {
     }
 
-    public record GenerateResult(int created, int alreadyExisted, int excluded, int total) {
+    /** @param updated casos que ya existían y cambiaron porque su venta se anuló, se devolvió o dejó de estarlo. */
+    public record GenerateResult(int created, int alreadyExisted, int excluded, int total, int updated) {
     }
 
     // ───────── Fondos ─────────

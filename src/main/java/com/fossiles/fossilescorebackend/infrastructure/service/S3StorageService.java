@@ -83,6 +83,31 @@ public class S3StorageService {
                 .build();
     }
 
+    /** Sube una imagen que ya está en memoria (p. ej. una foto que llegó por WhatsApp) a la misma carpeta de imágenes. */
+    public UploadResult uploadImageBytes(byte[] bytes, String contentType, String extension) {
+        validateConfig();
+        if (bytes == null || bytes.length == 0) {
+            throw new IllegalArgumentException("El archivo está vacío");
+        }
+        String key = buildKey("images/", extension == null ? "" : extension);
+
+        S3ClientBuilder s3Builder = S3Client.builder()
+                .region(Region.of(region));
+        if (StringUtils.hasText(accessKeyId) && StringUtils.hasText(secretAccessKey)) {
+            AwsBasicCredentials credentials = AwsBasicCredentials.create(accessKeyId, secretAccessKey);
+            s3Builder.credentialsProvider(StaticCredentialsProvider.create(credentials));
+        }
+        try (S3Client s3 = s3Builder.build()) {
+            s3.putObject(PutObjectRequest.builder().bucket(bucket).key(key).contentType(contentType).build(),
+                    RequestBody.fromBytes(bytes));
+        }
+        return UploadResult.builder()
+                .key(key)
+                .url(String.format("https://%s.s3.%s.amazonaws.com/%s", bucket, region, key))
+                .uploadedAt(Instant.now())
+                .build();
+    }
+
     public UploadResult uploadPDF(MultipartFile file) throws IOException {
         validateConfig();
         if (file == null || file.isEmpty()) {

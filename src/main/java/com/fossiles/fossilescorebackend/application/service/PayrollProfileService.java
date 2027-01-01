@@ -13,6 +13,7 @@ import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.Em
 import com.fossiles.fossilescorebackend.infrastructure.util.GuatemalaDateTime;
 import com.fossiles.fossilescorebackend.infrastructure.util.PayrollRules;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,6 +23,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -42,9 +44,10 @@ public class PayrollProfileService {
     @Transactional(readOnly = true)
     public List<PayrollProfileResponse> list() {
         accessGuard.assertCanViewRuns();
+        Set<String> sections = accessGuard.requireRunSections();
         Map<Long, DepartmentEntity> departments = departmentRepository.findAll().stream()
                 .collect(Collectors.toMap(DepartmentEntity::getId, Function.identity()));
-        return employeeRepository.findAll().stream()
+        return employeeRepository.findAllByPayGroupIn(sections).stream()
                 .sorted(Comparator.comparing(EmployeeChargeService::fullName))
                 .map(employee -> toResponse(employee, departments.get(employee.getDepartmentId())))
                 .toList();
@@ -54,15 +57,22 @@ public class PayrollProfileService {
     public PayrollProfileResponse update(Long employeeId, PayrollProfileRequest request)
             throws BusinessException, ResourceNotFoundException {
         accessGuard.assertCanCreateRuns();
+        Set<String> sections = accessGuard.requireRunSections();
         EmployeeEntity employee = employeeRepository.findById(employeeId)
                 .orElseThrow(() -> new ResourceNotFoundException("Employee", employeeId));
+        if (!sections.contains(employee.getPayGroup())) {
+            throw new AccessDeniedException("No tiene acceso a la ficha de este grupo.");
+        }
         String type = PayrollRules.normalize(request.getEmploymentType());
         if (type == null || !PayrollRules.EMPLOYMENT_TYPES.contains(type)) {
             throw new BusinessException("Tipo de vinculación inválido. Use PLANILLA o SERVICIOS.");
         }
         String group = PayrollRules.normalize(request.getPayGroup());
         if (group == null || !PayrollRules.PAY_GROUPS.contains(group)) {
-            throw new BusinessException("Grupo de pago inválido. Use PLANTA o ADMINISTRACION.");
+            throw new BusinessException("Grupo de pago inválido. Use PLANTA, ADMINISTRACION o KIOSCOS.");
+        }
+        if (!sections.contains(group)) {
+            throw new AccessDeniedException("No tiene acceso al grupo de destino.");
         }
         String method = PayrollRules.canonicalPaymentMethod(request.getPaymentMethod());
         if (method == null) {
@@ -122,7 +132,7 @@ public class PayrollProfileService {
                 .position(employee.getPosition())
                 .departmentId(employee.getDepartmentId())
                 .departmentName(department == null ? null : department.getName())
-                .kiosk(department != null && PayrollRules.isKiosk(department.getName(), department.getCode()))
+                .kiosk(PayrollRules.GROUP_KIOSCOS.equals(employee.getPayGroup()))
                 .status(employee.getStatus())
                 .hireDate(employee.getHireDate())
                 .terminationDate(employee.getTerminationDate())

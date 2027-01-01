@@ -12,6 +12,7 @@ import org.springframework.cache.CacheManager;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -24,7 +25,8 @@ import java.util.stream.Collectors;
 
 /**
  * Receta de cuero por (producto, color): la fila de {@code product_variant_leather} del color, la genérica del
- * producto o, si no hay ninguna, la derivada de otro color del producto con el cuero del color de la línea.
+ * producto o, si no hay ninguna, la derivada de otro color del producto con el cuero del color de la línea (un
+ * combinado X/Y lleva mitad de cada cuero).
  *
  * <p>Antes cada combinación eran de 1 a 6 consultas (fila del color, genérica, todas las del producto, color,
  * cuero por nombre, cuero reversible). El Dashboard de cuero resuelve unas 540 combinaciones y Armar el día otras
@@ -44,8 +46,22 @@ public class LeatherRecipeCatalog {
             "ROSA GOLD", "GOLD ROSE");
     private static final String SNAPSHOT_KEY = "all";
 
-    /** Cuero y cantidad por pieza de una receta (guardada o derivada). */
-    public record LeatherRecipe(Long leatherMaterialId, BigDecimal qtyPerUnit) {}
+    /** Un cuero y su cantidad por pieza. */
+    public record Portion(Long leatherMaterialId, BigDecimal qtyPerUnit) {}
+
+    /**
+     * Cuero(s) y cantidad por pieza de una receta (guardada o derivada). Casi siempre es un solo cuero; un color
+     * combinado X/Y sin receta propia lleva dos mitades (X y Y).
+     */
+    public record LeatherRecipe(List<Portion> portions) {
+        public LeatherRecipe {
+            portions = List.copyOf(portions);
+        }
+
+        public LeatherRecipe(Long leatherMaterialId, BigDecimal qtyPerUnit) {
+            this(List.of(new Portion(leatherMaterialId, qtyPerUnit)));
+        }
+    }
 
     private record Key(Long productId, Long colorId) {}
 
@@ -160,8 +176,7 @@ public class LeatherRecipeCatalog {
 
     /**
      * El producto tiene receta en otros colores pero no en este: el cuero es del color de la línea y la cantidad
-     * por pieza es la que ya usa el producto. Colores combinados (X/Y) o sin cuero equivalente en el catálogo
-     * siguen sin receta.
+     * por pieza es la que ya usa el producto. Colores sin cuero equivalente en el catálogo siguen sin receta.
      */
     private static Optional<LeatherRecipe> deriveFromOtherColor(Snapshot s, List<Row> productRows, Long colorId) {
         List<Row> recipes = productRows.stream()
@@ -173,6 +188,9 @@ public class LeatherRecipeCatalog {
         String colorName = s.colorNames.get(colorId);
         if (colorName == null) {
             return Optional.empty();
+        }
+        if (colorName.contains("/")) {
+            return deriveCombined(s, recipes, colorName);
         }
         Optional<Mat> leather = leatherMaterialForColor(s, colorName);
         if (leather.isEmpty()) {
@@ -190,6 +208,40 @@ public class LeatherRecipeCatalog {
                     .orElse(materialId);
         }
         return Optional.of(new LeatherRecipe(materialId, mostCommonQty(recipes)));
+    }
+
+    /**
+     * Color combinado X/Y sin receta propia: si el catálogo tiene el cuero «CUERO X/Y» se usa completo; si no,
+     * mitad del cuero de X y mitad del de Y. Si falta el cuero de alguno de los dos, sigue sin receta. Los
+     * productos de cuero reversible (cinchos) no se derivan: su combinado es otro cuero.
+     */
+    private static Optional<LeatherRecipe> deriveCombined(Snapshot s, List<Row> recipes, String colorName) {
+        if (productUsesReversible(s, recipes)) {
+            return Optional.empty();
+        }
+        String[] halves = normalize(colorName).split("/");
+        if (halves.length != 2 || halves[0].isBlank() || halves[1].isBlank()) {
+            return Optional.empty();
+        }
+        String first = halves[0].replaceAll("\\s+", " ").trim();
+        String second = halves[1].replaceAll("\\s+", " ").trim();
+        BigDecimal qty = mostCommonQty(recipes);
+        Optional<Mat> whole = activeMaterial(s, "CUERO " + first + "/" + second);
+        if (whole.isPresent()) {
+            return Optional.of(new LeatherRecipe(whole.get().id(), qty));
+        }
+        Optional<Mat> a = leatherMaterialForColor(s, first);
+        Optional<Mat> b = leatherMaterialForColor(s, second);
+        if (a.isEmpty() || b.isEmpty()) {
+            return Optional.empty();
+        }
+        if (a.get().id().equals(b.get().id())) {
+            return Optional.of(new LeatherRecipe(a.get().id(), qty));
+        }
+        BigDecimal half = qty.divide(BigDecimal.valueOf(2), 4, RoundingMode.HALF_UP);
+        return Optional.of(new LeatherRecipe(List.of(
+                new Portion(a.get().id(), half),
+                new Portion(b.get().id(), half))));
     }
 
     /** La cantidad más repetida entre los colores del producto; si hay empate, la mayor. */

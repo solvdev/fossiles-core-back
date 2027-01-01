@@ -18,9 +18,16 @@ import java.util.List;
 @Repository
 public interface KioskPosSalesAggregateRepository extends JpaRepository<KioskSaleEntity, Long> {
 
-    /** Filas: [kioskLocationId (Long), saleDate (LocalDate), SUM(totalAmount) (BigDecimal)]. */
+    /**
+     * Filas: [kioskLocationId (Long), saleDate (LocalDate), SUM(totalAmount) (BigDecimal),
+     * cobrado con tarjeta (BigDecimal)]. Tarjeta = total de las ventas TARJETA (una o dos tarjetas) + la parte con
+     * tarjeta de las MIXTO, igual que el cierre de caja; transferencia y efectivo no cuentan.
+     */
     @Query("""
-            SELECT s.kioskLocationId, s.saleDate, SUM(s.totalAmount)
+            SELECT s.kioskLocationId, s.saleDate, SUM(s.totalAmount),
+                   SUM(CASE WHEN UPPER(TRIM(s.paymentMethod)) = 'TARJETA' THEN COALESCE(s.totalAmount, 0)
+                            WHEN UPPER(TRIM(s.paymentMethod)) = 'MIXTO' THEN COALESCE(s.cardAmount, 0)
+                            ELSE 0 END)
             FROM KioskSaleEntity s
             WHERE s.kioskLocationId IN :locationIds
               AND s.saleDate BETWEEN :from AND :to

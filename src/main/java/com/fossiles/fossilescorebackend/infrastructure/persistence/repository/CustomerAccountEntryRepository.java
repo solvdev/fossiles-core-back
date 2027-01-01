@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -16,6 +17,9 @@ public interface CustomerAccountEntryRepository extends JpaRepository<CustomerAc
             Long customerId, String status);
 
     List<CustomerAccountEntryEntity> findByCustomerIdOrderByEntryDateAscIdAsc(Long customerId);
+
+    /** Movimientos de varios clientes en una consulta (cartera de Luis Felipe en el dashboard de ventas). */
+    List<CustomerAccountEntryEntity> findByCustomerIdInAndStatus(Collection<Long> customerIds, String status);
 
     List<CustomerAccountEntryEntity> findByAppliedToEntryIdAndStatus(Long appliedToEntryId, String status);
 

@@ -36,9 +36,18 @@ public class KioscoInventoryDiffNotificationJob {
     private final LocationRepository locationRepository;
     private final EmailService emailService;
 
+    /**
+     * Tareas del ERP (no del bot). El proceso aparte del bot arranca con APP_JOBS_ERP=false para que no corran dos veces.
+     */
+    @org.springframework.beans.factory.annotation.Value("${app.jobs.erp:true}")
+    private boolean erpJobs = true;
+
     @Scheduled(cron = "0 0 8 * * *")
     @Transactional
     public void notifyUnresolvedDifferences() {
+        if (!erpJobs) {
+            return;
+        }
         LocalDateTime reviewedBefore = LocalDateTime.now().minusDays(GRACE_PERIOD_DAYS);
         List<KioscoPhysicalCountEntity> pending = countRepository
                 .findByStatusAndMaxAbsDiffGreaterThanEqualAndDiffNotifiedAtIsNullAndReviewedAtLessThanEqual(

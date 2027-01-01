@@ -408,7 +408,7 @@ public class ProductionAutoPlannerService {
                     // revalidar contra el mismo cupo libre. Si el grupo no cabe en el día,
                     // se devuelve abajo.
                     if (!need.noneRequired()) {
-                        reserved.merge(need.materialId(), need.qtyFt2(), BigDecimal::add);
+                        need.reserveInto(reserved);
                     }
                     double hours = online ? 0.0 : roundHours(qty * prd);
                     centroChunks.add(new CentroPackChunk(item, product, qty, hours, need, online));
@@ -429,7 +429,7 @@ public class ProductionAutoPlannerService {
                         noCapacityQty.merge(chunk.item().getId(), chunk.qty(), Integer::sum);
                         noCapacityProduct.put(chunk.item().getId(), chunk.product());
                         if (!chunk.need().noneRequired()) {
-                            reserved.merge(chunk.need().materialId(), chunk.need().qtyFt2().negate(), BigDecimal::add);
+                            chunk.need().releaseFrom(reserved);
                         }
                     }
                     continue;
@@ -595,7 +595,7 @@ public class ProductionAutoPlannerService {
                             .reason(leatherRequirementService.shortageMessage(need, reserved))
                             .build());
                 } else if (!need.noneRequired()) {
-                    reserved.merge(need.materialId(), need.qtyFt2(), BigDecimal::add);
+                    need.reserveInto(reserved);
                 }
             }
         }
@@ -640,7 +640,7 @@ public class ProductionAutoPlannerService {
                 leatherBlocked = true;
                 leatherReason = leatherRequirementService.shortageMessage(need, reserved);
             } else if (!need.noneRequired()) {
-                reserved.merge(need.materialId(), need.qtyFt2(), BigDecimal::add);
+                need.reserveInto(reserved);
             }
         }
         if (totals.remainingCentro > 0 && leatherBlocked) {

@@ -85,7 +85,7 @@ public class EmployeeEntity {
     @Builder.Default
     private String employmentType = "PLANILLA";
 
-    // PLANTA cobra el 5 y el 20; ADMINISTRACION, que incluye kioscos, el 15 y a fin de mes.
+    // PLANTA cobra el 5 y el 20. ADMINISTRACION y KIOSCOS cobran por separado el 15 y a fin de mes.
     @Column(name = "pay_group", length = 20, nullable = false)
     @Builder.Default
     private String payGroup = "ADMINISTRACION";

@@ -37,7 +37,7 @@ public final class PayrollCalendar {
         if (PayrollRules.GROUP_PLANTA.equals(payGroup)) {
             return List.of(month.atDay(5), month.atDay(20));
         }
-        if (PayrollRules.GROUP_ADMINISTRACION.equals(payGroup)) {
+        if (PayrollRules.GROUP_ADMINISTRACION.equals(payGroup) || PayrollRules.GROUP_KIOSCOS.equals(payGroup)) {
             return List.of(month.atDay(15), month.atEndOfMonth());
         }
         throw new IllegalArgumentException("Grupo de pago inválido: " + payGroup);

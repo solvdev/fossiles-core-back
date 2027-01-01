@@ -15,7 +15,9 @@ class KioskRentCalculatorTest {
     void statusDependsOnWhatIsLoadedAndOnTheContractEnd() {
         assertEquals("SIN_CARGAR", KioskRentCalculator.status(null, null, null, null, TODAY));
         assertEquals("SIN_CARGAR", KioskRentCalculator.status("  ", null, null, null, TODAY));
-        assertEquals("INCOMPLETO", KioskRentCalculator.status("Arrendador", 5, LocalDate.of(2026, 1, 1), null, TODAY));
+        assertEquals("VIGENTE", KioskRentCalculator.status("Arrendador", 5, LocalDate.of(2026, 1, 1), null, TODAY));
+        assertEquals("VIGENTE", KioskRentCalculator.status("Arrendador", 5, null, null, TODAY));
+        assertEquals("INCOMPLETO", KioskRentCalculator.status("Arrendador", null, null, null, TODAY));
         LocalDate start = LocalDate.of(2025, 1, 1);
         assertEquals("VENCIDO", KioskRentCalculator.status("A", 5, start, LocalDate.of(2026, 11, 15), TODAY));
         assertEquals("POR_VENCER", KioskRentCalculator.status("A", 5, start, TODAY, TODAY));

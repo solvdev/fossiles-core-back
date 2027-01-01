@@ -43,6 +43,7 @@ public class ReconciliationSettlementService {
     private final ReconciliationBatchService batchService;
     private final ReconciliationRecomputeService recompute;
     private final ReconReceiptRepository receiptRepository;
+    private final ReconciliationRebateService rebates;
 
     public BulkReceiptResult recordMany(List<BulkReceiptItem> items) throws BusinessException {
         if (items == null || items.isEmpty()) throw new BusinessException("No hay pagos por guardar.");
@@ -122,7 +123,12 @@ public class ReconciliationSettlementService {
                 skipped.add(new InvalidCaseRef(id, c.getShipmentNumber(), "Ya está en un lote"));
                 continue;
             }
+            if (isSaleStateRebate(c.getExcludedReason())) rebates.syncSaleStates(List.of(c));   // por si la venta ya no está anulada
             recompute.recompute(c);
+            if (ReconciliationBatchService.isRebate(c)) {
+                eligible.add(c);   // devuelta o anulada: entra a Q0, aunque el mes ya tenga otros lotes
+                continue;
+            }
             if (c.getStatus() == Recon.Status.PENDIENTE_REVISION && money(c.getDifference()).signum() == 0) {
                 // El monto cuadra al centavo y solo hay avisos: entra a la liquidación y los avisos quedan en el historial.
                 String codes = recompute.evaluate(c).stream().filter(RuleResult::failed).map(RuleResult::code).collect(Collectors.joining(", "));

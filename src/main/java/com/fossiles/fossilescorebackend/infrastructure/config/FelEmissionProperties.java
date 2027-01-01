@@ -33,11 +33,11 @@ public class FelEmissionProperties {
      */
     private boolean creditDebitNotesSandboxOnly = true;
     /**
-     * Frase tipo 9 escenario 22 en NCRE/NDEB emitidas después de los dos meses de la factura origen
-     * (Reglas y Validaciones SAT v2.2). Apagada: la SAT pospuso esa validación "hasta nuevo aviso"
-     * (aviso INFILE nov-2026) y pide seguir con el XML anterior. Encender cuando la SAT la active.
+     * Frase tipo 9 escenario 22 en NCRE emitidas después de los dos meses calendario de la factura origen
+     * (Reglas y Validaciones SAT). Vigente desde el 17-nov-2026 (aviso INFILE): la SAT rechaza la NCRE
+     * sin la frase (FEL-GUI-30 2.6.1 No.3). Apagar solo si la SAT vuelve a posponer la validación.
      */
-    private boolean lateNoteFraseEnabled = false;
+    private boolean lateNoteFraseEnabled = true;
 
     private String signUrl = "https://signer-emisores.feel.com.gt/sign_solicitud_firmas/firma_xml";
     private String certifyUrl = "https://certificador.feel.com.gt/fel/certificacion/v2/dte/";

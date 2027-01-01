@@ -20,6 +20,11 @@ public class DirectSaleShipmentResponse {
     private String status;
     private Long customerId;
     private String customerName;
+    /** Datos del cliente para el documento impreso (mismo formato que el envío de una OPV/OPC de Luis Felipe). */
+    private String customerCode;
+    private String customerNit;
+    private String customerPhone;
+    private String customerAddress;
     private String kind;
     private String source;
     private String sourceLabel;

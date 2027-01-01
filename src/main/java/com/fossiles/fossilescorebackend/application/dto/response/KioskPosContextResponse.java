@@ -18,6 +18,8 @@ public class KioskPosContextResponse {
     private String username;
     private String fullName;
     private Boolean admin;
+    /** Solo administradores: pueden cobrar con una promoción que ya terminó. */
+    private Boolean canUsePastPromotions;
     private Long kioskId;
     private String kioskCode;
     private String kioskName;

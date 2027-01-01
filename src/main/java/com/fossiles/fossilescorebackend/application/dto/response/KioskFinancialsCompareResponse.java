@@ -54,6 +54,9 @@ public class KioskFinancialsCompareResponse {
         private BigDecimal baseMargin;
         private BigDecimal difference;
         private BigDecimal baseDifference;
+        /** Costo del producto vendido (real de POS + estimado con el %), periodo actual y base. */
+        private BigDecimal productCost;
+        private BigDecimal baseProductCost;
     }
 
     @Data
@@ -69,6 +72,9 @@ public class KioskFinancialsCompareResponse {
         private BigDecimal baseMargin;
         private BigDecimal difference;
         private BigDecimal baseDifference;
+        /** Costo del producto vendido (real de POS + estimado con el %), periodo actual y base. */
+        private BigDecimal productCost;
+        private BigDecimal baseProductCost;
     }
 
     @Data

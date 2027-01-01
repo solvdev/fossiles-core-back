@@ -1,5 +1,7 @@
 package com.fossiles.fossilescorebackend.application.service;
 
+import com.fossiles.fossilescorebackend.infrastructure.util.PayrollRules;
+
 import com.fossiles.fossilescorebackend.application.dto.request.EmployeeRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.PayrollChequeAssignRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.PayrollRunCreateRequest;
@@ -28,6 +30,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Transactional;
@@ -76,6 +79,7 @@ class PayrollAuditFixesIntegrationTest {
 
     @BeforeEach
     void fixture() {
+        when(guard.requireRunSections()).thenReturn(PayrollRules.PAY_GROUPS);
         LocalDate from = LocalDate.of(2026, 1, 1);
         parameters.saveAll(List.of(
                 param(PayrollParameters.IGSS_LABORAL_PCT, "4.83", from), param(PayrollParameters.IGSS_PATRONAL_PCT, "10.67", from),
@@ -114,6 +118,13 @@ class PayrollAuditFixesIntegrationTest {
         assertThat(office31.getLines()).isEmpty();
         assertThat(office31.getWarnings())
                 .contains("Ya cobraron este período en otra planilla por un cambio de grupo y no entran: 1");
+
+        when(guard.requireRunSections()).thenReturn(java.util.Set.of("PLANTA"));
+        PayrollRunResponse restricted = runs.get(plant20.getId());
+        assertThat(restricted.isReadOnly()).isTrue();
+        assertThat(restricted.getLines()).extracting(PayrollRunResponse.Line::getEmployeeId).containsExactly(operator.getId());
+        assertThat(restricted.getTotalNet()).isEqualByComparingTo(restricted.getLines().getFirst().getNetPay());
+        assertThatThrownBy(() -> runs.approve(plant20.getId())).isInstanceOf(AccessDeniedException.class);
     }
 
     @Test

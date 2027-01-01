@@ -35,6 +35,7 @@ import com.fossiles.fossilescorebackend.infrastructure.persistence.ProductionPla
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.*;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.*;
 import com.fossiles.fossilescorebackend.infrastructure.util.CinchoProductUtils;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.TaskEventEntity;
 import com.fossiles.fossilescorebackend.infrastructure.util.GuatemalaDateTime;
 import com.fossiles.fossilescorebackend.infrastructure.util.ProductionOrderItemQuantityHelper;
 import com.fossiles.fossilescorebackend.infrastructure.util.ProductionOrderPlanPriority;
@@ -201,6 +202,8 @@ public class TaskController {
             }
         }
         for (ProductionOrderEntity po : productionOrderRepository.findAllById(nueva.keySet())) {
+            // OPL y OPCK no toman prioridad manual: su lugar lo da el tipo.
+            if (ProductionOrderPlanPriority.hasReservedPriority(po)) continue;
             po.setSchedulingPriority(nueva.get(po.getId()));
             cambiadas.add(po);
         }
@@ -210,6 +213,7 @@ public class TaskController {
 
     private List<Map<String, Object>> dayQueueRows() {
         return productionOrderRepository.findActiveOrders().stream()
+                .filter(po -> !ProductionOrderPlanPriority.hasReservedPriority(po))
                 .filter(po -> po.getSchedulingPriority() != null
                         && po.getSchedulingPriority() >= MIN_MANUAL_SCHEDULING_PRIORITY
                         && po.getSchedulingPriority() <= MAX_MANUAL_SCHEDULING_PRIORITY)
@@ -856,8 +860,7 @@ public class TaskController {
             // El mismo NULL se resolvía aquí con MAX_VALUE (al final de la cola) y en el
             // auto-plan con resolve() (que da 0 a las OPL). La misma orden salía primera
             // en un planificador y última en el otro. Ahora los dos usan resolve().
-            prioByPo.put(id, Optional.ofNullable(po.getSchedulingPriority())
-                    .orElseGet(() -> ProductionOrderPlanPriority.resolve(po.getOrderType(), po.getCode())));
+            prioByPo.put(id, ProductionOrderPlanPriority.effective(po, Map.of()));
             createdAtByPo.put(id, po.getCreatedAt() != null ? po.getCreatedAt() : LocalDateTime.MAX);
             canOvercapByPo.put(id, canOvercapDeskDay(po.getOrderType()));
         }
@@ -1337,6 +1340,12 @@ public class TaskController {
 
         item.setTaskId(targetTaskId);
         taskItemRepository.save(item);
+        // Rastro para el historial de la orden: la tarea de origen puede borrarse más abajo.
+        taskWorkflowService.record(targetTaskId, TaskEventEntity.ITEM_MOVED, null,
+                descripcionItem(item) + " llegó desde " + sourceTask.getCode()
+                        + (sourceTask.getDesk() != null ? " (mesa " + sourceTask.getDesk() + ")" : " (sin mesa)")
+                        + (targetDesk != null ? " a la mesa " + targetDesk : " a la bandeja sin mesa"),
+                GuatemalaDateTime.now());
 
         TaskResponse sourceResponse = null;
         Long sourceDeletedId = null;
@@ -1538,6 +1547,7 @@ public class TaskController {
         TaskEntity entity = taskRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Task", id));
 
+        taskLeatherDeliveryService.assertMayHandleTaskLeather();
         boolean delivered = body.get("delivered") != null && Boolean.parseBoolean(body.get("delivered").toString());
         if (!delivered && (Boolean.TRUE.equals(entity.getDieCutReady())
                 || Boolean.TRUE.equals(entity.getMaterialsDelivered())
@@ -1582,6 +1592,7 @@ public class TaskController {
             throw new BusinessException("El item no pertenece a la tarea indicada.");
         }
 
+        taskLeatherDeliveryService.assertMayHandleTaskLeather();
         boolean delivered = body.get("delivered") != null && Boolean.parseBoolean(body.get("delivered").toString());
         if (!delivered && (Boolean.TRUE.equals(entity.getDieCutReady())
                 || Boolean.TRUE.equals(entity.getMaterialsDelivered())
@@ -1676,7 +1687,9 @@ public class TaskController {
         if (!"PENDING".equals(entity.getStatus())) {
             throw new BusinessException("La tarea " + entity.getCode() + " ya no está pendiente: el corte se marca antes de empezar.");
         }
-        boolean deliverLeather = body != null && body.get("deliverLeather") != null
+        // Con la requisición encendida «Cortar todo» ya no entrega cuero: corta solo lo que Materiales ya entregó.
+        boolean deliverLeather = !taskLeatherDeliveryService.materialsOwnsLeather()
+                && body != null && body.get("deliverLeather") != null
                 && Boolean.parseBoolean(body.get("deliverLeather").toString());
 
         int cut = 0;
@@ -2434,7 +2447,8 @@ public class TaskController {
 
         for (ProductionOrderEntity po : onlineSaleOrders) {
             // Solo procesar órdenes que no tienen tareas todavía
-            List<TaskEntity> existingTasks = taskRepository.findByProductionOrderId(po.getId());
+            // Cuenta también la tarea de otra orden que ya lleva sus líneas como extra (Armar el día).
+            List<TaskEntity> existingTasks = findTasksLinkedToProductionOrder(po.getId());
             if (!existingTasks.isEmpty()) {
                 continue; // Ya tiene tareas, saltarla
             }
@@ -3123,6 +3137,7 @@ public class TaskController {
         // 60 viajes a la base dentro de la transacción que sostiene el candado.
         List<ProductionOrderEntity> ordenes = productionOrderRepository.findAllById(porId.keySet());
         for (ProductionOrderEntity po : ordenes) {
+            if (ProductionOrderPlanPriority.hasReservedPriority(po)) continue;
             po.setSchedulingPriority(porId.get(po.getId()));
         }
         productionOrderRepository.saveAll(ordenes);
@@ -3134,7 +3149,7 @@ public class TaskController {
         }
         Map<Long, Integer> out = new HashMap<>();
         for (ProductionOrderEntity po : productionOrderRepository.findAllById(productionOrderIds)) {
-            out.put(po.getId(), Optional.ofNullable(po.getSchedulingPriority()).orElse(Integer.MAX_VALUE));
+            out.put(po.getId(), ProductionOrderPlanPriority.effective(po, Map.of()));
         }
         for (Long id : productionOrderIds) {
             out.putIfAbsent(id, Integer.MAX_VALUE);

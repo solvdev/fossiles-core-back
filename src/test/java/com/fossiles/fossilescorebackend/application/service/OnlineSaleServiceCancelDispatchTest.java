@@ -48,6 +48,8 @@ class OnlineSaleServiceCancelDispatchTest {
     @Mock private ProductionOrderRepository productionOrderRepository;
     @Mock private ProductionOrderWarehouseUnitService productionOrderWarehouseUnitService;
 
+    @Mock private org.springframework.context.ApplicationEventPublisher eventPublisher;
+
     @InjectMocks
     private OnlineSaleService service;
 
@@ -68,5 +70,28 @@ class OnlineSaleServiceCancelDispatchTest {
         assertThat(sale.getStatus()).isEqualTo("PRODUCIDO");
         assertThat(sale.getGuideNumber()).isNull();
         assertThat(sale.getDispatchedAt()).isNull();
+        verifyPublished(77L);
+    }
+
+    @Test
+    void anularYDevolver_avisanAConciliacion() throws Exception {
+        OnlineSaleEntity pending = OnlineSaleEntity.builder().id(78L).status("PENDIENTE").inProductionOrder(false).build();
+        OnlineSaleEntity sent = OnlineSaleEntity.builder().id(79L).status("ENVIADO").inProductionOrder(false).build();
+        when(saleRepository.findById(78L)).thenReturn(Optional.of(pending));
+        when(saleRepository.findById(79L)).thenReturn(Optional.of(sent));
+        when(returnsWarehouseLocator.find()).thenReturn(Optional.of(LocationEntity.builder().id(5L).build()));
+        when(onlineSaleReturnRepository.save(org.mockito.ArgumentMatchers.any())).thenAnswer(i -> i.getArgument(0));
+
+        service.markAsVoid(78L, "Cliente canceló");
+        service.markAsReturn(79L, "No le quedó", "BUENO");
+
+        verifyPublished(78L);
+        verifyPublished(79L);
+    }
+
+    private void verifyPublished(Long saleId) {
+        org.mockito.Mockito.verify(eventPublisher).publishEvent(org.mockito.ArgumentMatchers.<Object>argThat(
+                e -> e instanceof com.fossiles.fossilescorebackend.application.event.OnlineSaleStateChangedEvent x
+                        && x.saleIds().equals(java.util.List.of(saleId))));
     }
 }

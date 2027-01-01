@@ -9,7 +9,6 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
-import java.util.List;
 
 /**
  * Cada mañana deja en borrador la planilla de cada grupo que se paga dentro de {@code payroll.auto-draft.days-ahead}
@@ -28,8 +27,17 @@ public class PayrollAutoDraftJob {
     @Value("${payroll.auto-draft.days-ahead:3}")
     private int daysAhead;
 
+    /**
+     * Tareas del ERP (no del bot). El proceso aparte del bot arranca con APP_JOBS_ERP=false para que no corran dos veces.
+     */
+    @org.springframework.beans.factory.annotation.Value("${app.jobs.erp:true}")
+    private boolean erpJobs = true;
+
     @Scheduled(cron = "0 0 6 * * *", zone = "America/Guatemala")
     public void prepareUpcomingDrafts() {
+        if (!erpJobs) {
+            return;
+        }
         if (enabled) {
             prepareDraftsFor(GuatemalaDateTime.today());
         }
@@ -38,7 +46,7 @@ public class PayrollAutoDraftJob {
     /** Devuelve cuántos borradores creó. */
     int prepareDraftsFor(LocalDate today) {
         int created = 0;
-        for (String group : List.of(PayrollRules.GROUP_PLANTA, PayrollRules.GROUP_ADMINISTRACION)) {
+        for (String group : PayrollRules.PAY_GROUPS) {
             for (PayrollCalendar.PayDay day : PayrollCalendar.upcoming(group, today, 2)) {
                 if (day.payDate().isAfter(today.plusDays(daysAhead))) {
                     continue;

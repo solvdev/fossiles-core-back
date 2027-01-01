@@ -667,9 +667,7 @@ public class InventoryService {
      * Obtiene el kardex de un material
      */
     public List<MaterialInventoryKardexResponse> getMaterialKardex(Long materialId) {
-        return materialInventoryKardexRepository.findByMaterialId(materialId).stream()
-                .map(this::toMaterialInventoryKardexResponse)
-                .collect(Collectors.toList());
+        return toMaterialInventoryKardexResponses(materialInventoryKardexRepository.findByMaterialId(materialId));
     }
 
     /**
@@ -714,9 +712,7 @@ public class InventoryService {
         Pageable pageable = PageRequest.of(pageIndex, pageSize, Sort.by(Sort.Direction.DESC, "movementDate"));
         Page<MaterialInventoryKardex> result =
                 materialInventoryKardexRepository.findByMaterialIdOrderByMovementDateDesc(materialId, pageable);
-        List<MaterialInventoryKardexResponse> content = result.getContent().stream()
-                .map(this::toMaterialInventoryKardexResponse)
-                .collect(Collectors.toList());
+        List<MaterialInventoryKardexResponse> content = toMaterialInventoryKardexResponses(result.getContent());
         return MaterialInventoryKardexPageResponse.builder()
                 .content(content)
                 .totalElements(result.getTotalElements())
@@ -732,18 +728,14 @@ public class InventoryService {
      * Obtiene el kardex por tipo de movimiento
      */
     public List<MaterialInventoryKardexResponse> getMaterialKardexByMovementType(String movementType) {
-        return materialInventoryKardexRepository.findByMovementType(movementType).stream()
-                .map(this::toMaterialInventoryKardexResponse)
-                .collect(Collectors.toList());
+        return toMaterialInventoryKardexResponses(materialInventoryKardexRepository.findByMovementType(movementType));
     }
 
     /**
      * Obtiene el kardex por referencia (ej: orden de compra, orden de producción)
      */
     public List<MaterialInventoryKardexResponse> getMaterialKardexByReference(String referenceType, Long referenceId) {
-        return materialInventoryKardexRepository.findByReferenceTypeAndReferenceId(referenceType, referenceId).stream()
-                .map(this::toMaterialInventoryKardexResponse)
-                .collect(Collectors.toList());
+        return toMaterialInventoryKardexResponses(materialInventoryKardexRepository.findByReferenceTypeAndReferenceId(referenceType, referenceId));
     }
 
     /**
@@ -1575,8 +1567,54 @@ public class InventoryService {
                 .build();
     }
 
+    /** Material, unidad y lotes FIFO se buscan una vez por material, no una vez por fila. */
+    private final class MaterialKardexLookups {
+        private final Map<Long, Optional<MaterialEntity>> materials = new HashMap<>();
+        private final Map<Long, String[]> uom = new HashMap<>();
+        private final Map<Long, List<MaterialInventoryKardexResponse.FifoBatchInfo>> lots = new HashMap<>();
+
+        MaterialEntity material(Long id) {
+            return id == null ? null : materials.computeIfAbsent(id, materialRepository::findById).orElse(null);
+        }
+
+        String[] uom(MaterialEntity material) {
+            return uom.computeIfAbsent(material.getId(),
+                    k -> new String[] {resolveMaterialUomCode(material), resolveMaterialUomName(material)});
+        }
+
+        List<MaterialInventoryKardexResponse.FifoBatchInfo> lots(Long materialId) {
+            return lots.computeIfAbsent(materialId, k -> materialFifoBatchRepository
+                    .findAvailableBatchesByMaterialIdOrderByEntryDate(materialId).stream()
+                    .map(batch -> MaterialInventoryKardexResponse.FifoBatchInfo.builder()
+                            .fechaEntrada(batch.getEntryDate())
+                            .cantidad(batch.getQuantityAvailable())
+                            .costoUnitario(batch.getUnitCost())
+                            .total(safeMultiply(batch.getQuantityAvailable(), batch.getUnitCost()))
+                            .build())
+                    .collect(Collectors.toList()));
+        }
+    }
+
+    private List<MaterialInventoryKardexResponse> toMaterialInventoryKardexResponses(List<MaterialInventoryKardex> rows) {
+        MaterialKardexLookups lookups = new MaterialKardexLookups();
+        Set<Long> ids = rows.stream().map(MaterialInventoryKardex::getMaterialId).filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        materialRepository.findAllById(ids).forEach(m -> lookups.materials.put(m.getId(), Optional.of(m)));
+        List<MaterialInventoryKardexResponse> out = new java.util.ArrayList<>(rows.size());
+        for (MaterialInventoryKardex row : rows) {
+            out.add(toMaterialInventoryKardexResponse(row, lookups));
+        }
+        return out;
+    }
+
     private MaterialInventoryKardexResponse toMaterialInventoryKardexResponse(MaterialInventoryKardex entity) {
-        MaterialEntity material = materialRepository.findById(entity.getMaterialId()).orElse(null);
+        return toMaterialInventoryKardexResponse(entity, new MaterialKardexLookups());
+    }
+
+    private MaterialInventoryKardexResponse toMaterialInventoryKardexResponse(MaterialInventoryKardex entity,
+                                                                             MaterialKardexLookups lookups) {
+        MaterialEntity material = lookups.material(entity.getMaterialId());
+        String[] uom = material != null ? lookups.uom(material) : new String[] {null, null};
 
         // Separar entradas y salidas para método FIFO
         BigDecimal cantidadEntrada = null;
@@ -1601,25 +1639,15 @@ public class InventoryService {
         }
 
         // Obtener lotes FIFO disponibles después de este movimiento
-        List<MaterialFifoBatch> availableBatches = materialFifoBatchRepository
-                .findAvailableBatchesByMaterialIdOrderByEntryDate(entity.getMaterialId());
-        
-        List<MaterialInventoryKardexResponse.FifoBatchInfo> lotesFifo = availableBatches.stream()
-                .map(batch -> MaterialInventoryKardexResponse.FifoBatchInfo.builder()
-                        .fechaEntrada(batch.getEntryDate())
-                        .cantidad(batch.getQuantityAvailable())
-                        .costoUnitario(batch.getUnitCost())
-                        .total(safeMultiply(batch.getQuantityAvailable(), batch.getUnitCost()))
-                        .build())
-                .collect(Collectors.toList());
+        List<MaterialInventoryKardexResponse.FifoBatchInfo> lotesFifo = lookups.lots(entity.getMaterialId());
 
         return MaterialInventoryKardexResponse.builder()
                 .id(entity.getId())
                 .materialId(entity.getMaterialId())
                 .materialSku(material != null ? material.getSku() : null)
                 .materialName(material != null ? material.getName() : null)
-                .uomCode(material != null ? resolveMaterialUomCode(material) : null)
-                .uomName(material != null ? resolveMaterialUomName(material) : null)
+                .uomCode(uom[0])
+                .uomName(uom[1])
                 .movementType(entity.getMovementType())
                 .quantity(entity.getQuantity())
                 .quantityBefore(entity.getQuantityBefore())

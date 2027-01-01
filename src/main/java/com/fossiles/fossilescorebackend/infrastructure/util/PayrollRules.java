@@ -11,7 +11,8 @@ public final class PayrollRules {
 
     public static final String GROUP_PLANTA = "PLANTA";
     public static final String GROUP_ADMINISTRACION = "ADMINISTRACION";
-    public static final Set<String> PAY_GROUPS = Set.of(GROUP_PLANTA, GROUP_ADMINISTRACION);
+    public static final String GROUP_KIOSCOS = "KIOSCOS";
+    public static final Set<String> PAY_GROUPS = Set.of(GROUP_PLANTA, GROUP_ADMINISTRACION, GROUP_KIOSCOS);
 
     public static final String PAYMENT_TRANSFER = "TRANSFERENCIA BANCARIA";
     public static final String PAYMENT_CHEQUE = "CHEQUE";
@@ -37,6 +38,7 @@ public final class PayrollRules {
 
     /** La planta de producción cobra el 5 y el 20; los demás departamentos, el 15 y a fin de mes. */
     public static String payGroupForDepartment(String departmentName, String departmentCode) {
+        if (isKiosk(departmentName, departmentCode)) return GROUP_KIOSCOS;
         return isProduction(departmentName, departmentCode) ? GROUP_PLANTA : GROUP_ADMINISTRACION;
     }
 
@@ -45,7 +47,8 @@ public final class PayrollRules {
     }
 
     public static boolean isKiosk(String departmentName, String departmentCode) {
-        return contains(departmentName, "KIOSCO") || contains(departmentCode, "KIOSCO");
+        return contains(departmentName, "KIOSCO") || contains(departmentCode, "KIOSCO")
+                || contains(departmentName, "KIOSK") || contains(departmentCode, "KIOSK");
     }
 
     private static boolean contains(String value, String token) {

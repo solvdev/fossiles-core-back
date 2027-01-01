@@ -3,12 +3,14 @@ package com.fossiles.fossilescorebackend.infrastructure.controller;
 import com.fossiles.fossilescorebackend.application.dto.request.ProductInventoryLocationRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.ProductInventoryUpdateRequest;
 import com.fossiles.fossilescorebackend.application.dto.response.CriticalProductInventoryResponse;
+import com.fossiles.fossilescorebackend.application.dto.response.KardexValuedResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.ProductInventoryKardexResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.ProductInventoryLocationResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.ProductInventoryOutflowReportResponse;
 import com.fossiles.fossilescorebackend.application.dto.response.ProductKardexHistoricoResponse;
 import com.fossiles.fossilescorebackend.application.exception.BusinessException;
 import com.fossiles.fossilescorebackend.application.exception.ResourceNotFoundException;
+import com.fossiles.fossilescorebackend.application.service.KardexValuationService;
 import com.fossiles.fossilescorebackend.application.service.ProductInventoryOutflowReportService;
 import com.fossiles.fossilescorebackend.application.service.ProductInventoryService;
 import com.fossiles.fossilescorebackend.application.service.ProductKardexHistoricoService;
@@ -29,6 +31,7 @@ public class ProductInventoryController {
     private final ProductInventoryService productInventoryService;
     private final ProductInventoryOutflowReportService outflowReportService;
     private final ProductKardexHistoricoService kardexHistoricoService;
+    private final KardexValuationService kardexValuationService;
 
     /** Editar la cantidad directo no deja kardex y descuadra el cuadre: todo cambio manual va por Ajuste de inventario. */
     private static final String DIRECT_EDIT_MESSAGE =
@@ -86,6 +89,39 @@ public class ProductInventoryController {
     }
 
     // ========== KARDEX ==========
+
+    /**
+     * Kardex de producto valorizado y paginado. scope: ALL (activo + archivado con su corte, por defecto),
+     * ACTIVE o ARCHIVED (Kardex histórico). Costo = versión de costos vigente en la fecha del movimiento.
+     */
+    @GetMapping("/kardex/page")
+    public ResponseEntity<KardexValuedResponse.Page> getKardexValued(
+            @RequestParam(required = false) Long productId,
+            @RequestParam(required = false) Long locationId,
+            @RequestParam(required = false) String movementType,
+            @RequestParam(required = false) String direction,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) String archiveReference,
+            @RequestParam(defaultValue = "ALL") String scope,
+            @RequestParam(defaultValue = "desc") String sort,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "100") int size,
+            @RequestParam(defaultValue = "false") boolean breaksOnly) throws BusinessException {
+        KardexValuationService.Scope s;
+        try {
+            s = KardexValuationService.Scope.valueOf(scope.trim().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException("Alcance no válido: use ALL, ACTIVE o ARCHIVED.");
+        }
+        if (s != KardexValuationService.Scope.ARCHIVED && productId == null && locationId == null) {
+            throw new BusinessException("Elija un producto o una ubicación.");
+        }
+        return ResponseEntity.ok(kardexValuationService.products(new KardexValuationService.Filter(
+                productId, locationId, movementType, direction, from, to, q, archiveReference, s,
+                "asc".equalsIgnoreCase(sort), page, size, breaksOnly)));
+    }
 
     @GetMapping("/kardex/product/{productId}")
     public ResponseEntity<List<ProductInventoryKardexResponse>> getKardexByProduct(

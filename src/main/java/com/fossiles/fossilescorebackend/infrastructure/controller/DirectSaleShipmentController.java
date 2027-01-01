@@ -35,6 +35,14 @@ public class DirectSaleShipmentController {
         return ResponseEntity.ok(directSaleShipmentService.create(request));
     }
 
+    /** Edita un envío directo que todavía no se ha enviado. */
+    @org.springframework.web.bind.annotation.PutMapping("/{id}")
+    public ResponseEntity<DirectSaleShipmentResponse> update(
+            @PathVariable Long id, @RequestBody DirectSaleShipmentRequest request)
+            throws BusinessException, ResourceNotFoundException {
+        return ResponseEntity.ok(directSaleShipmentService.update(id, request));
+    }
+
     @GetMapping
     public ResponseEntity<List<DirectSaleShipmentResponse>> list(
             @RequestParam(required = false) Long customerId,

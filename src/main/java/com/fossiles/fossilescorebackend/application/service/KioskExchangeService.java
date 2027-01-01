@@ -1,6 +1,7 @@
 package com.fossiles.fossilescorebackend.application.service;
 
 import com.fossiles.fossilescorebackend.application.dto.request.KioskExchangeRejectRequest;
+import com.fossiles.fossilescorebackend.application.dto.request.KioskExchangeVoidRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.KioskExchangeCompleteRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.KioskExchangeGivenItemRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.KioskExchangePreviewRequest;
@@ -79,6 +80,7 @@ public class KioskExchangeService {
     private static final String STATUS_REINTEGRATED = "REINTEGRATED";
     private static final String STATUS_PENDING_AUTHORIZATION = "PENDING_AUTHORIZATION";
     private static final String STATUS_REJECTED = "REJECTED";
+    private static final String STATUS_VOID = "VOID";
     /** Solo Miraflores puede editar precios unitarios del cambio para empatar cobro POS. */
     private static final String EXCHANGE_PRICE_EDIT_KIOSK_CODE = "A15";
 
@@ -287,6 +289,86 @@ public class KioskExchangeService {
         slip.setAuthorizedAt(GuatemalaDateTime.now());
         slip = exchangeSlipRepository.save(slip);
         return toSlipResponse(slip, ctx);
+    }
+
+    /**
+     * Anula un cambio completado para que el kiosko lo registre de nuevo: deshace los movimientos de
+     * inventario, deja la boleta en VOID y libera el número físico. Solo administradores.
+     * Los cambios con diferencia cobrada (venta/factura propia) no se anulan desde aquí.
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public KioskExchangeSlipResponse voidExchange(Long slipId, Long kioskLocationId, KioskExchangeVoidRequest request)
+            throws BusinessException, ResourceNotFoundException {
+        AccessContext ctx = resolveAccessContext(kioskLocationId, kioskLocationId == null);
+        if (!KioskAccessHelper.isAdministrator(ctx.user())) {
+            throw new BusinessException("Solo un administrador puede anular boletas de cambio.");
+        }
+        if (request == null || safeTrim(request.getReason()).isEmpty()) {
+            throw new BusinessException("Debes indicar el motivo de la anulación.");
+        }
+        KioskExchangeSlipEntity slip = findAccessibleSlip(slipId, ctx);
+        if (STATUS_VOID.equalsIgnoreCase(safeTrim(slip.getStatus()))) {
+            throw new BusinessException("Esta boleta ya está anulada.");
+        }
+        if (!isVoidableSlip(slip)) {
+            if (slip.getNewSaleId() != null) {
+                throw new BusinessException(
+                        "Este cambio cobró una diferencia con venta propia; primero hay que anular esa venta.");
+            }
+            throw new BusinessException("Solo se pueden anular boletas de cambio completadas.");
+        }
+
+        Set<Long> movementIds = new LinkedHashSet<>();
+        if (slip.getReturnMovementId() != null) {
+            movementIds.add(slip.getReturnMovementId());
+        }
+        if (slip.getGivenMovementId() != null) {
+            movementIds.add(slip.getGivenMovementId());
+        }
+        List<KioskExchangeSlipReturnedItemEntity> returnedItems =
+                exchangeSlipReturnedItemRepository.findByExchangeSlipIdOrderByLineNoAsc(slip.getId());
+        List<KioskExchangeSlipGivenItemEntity> givenItems =
+                exchangeSlipGivenItemRepository.findByExchangeSlipIdOrderByLineNoAsc(slip.getId());
+        returnedItems.forEach(item -> {
+            if (item.getReturnMovementId() != null) {
+                movementIds.add(item.getReturnMovementId());
+            }
+        });
+        givenItems.forEach(item -> {
+            if (item.getGivenMovementId() != null) {
+                movementIds.add(item.getGivenMovementId());
+            }
+        });
+
+        int reverted = kioscoInventoryService.revertMovementsAsNeverHappened(movementIds);
+
+        returnedItems.forEach(item -> item.setReturnMovementId(null));
+        givenItems.forEach(item -> item.setGivenMovementId(null));
+        exchangeSlipReturnedItemRepository.saveAll(returnedItems);
+        exchangeSlipGivenItemRepository.saveAll(givenItems);
+
+        String originalNumber = safeTrim(slip.getSlipNumber());
+        // El número queda libre: la boleta anulada conserva el suyo con un sufijo único.
+        String base = originalNumber.length() > 40 ? originalNumber.substring(0, 40) : originalNumber;
+        slip.setSlipNumber(base + " ANULADA #" + slip.getId());
+        slip.setStatus(STATUS_VOID);
+        slip.setReturnMovementId(null);
+        slip.setGivenMovementId(null);
+        slip.setVoidedAt(GuatemalaDateTime.now());
+        slip.setVoidedBy(ctx.user().getId());
+        slip.setVoidReason(safeTrim(request.getReason()));
+        slip = exchangeSlipRepository.save(slip);
+        log.info(
+                "KIOSK_EXCHANGE_VOID slipId={} number={} kiosk={} movements={} user={}",
+                slip.getId(), originalNumber, slip.getKioskLocationId(), reverted, ctx.user().getId());
+        return toSlipResponse(slip, ctx);
+    }
+
+    private static boolean isVoidableSlip(KioskExchangeSlipEntity slip) {
+        return slip != null
+                && SLIP_TYPE_EXCHANGE.equalsIgnoreCase(safeTrim(slip.getSlipType()))
+                && STATUS_COMPLETED.equalsIgnoreCase(safeTrim(slip.getStatus()))
+                && slip.getNewSaleId() == null;
     }
 
     @Transactional(readOnly = true)
@@ -1216,6 +1298,9 @@ public class KioskExchangeService {
         UserEntity authorizedBy = slip.getAuthorizedBy() != null
                 ? userRepository.findById(slip.getAuthorizedBy()).orElse(null)
                 : null;
+        UserEntity voidedBy = slip.getVoidedBy() != null
+                ? userRepository.findById(slip.getVoidedBy()).orElse(null)
+                : null;
 
         return KioskExchangeSlipResponse.builder()
                 .id(slip.getId())
@@ -1264,6 +1349,11 @@ public class KioskExchangeService {
                 .authorizedByName(formatUserName(authorizedBy))
                 .authorizedAt(slip.getAuthorizedAt())
                 .rejectionReason(slip.getRejectionReason())
+                .voidedAt(slip.getVoidedAt())
+                .voidedByUserId(slip.getVoidedBy())
+                .voidedByName(formatUserName(voidedBy))
+                .voidReason(slip.getVoidReason())
+                .canVoid(isVoidableSlip(slip) && KioskAccessHelper.isAdministrator(ctx.user()))
                 .returnMovementId(slip.getReturnMovementId())
                 .givenMovementId(slip.getGivenMovementId())
                 .build();
@@ -1673,6 +1763,9 @@ public class KioskExchangeService {
             BigDecimal catalogGivenAmount = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
             boolean forceSameUnitPrice = isSameUnitPriceMode(pricingMode);
             boolean forceCatalogGiven = "CATALOG_GIVEN".equals(pricingMode);
+            // Redondeo acumulado: con precio unitario de más de 2 decimales (p. ej. 461.05 / 2 = 230.525) cada
+            // línea redondeada por separado suma 461.06 y "sin diferencia" quedaba con Q 0.01 de cobro.
+            BigDecimal givenExactRunning = BigDecimal.ZERO;
 
             for (ResolvedGivenLine given : givenLines) {
                 BigDecimal givenUnitPrice;
@@ -1693,7 +1786,9 @@ public class KioskExchangeService {
                                         + " no tiene precio de venta configurado.");
                     }
                 }
-                BigDecimal lineTotal = givenUnitPrice.multiply(given.quantity()).setScale(2, RoundingMode.HALF_UP);
+                givenExactRunning = givenExactRunning.add(givenUnitPrice.multiply(given.quantity()));
+                BigDecimal lineTotal = givenExactRunning.setScale(2, RoundingMode.HALF_UP)
+                        .subtract(productGivenAmount);
                 productGivenAmount = productGivenAmount.add(lineTotal);
                 BigDecimal catalogUnitPrice = resolveFullSaleUnitPrice(given.product(), given.size());
                 if (catalogUnitPrice.compareTo(BigDecimal.ZERO) <= 0) {

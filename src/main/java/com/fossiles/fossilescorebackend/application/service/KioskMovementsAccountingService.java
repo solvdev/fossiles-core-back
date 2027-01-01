@@ -350,13 +350,26 @@ public class KioskMovementsAccountingService {
                         .cardBrand(sale.getCardBrand())
                         .cardAmount(sale.getCardAmount())
                         .cardVoucherAmount(sale.getCardVoucherAmount())
-                        .cardVoucherDifference(diffMoney(sale.getCardVoucherAmount(), sale.getCardAmount()))
+                        .cardVoucherDifference(diffMoney(
+                                sale.getCardVoucherAmount(), KioskPosService.firstCardInvoiceAmount(sale)))
                         .card2AuthNumber(sale.getCard2AuthNumber())
                         .card2Last4(sale.getCard2Last4())
                         .card2Brand(sale.getCard2Brand())
                         .card2Amount(sale.getCard2Amount())
                         .card2VoucherAmount(sale.getCard2VoucherAmount())
-                        .card2VoucherDifference(diffMoney(sale.getCard2VoucherAmount(), sale.getCard2Amount()));
+                        .card2VoucherDifference(diffMoney(sale.getCard2VoucherAmount(), sale.getCard2Amount()))
+                        .card3AuthNumber(sale.getCard3AuthNumber())
+                        .card3Last4(sale.getCard3Last4())
+                        .card3Brand(sale.getCard3Brand())
+                        .card3Amount(sale.getCard3Amount())
+                        .card3VoucherAmount(sale.getCard3VoucherAmount())
+                        .card3VoucherDifference(diffMoney(sale.getCard3VoucherAmount(), sale.getCard3Amount()))
+                        .card4AuthNumber(sale.getCard4AuthNumber())
+                        .card4Last4(sale.getCard4Last4())
+                        .card4Brand(sale.getCard4Brand())
+                        .card4Amount(sale.getCard4Amount())
+                        .card4VoucherAmount(sale.getCard4VoucherAmount())
+                        .card4VoucherDifference(diffMoney(sale.getCard4VoucherAmount(), sale.getCard4Amount()));
 
                 StringBuilder summary = new StringBuilder();
                 summary.append(sale.getSaleNumber() != null ? sale.getSaleNumber() : "Venta #" + sale.getId());

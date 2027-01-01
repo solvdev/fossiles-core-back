@@ -46,6 +46,20 @@ public class KioskPosSaleRequest {
     private String card2Brand;
     /** Monto del voucher físico de la segunda tarjeta. */
     private BigDecimal card2VoucherAmount;
+    /** Monto cobrado en la tarjeta 3 (pago TARJETA dividido). */
+    private BigDecimal card3Amount;
+    private String card3AuthNumber;
+    private String card3Last4;
+    private String card3Brand;
+    /** Monto del voucher físico de la tarjeta 3. */
+    private BigDecimal card3VoucherAmount;
+    /** Monto cobrado en la tarjeta 4 (pago TARJETA dividido). */
+    private BigDecimal card4Amount;
+    private String card4AuthNumber;
+    private String card4Last4;
+    private String card4Brand;
+    /** Monto del voucher físico de la tarjeta 4. */
+    private BigDecimal card4VoucherAmount;
     private String notes;
     private String comments;
     private Long promotionId;
@@ -62,6 +76,18 @@ public class KioskPosSaleRequest {
     private Boolean chargeWithoutDiscount;
     /** Número de hoja de envío (Entrecueros). */
     private String shippingSheetNumber;
+    /** Nombre para saludar por WhatsApp (si la factura va a CF). */
+    private String whatsappName;
+    /** El cliente aceptó recibir ofertas por WhatsApp (casilla del cobro). La factura y garantía no dependen de esto. */
+    private Boolean whatsappOffers;
+    /** Sexo del cliente para el remarketing: HOMBRE o MUJER (opcional). */
+    private String whatsappGender;
+    /** Fecha de nacimiento del cliente: día (1-31), mes (1-12) y año, para saber su edad (opcional). */
+    private Integer whatsappBirthDay;
+    private Integer whatsappBirthMonth;
+    private Integer whatsappBirthYear;
+    /** Código de cliente (FOS-7K3P) de una compra anterior: descuento si es del mismo celular ({@link #phone}). */
+    private String customerCode;
 
     @NotEmpty(message = "Debes agregar al menos un producto.")
     @Valid

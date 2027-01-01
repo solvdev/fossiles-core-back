@@ -71,6 +71,14 @@ public class LeatherMovementEntity {
     @Column(name = "task_item_id")
     private Long taskItemId;
 
+    /** Vale de requisición de Materiales del que salió (salidas por requisición) */
+    @Column(name = "requisition_id")
+    private Long requisitionId;
+
+    /** Pies² que pedía la receta; puede diferir de {@link #quantity} si Materiales entregó otra cantidad */
+    @Column(name = "expected_quantity", precision = 12, scale = 3)
+    private BigDecimal expectedQuantity;
+
     /** Nombre de quien entrega el cuero */
     @Column(name = "delivered_by", length = 150)
     private String deliveredBy;

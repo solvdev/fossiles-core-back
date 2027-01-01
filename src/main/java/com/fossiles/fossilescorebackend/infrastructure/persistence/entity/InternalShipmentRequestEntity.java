@@ -50,13 +50,28 @@ public class InternalShipmentRequestEntity {
     @Column(name = "slip_number", length = 50)
     private String slipNumber;
 
-    /** DEFECTOS: porcentaje del precio catálogo (ej. 50). PLANILLA: null (50 fijo al aprobar). */
+    /** DEFECTOS y EXTERNO: porcentaje del precio catálogo que se cobra (ej. 50). PLANILLA: null (50 fijo al aprobar). */
     @Column(name = "discount_percent", precision = 5, scale = 2)
     private java.math.BigDecimal discountPercent;
 
     /** DEFECTOS: precio unitario fijo Q (excluyente con discount_percent). */
     @Column(name = "discount_amount", precision = 12, scale = 2)
     private java.math.BigDecimal discountAmount;
+
+    /** EXTERNO: quién de la empresa refiere o responde por la persona externa. */
+    @Column(name = "referred_by", length = 200)
+    private String referredBy;
+
+    /** EXTERNO: forma de pago registrada al autorizar (EFECTIVO, DEPOSITO, TRANSFERENCIA, TARJETA). */
+    @Column(name = "payment_method", length = 30)
+    private String paymentMethod;
+
+    @Column(name = "payment_reference", length = 100)
+    private String paymentReference;
+
+    /** EXTERNO: total cobrado al autorizar. */
+    @Column(name = "payment_amount", precision = 12, scale = 2)
+    private java.math.BigDecimal paymentAmount;
 
     @Column(name = "requested_by")
     private Long requestedBy;

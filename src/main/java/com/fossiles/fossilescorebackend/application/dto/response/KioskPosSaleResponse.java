@@ -54,10 +54,26 @@ public class KioskPosSaleResponse {
     private String card2Brand;
     /** Monto del voucher físico (tarjeta 2). */
     private BigDecimal card2VoucherAmount;
+    private BigDecimal card3Amount;
+    private String card3AuthNumber;
+    private String card3Last4;
+    private String card3Brand;
+    /** Monto del voucher físico (tarjeta 3). */
+    private BigDecimal card3VoucherAmount;
+    private BigDecimal card4Amount;
+    private String card4AuthNumber;
+    private String card4Last4;
+    private String card4Brand;
+    /** Monto del voucher físico (tarjeta 4). */
+    private BigDecimal card4VoucherAmount;
     /** Diferencia voucher − monto de tarjeta en factura (tarjeta 1). */
     private BigDecimal cardVoucherDifference;
     /** Diferencia voucher − monto de tarjeta en factura (tarjeta 2). */
     private BigDecimal card2VoucherDifference;
+    /** Diferencia voucher − monto de tarjeta en factura (tarjeta 3). */
+    private BigDecimal card3VoucherDifference;
+    /** Diferencia voucher − monto de tarjeta en factura (tarjeta 4). */
+    private BigDecimal card4VoucherDifference;
     private String notes;
     private String comments;
     private Long promotionId;

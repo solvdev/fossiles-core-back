@@ -49,6 +49,14 @@ public class KioskPromotionEntity {
     @Column(name = "active")
     private Boolean active;
 
+    /** Aplica en el POS de los kioscos. null = sí (promociones anteriores a los canales). */
+    @Column(name = "applies_kiosks")
+    private Boolean appliesKiosks;
+
+    /** Aplica en venta en línea (Ventas en línea de Core y la página web). null = no. */
+    @Column(name = "applies_online")
+    private Boolean appliesOnline;
+
     /** Kiosco único (columna vieja). Se respeta si no hay lista; null y sin lista = todos los kioscos. */
     @Column(name = "kiosk_location_id")
     private Long kioskLocationId;
@@ -104,6 +112,16 @@ public class KioskPromotionEntity {
             ids.add(kioskLocationId);
         }
         return ids;
+    }
+
+    /** true si se usa en el POS de los kioscos. */
+    public boolean isForKiosks() {
+        return !Boolean.FALSE.equals(appliesKiosks);
+    }
+
+    /** true si se usa en venta en línea. */
+    public boolean isForOnline() {
+        return Boolean.TRUE.equals(appliesOnline);
     }
 
     /** true si la promoción aplica a ese kiosco (sin restricción = aplica a todos). */

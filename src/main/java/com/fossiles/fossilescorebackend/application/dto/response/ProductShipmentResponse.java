@@ -23,6 +23,12 @@ public class ProductShipmentResponse {
      * (o en una distribución MANUAL «Envío directo a kiosko…» de antes). Sale de Devoluciones.
      */
     private Boolean directKioskShipment;
+    /**
+     * Envío directo a un cliente de Luis Felipe (sin OP): cliente y cartera (OPV|OPC). Preparar envíos lo usa para
+     * imprimirlo con el formato de Luis Felipe en vez de tratarlo como envío suelto a kiosco.
+     */
+    private Long directSaleCustomerId;
+    private String directSaleKind;
     /** True si es un envío directo a kiosco sin distribución (withoutDistribution). */
     private Boolean withoutDistribution;
     /** True si es un envío de reposición que espera producción (faltante en bodega al crear la distribución). */

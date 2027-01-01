@@ -23,6 +23,10 @@ public class PayrollRunEntity {
     @Column(name = "pay_group", nullable = false, length = 20)
     private String payGroup;
 
+    /** La corrida de Administración se preparó para ambas secciones antes de separar Kioscos. */
+    @Column(name = "includes_kiosks", nullable = false)
+    private boolean includesKiosks;
+
     @Column(name = "scheduled_date", nullable = false)
     private LocalDate scheduledDate;
 

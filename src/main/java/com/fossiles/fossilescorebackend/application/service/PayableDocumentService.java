@@ -60,6 +60,12 @@ public class PayableDocumentService {
     private static final String H_DUE = "Vence";
     private static final String H_AMOUNT = "Monto";
 
+    /**
+     * Marca de una renta de fecha variable recién generada: vence provisionalmente a fin de mes hasta que se le
+     * registre la factura (el front la quita del concepto al guardar la factura).
+     */
+    static final String VARIABLE_DATE_NOTE = " · fecha según factura";
+
     private static final int MAX_FILE_BYTES = 5 * 1024 * 1024;
     private static final int MAX_ROWS = 2000;
 
@@ -70,8 +76,9 @@ public class PayableDocumentService {
     private final SupplierPaymentService paymentService;
     private final SupplierPaymentAccessGuard guard;
 
+    /** {@code kind}: «OPENING» para un saldo inicial capturado a mano; vacío u otro valor = documento manual. */
     public record CreateRequest(Long supplierId, String payeeName, String concept, String documentNumber,
-                                LocalDate issueDate, LocalDate dueDate, BigDecimal amount) {}
+                                LocalDate issueDate, LocalDate dueDate, BigDecimal amount, String kind) {}
 
     /** Proveedores por NIT y por nombre, para ligar un documento con su proveedor cuando se puede. */
     private record SupplierIndex(Map<String, SupplierEntity> byCode, Map<String, SupplierEntity> byNit, Map<String, SupplierEntity> byName) {
@@ -120,6 +127,55 @@ public class PayableDocumentService {
     @Transactional
     public PayablesResponse create(CreateRequest request) throws BusinessException {
         Long userId = guard.assertCanPay();
+        Validated v = validate(request);
+        documentRepository.save(PayableDocumentEntity.builder()
+                .supplierId(v.supplierId())
+                .payeeName(v.payee())
+                .concept(request.concept().trim())
+                .documentNumber(clean(request.documentNumber()))
+                .issueDate(request.issueDate())
+                .dueDate(request.dueDate())
+                .amount(request.amount().setScale(2, java.math.RoundingMode.HALF_UP))
+                .kind(PayableDocumentEntity.KIND_OPENING.equalsIgnoreCase(clean(request.kind()))
+                        ? PayableDocumentEntity.KIND_OPENING : PayableDocumentEntity.KIND_MANUAL)
+                .createdBy(userId)
+                .build());
+        return paymentService.payables();
+    }
+
+    /**
+     * Corrige un documento por pagar (proveedor, concepto, número, fechas y monto) mientras no tenga pagos. El tipo no
+     * cambia: una renta sigue siendo renta y un saldo inicial sigue siendo saldo inicial.
+     */
+    @Transactional
+    public PayablesResponse update(Long id, CreateRequest request) throws BusinessException {
+        guard.assertCanPay();
+        PayableDocumentEntity document = documentRepository.findById(id)
+                .orElseThrow(() -> new BusinessException("El documento no existe."));
+        if (!PayableDocumentEntity.STATUS_ACTIVE.equals(document.getStatus())) {
+            throw new BusinessException("El documento está anulado; ya no se puede corregir.");
+        }
+        if (allocationRepository.paidForDocument(id).signum() > 0) {
+            throw new BusinessException("El documento ya tiene pagos. Anule primero esos pagos para corregirlo.");
+        }
+        Validated v = validate(request);
+        document.setSupplierId(v.supplierId());
+        document.setPayeeName(v.payee());
+        document.setConcept(request.concept().trim());
+        document.setDocumentNumber(clean(request.documentNumber()));
+        document.setIssueDate(request.issueDate());
+        document.setDueDate(request.dueDate());
+        document.setAmount(request.amount().setScale(2, java.math.RoundingMode.HALF_UP));
+        documentRepository.save(document);
+        return paymentService.payables();
+    }
+
+    private record Validated(Long supplierId, String payee) {}
+
+    private Validated validate(CreateRequest request) throws BusinessException {
+        if (request == null) {
+            throw new BusinessException("Faltan los datos del documento.");
+        }
         SupplierEntity supplier = request.supplierId() == null ? null : supplierRepository.findById(request.supplierId())
                 .orElseThrow(() -> new BusinessException("El proveedor no existe."));
         String payee = supplier != null ? supplier.getName() : clean(request.payeeName());
@@ -138,21 +194,14 @@ public class PayableDocumentService {
         if (request.amount() == null || request.amount().signum() <= 0) {
             throw new BusinessException("El monto debe ser mayor que cero.");
         }
-        if (payee.length() > 200 || request.concept().length() > 300) {
+        if (payee.length() > 200 || request.concept().trim().length() > 300) {
             throw new BusinessException("El nombre o el concepto son demasiado largos.");
         }
-        documentRepository.save(PayableDocumentEntity.builder()
-                .supplierId(supplier != null ? supplier.getId() : null)
-                .payeeName(payee)
-                .concept(request.concept().trim())
-                .documentNumber(clean(request.documentNumber()))
-                .issueDate(request.issueDate())
-                .dueDate(request.dueDate())
-                .amount(request.amount().setScale(2, java.math.RoundingMode.HALF_UP))
-                .kind(PayableDocumentEntity.KIND_MANUAL)
-                .createdBy(userId)
-                .build());
-        return paymentService.payables();
+        String number = clean(request.documentNumber());
+        if (number != null && number.length() > 60) {
+            throw new BusinessException("El número de documento es demasiado largo.");
+        }
+        return new Validated(supplier != null ? supplier.getId() : null, payee);
     }
 
     @Transactional
@@ -184,7 +233,8 @@ public class PayableDocumentService {
     /**
      * Genera un documento por pagar por cada renta del mes ({@code month} «YYYY-MM»): kioscos y otras rentas. El
      * arrendador es el beneficiario (o el nombre de la renta, si la otra renta no tiene arrendador), el monto sale de
-     * Finanzas o de la otra renta, y vence el día de pago de ese mismo mes. Se puede repetir sin duplicar. Si la renta
+     * Finanzas o de la otra renta, y vence el día de pago de ese mismo mes (las de fecha variable, a fin de mes hasta que
+     * se registre su factura; a esas no se les corrige el vencimiento). Se puede repetir sin duplicar. Si la renta
      * ya existe, sigue activa y nadie le ha aplicado un pago, se corrige el vencimiento cuando el día de pago cambió.
      */
     @Transactional
@@ -216,7 +266,7 @@ public class PayableDocumentService {
         for (KioskRentService.RentDue rent : kiosks.due()) {
             PayableDocumentEntity existing = byLocation.get(rent.locationId());
             if (existing != null) {
-                if (syncDueDate(existing, rent.payDate())) {
+                if (!rent.variableDate() && syncDueDate(existing, rent.payDate())) {
                     updated++;
                 } else {
                     already++;
@@ -226,14 +276,14 @@ public class PayableDocumentService {
             SupplierEntity supplier = suppliers.find(null, rent.landlord(), null);
             documentRepository.save(rentDocument(userId, period, supplier, rent.landlord(), rent.name(),
                     "RENTA-" + (rent.code() != null ? rent.code() : rent.locationId()) + "-" + period,
-                    rent.payDate(), rent.amount(), rent.locationId(), null));
+                    rent.payDate(), rent.amount(), rent.locationId(), null, rent.variableDate()));
             created++;
             total = total.add(rent.amount());
         }
         for (KioskRentService.OtherRentDue rent : others.due()) {
             PayableDocumentEntity existing = byOtherRent.get(rent.otherRentId());
             if (existing != null) {
-                if (syncDueDate(existing, rent.payDate())) {
+                if (!rent.variableDate() && syncDueDate(existing, rent.payDate())) {
                     updated++;
                 } else {
                     already++;
@@ -243,7 +293,8 @@ public class PayableDocumentService {
             SupplierEntity supplier = rent.landlord() == null ? null : suppliers.find(null, rent.landlord(), null);
             String payee = rent.landlord() != null ? rent.landlord() : rent.name();
             documentRepository.save(rentDocument(userId, period, supplier, payee, rent.name(),
-                    "RENTA-O" + rent.otherRentId() + "-" + period, rent.payDate(), rent.amount(), null, rent.otherRentId()));
+                    "RENTA-O" + rent.otherRentId() + "-" + period, rent.payDate(), rent.amount(), null, rent.otherRentId(),
+                    rent.variableDate()));
             created++;
             total = total.add(rent.amount());
         }
@@ -266,11 +317,11 @@ public class PayableDocumentService {
 
     private PayableDocumentEntity rentDocument(Long userId, YearMonth period, SupplierEntity supplier, String payeeName,
                                                String rentName, String documentNumber, LocalDate payDate, BigDecimal amount,
-                                               Long locationId, Long otherRentId) {
+                                               Long locationId, Long otherRentId, boolean variableDate) {
         return PayableDocumentEntity.builder()
                 .supplierId(supplier != null ? supplier.getId() : null)
                 .payeeName(supplier != null ? supplier.getName() : payeeName)
-                .concept("Renta de " + rentName + " · " + period)
+                .concept("Renta de " + rentName + " · " + period + (variableDate ? VARIABLE_DATE_NOTE : ""))
                 .documentNumber(documentNumber)
                 .issueDate(payDate)
                 .dueDate(payDate)

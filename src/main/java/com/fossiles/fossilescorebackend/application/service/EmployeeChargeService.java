@@ -25,6 +25,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -109,6 +110,19 @@ public class EmployeeChargeService {
                 .build());
         accountingService.postEmployeeCharge(charge.getId(), amount, reference, employee.getCostCenterId());
         return charge;
+    }
+
+    public record EmployeeOption(Long id, String fullName, String payGroup) {}
+
+    /** El selector de Cargos solo necesita identificar a la persona, sin consultar su ficha de planilla. */
+    @Transactional(readOnly = true)
+    public List<EmployeeOption> employeeOptions() {
+        accessGuard.assertCanCreateCharges();
+        return employeeRepository.findAllByStatusIgnoreCase("active").stream()
+                .map(employee -> new EmployeeOption(employee.getId(), fullName(employee), employee.getPayGroup()))
+                .sorted(Comparator.comparing(EmployeeOption::fullName, String.CASE_INSENSITIVE_ORDER)
+                        .thenComparing(EmployeeOption::id))
+                .toList();
     }
 
     /**

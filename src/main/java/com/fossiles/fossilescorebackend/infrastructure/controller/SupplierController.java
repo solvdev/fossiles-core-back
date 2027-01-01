@@ -106,7 +106,7 @@ public class SupplierController {
         SupplierEntity entity = supplierRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Supplier", id));
         
-        if (request.getNit() != null && !entity.getNit().equals(request.getNit()) 
+        if (request.getNit() != null && !request.getNit().equals(entity.getNit()) 
                 && supplierRepository.existsByNit(request.getNit())) {
             throw new BusinessException("Supplier NIT already exists: " + request.getNit());
         }
@@ -142,6 +142,7 @@ public class SupplierController {
                 .status(entity.getStatus())
                 .payeeName(entity.getPayeeName())
                 .creditDays(entity.getCreditDays())
+                .credit(!Boolean.FALSE.equals(entity.getCredit()))
                 .createdAt(entity.getCreatedAt())
                 .createdBy(entity.getCreatedBy())
                 .updatedAt(entity.getUpdatedAt())
@@ -159,6 +160,7 @@ public class SupplierController {
                 .status(request.getStatus())
                 .payeeName(request.getPayeeName())
                 .creditDays(request.getCreditDays() != null ? request.getCreditDays() : 30)
+                .credit(!Boolean.FALSE.equals(request.getCredit()))
                 .build();
     }
 
@@ -171,6 +173,7 @@ public class SupplierController {
         if (request.getStatus() != null) entity.setStatus(request.getStatus());
         if (request.getPayeeName() != null) entity.setPayeeName(request.getPayeeName().isBlank() ? null : request.getPayeeName().trim());
         if (request.getCreditDays() != null) entity.setCreditDays(request.getCreditDays());
+        if (request.getCredit() != null) entity.setCredit(request.getCredit());
     }
 }
 

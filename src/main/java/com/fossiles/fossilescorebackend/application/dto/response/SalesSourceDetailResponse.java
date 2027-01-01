@@ -28,6 +28,12 @@ public class SalesSourceDetailResponse {
     private List<SaleRow> recentSales;
     private Map<String, List<BreakdownRow>> breakdowns;
     private List<KioskOption> kioskOptions;
+    /** Solo Vendedor LF: top de productos por cartera (claves OPV y OPC). */
+    private Map<String, List<ProductRank>> topProductsByKind;
+    /** Solo Vendedor LF: lo que deben hoy, lo cobrado y lo devuelto en el periodo. */
+    private VendorReceivables receivables;
+    /** Solo Vendedor LF: clientes con compra en el periodo o con saldo pendiente. */
+    private List<VendorCustomerRow> customers;
 
     @Data
     @Builder
@@ -114,6 +120,69 @@ public class SalesSourceDetailResponse {
         private BigDecimal totalAmount;
         private String status;
         private String party;
+        /** Solo Vendedor LF: cartera del documento (OPV / OPC). */
+        private String kind;
+        /** Solo Vendedor LF: lo que falta cobrar del documento. */
+        private BigDecimal pendingAmount;
+    }
+
+    /** Cuentas por cobrar de Luis Felipe. Los saldos son a hoy; cobrado y devoluciones, del periodo. */
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class VendorReceivables {
+        private BigDecimal balanceDue;
+        private BigDecimal balanceDueOpv;
+        private BigDecimal balanceDueOpc;
+        /** Saldo a favor de clientes (pagaron de más). */
+        private BigDecimal creditBalance;
+        private int customersWithBalance;
+        private int pendingDocuments;
+        private BigDecimal collectedAmount;
+        private BigDecimal collectedOpv;
+        private BigDecimal collectedOpc;
+        private int paymentsCount;
+        private BigDecimal returnsAmount;
+        private BigDecimal creditNotesAmount;
+        /** Antigüedad de lo pendiente por fecha del documento: 0-30, 31-60, 61-90, más de 90 días. */
+        private List<AgingBucket> aging;
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class AgingBucket {
+        private String key;
+        private String label;
+        private BigDecimal amount;
+        private int count;
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class VendorCustomerRow {
+        private Long customerId;
+        private String customerName;
+        private String routeLabel;
+        /** Despachado en el periodo (cargos + costo de envío). */
+        private BigDecimal purchasedAmount;
+        private BigDecimal purchasedOpv;
+        private BigDecimal purchasedOpc;
+        private int documents;
+        private BigDecimal units;
+        private BigDecimal collectedAmount;
+        /** Saldo a hoy (neto de toda su cuenta, como en Cuentas por cobrar). */
+        private BigDecimal balanceDue;
+        private BigDecimal balanceDueOpv;
+        private BigDecimal balanceDueOpc;
+        /** Fecha del documento pendiente más antiguo. */
+        private LocalDate oldestPendingDate;
+        private LocalDate lastPurchaseDate;
+        private LocalDate lastPaymentDate;
     }
 
     @Data

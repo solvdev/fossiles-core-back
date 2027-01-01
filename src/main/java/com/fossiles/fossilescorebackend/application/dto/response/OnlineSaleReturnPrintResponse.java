@@ -29,6 +29,8 @@ public class OnlineSaleReturnPrintResponse {
 
     private String returnReason;
     private String itemCondition;
+    /** PENDIENTE (el producto no ha llegado), RECIBIDO o NO_RECIBIDO. */
+    private String receptionStatus;
     private LocalDate returnDate;
 
     private BigDecimal totalAmount;

@@ -28,14 +28,16 @@ public class OnlineSalesCacheInvalidator implements HandlerInterceptor {
     /** Rutas que pueden cambiar una venta en línea, sus productos, su factura o sus devoluciones. */
     static final List<String> SALES_PATHS = List.of(
             "/api/online-sales", "/api/tax-invoices", "/api/production-orders", "/api/public/online-warehouse",
-            "/api/partial-releases", "/api/product-distributions", "/api/reconciliation/guides");
+            "/api/partial-releases", "/api/product-distributions", "/api/reconciliation/guides",
+            // Pedidos de la tienda en línea: crean ventas en línea
+            "/api/public/store/orders");
 
     /** Rutas que cambian lo que muestra la vista de bodega (órdenes, tareas, envíos, ventas, catálogos). */
     static final List<String> WAREHOUSE_PATHS = List.of(
             "/api/production-orders", "/api/tasks", "/api/online-sales", "/api/public/online-warehouse",
             "/api/partial-releases", "/api/product-distributions", "/api/distribuciones",
             "/api/internal-shipment-requests", "/api/products", "/api/colors", "/api/product-categories",
-            "/api/reconciliation/guides");
+            "/api/reconciliation/guides", "/api/public/store/orders");
 
     /** Rutas que cambian productos o colores. */
     static final List<String> CATALOG_PATHS = List.of(

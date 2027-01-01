@@ -21,21 +21,34 @@ class PayrollCalculatorTest {
         assertThat(r.daysPaid()).isEqualByComparingTo("15");
         assertThat(r.baseSalary()).isEqualByComparingTo("2000.00");
         assertThat(r.bonification()).isEqualByComparingTo("125.00");
-        assertThat(r.igssEmployee()).isEqualByComparingTo("96.60");
+        assertThat(r.igssEmployee()).isEqualByComparingTo("193.20");
         assertThat(r.isr()).isEqualByComparingTo("0");
-        assertThat(r.netPay()).isEqualByComparingTo("2028.40");
+        assertThat(r.netPay()).isEqualByComparingTo("1931.80");
         assertThat(r.igssEmployer()).isEqualByComparingTo("213.40");
         assertThat(r.irtra()).isEqualByComparingTo("20.00");
         assertThat(r.intecap()).isEqualByComparingTo("20.00");
     }
 
     @Test
+    void theSecondFortnightDoesNotDeductIgssAndTheFirstDeductsTheWholeMonth() {
+        var second = calc("PLANILLA", "4000", null, null, null, LocalDate.of(2026, 10, 16), LocalDate.of(2026, 10, 31), "0");
+        assertThat(second.igssEmployee()).isEqualByComparingTo("0");
+        assertThat(second.netPay()).isEqualByComparingTo("2125.00");
+        assertThat(second.igssEmployer()).isEqualByComparingTo("213.40");
+        // Planta: del 21 al 5 es la primera (descuenta todo el mes) y del 6 al 20 la segunda.
+        var plantFirst = calc("PLANILLA", "4000", null, null, null, LocalDate.of(2026, 9, 21), LocalDate.of(2026, 10, 5), "0");
+        assertThat(plantFirst.igssEmployee()).isEqualByComparingTo("193.20");
+        var plantSecond = calc("PLANILLA", "4000", null, null, null, LocalDate.of(2026, 10, 6), LocalDate.of(2026, 10, 20), "0");
+        assertThat(plantSecond.igssEmployee()).isEqualByComparingTo("0");
+    }
+
+    @Test
     void isrIsOneTwentyFourthOfTheProjectedAnnualTax() {
         // 144,000 menos 48,000 de deducción y 6,955.20 de IGSS = 89,044.80; al 5 % son 4,452.24 al año.
         var r = calc("PLANILLA", "12000", "250", null, null, FIRST_HALF_START, FIRST_HALF_END, "0");
-        assertThat(r.igssEmployee()).isEqualByComparingTo("289.80");
+        assertThat(r.igssEmployee()).isEqualByComparingTo("579.60");
         assertThat(r.isr()).isEqualByComparingTo("185.51");
-        assertThat(r.netPay()).isEqualByComparingTo("5649.69");
+        assertThat(r.netPay()).isEqualByComparingTo("5359.89");
         assertThat(PayrollIsrCalculator.annualTax(bd("400000"), PARAMS)).isEqualByComparingTo("22000.00");
     }
 
@@ -69,7 +82,7 @@ class PayrollCalculatorTest {
     void purchasesNeverLeaveANegativeNetAndBonificationComesFromTheFile() {
         var r = calc("PLANILLA", "4000", "500", null, null, FIRST_HALF_START, FIRST_HALF_END, "5000");
         assertThat(r.bonification()).isEqualByComparingTo("250.00");
-        assertThat(r.opiDiscount()).isEqualByComparingTo("2153.40");
+        assertThat(r.opiDiscount()).isEqualByComparingTo("2056.80");
         assertThat(r.netPay()).isEqualByComparingTo("0");
         assertThat(r.gross().subtract(r.deductions())).isEqualByComparingTo(r.netPay());
     }
@@ -92,11 +105,11 @@ class PayrollCalculatorTest {
     @Test
     void withoutIrtraOnlyIrtraAndIntecapDisappear() {
         var r = calcFlags("PLANILLA", "4000", true, false);
-        assertThat(r.igssEmployee()).isEqualByComparingTo("96.60");
+        assertThat(r.igssEmployee()).isEqualByComparingTo("193.20");
         assertThat(r.igssEmployer()).isEqualByComparingTo("213.40");
         assertThat(r.irtra()).isEqualByComparingTo("0");
         assertThat(r.intecap()).isEqualByComparingTo("0");
-        assertThat(r.netPay()).isEqualByComparingTo("2028.40");
+        assertThat(r.netPay()).isEqualByComparingTo("1931.80");
     }
 
     @Test
@@ -114,8 +127,8 @@ class PayrollCalculatorTest {
                 FIRST_HALF_START, FIRST_HALF_END, bd("0"), true, true, bd("200"), bd("0")), PARAMS);
         assertThat(withExtra.extraPay()).isEqualByComparingTo("200.00");
         assertThat(withExtra.gross()).isEqualByComparingTo(plain.gross().add(bd("200")));
-        // 2,200 × 4.83 % = 106.26 de IGSS laboral, contra 96.60 sin extras.
-        assertThat(withExtra.igssEmployee()).isEqualByComparingTo("106.26");
+        // Primera quincena: (4,000 + 200) × 4.83 % = 202.86 de IGSS laboral, contra 193.20 sin extras.
+        assertThat(withExtra.igssEmployee()).isEqualByComparingTo("202.86");
         assertThat(withExtra.netPay()).isEqualByComparingTo(plain.netPay().add(bd("200")).subtract(bd("9.66")));
     }
 

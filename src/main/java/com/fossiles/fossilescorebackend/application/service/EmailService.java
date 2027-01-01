@@ -55,6 +55,36 @@ public class EmailService {
     }
 
     /**
+     * Envía un correo HTML por un buzón dado (no por la configuración activa). Puerto 465 = SSL; cualquier otro, STARTTLS.
+     * Lanza excepción con el motivo si el servidor lo rechaza.
+     */
+    public void sendWith(String host, int port, String username, String password, String fromName,
+                         String to, String subject, String body) {
+        try {
+            JavaMailSenderImpl sender = new JavaMailSenderImpl();
+            sender.setHost(host);
+            sender.setPort(port);
+            sender.setUsername(username);
+            sender.setPassword(password);
+            Properties props = sender.getJavaMailProperties();
+            props.put("mail.transport.protocol", "smtp");
+            props.put("mail.smtp.auth", "true");
+            props.put("mail.smtp.connectiontimeout", "15000");
+            props.put("mail.smtp.timeout", "20000");
+            props.put(port == 465 ? "mail.smtp.ssl.enable" : "mail.smtp.starttls.enable", "true");
+            MimeMessage message = sender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(message, false, "UTF-8");
+            helper.setFrom(username, fromName == null || fromName.isBlank() ? username : fromName);
+            helper.setTo(to);
+            helper.setSubject(subject);
+            helper.setText(body, true);
+            sender.send(message);
+        } catch (Exception e) {
+            throw new RuntimeException("Error sending email: " + e.getMessage(), e);
+        }
+    }
+
+    /**
      * Envía un email simple sin adjuntos
      */
     public boolean sendSimpleEmail(String to, String subject, String body) {

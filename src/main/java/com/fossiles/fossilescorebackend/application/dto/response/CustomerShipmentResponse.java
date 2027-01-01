@@ -7,6 +7,7 @@ import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -31,6 +32,8 @@ public class CustomerShipmentResponse {
     private String guideNumber;
     private String paymentMethod;
     private String saleStatus;
+    /** Primer escaneo del QR en bodega (app). Null = aún no se ha escaneado. */
+    private LocalDateTime warehouseScannedAt;
     private LocalDate saleDate;
     private BigDecimal totalAmount;
     private BigDecimal shippingCost;

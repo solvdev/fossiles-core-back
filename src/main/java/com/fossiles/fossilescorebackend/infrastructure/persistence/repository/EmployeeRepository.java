@@ -6,6 +6,7 @@ import org.springframework.stereotype.Repository;
 
 import org.springframework.data.jpa.repository.Query;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -15,6 +16,8 @@ public interface EmployeeRepository extends JpaRepository<EmployeeEntity, Long> 
     Optional<EmployeeEntity> findByDpi(String dpi);
     boolean existsByEmail(String email);
     boolean existsByDpi(String dpi);
+    List<EmployeeEntity> findAllByPayGroupIn(Collection<String> payGroups);
+    List<EmployeeEntity> findAllByStatusIgnoreCase(String status);
 
     /**
      * Quién es el usuario de cada empleado, en una sola consulta y sin cargar la entidad del usuario (que arrastra sus

@@ -434,6 +434,18 @@ public class ProductionOrderPartialReleaseService {
         return orderItems.isEmpty() ? List.of() : buildAvailabilityRows(orderItems, releases, null);
     }
 
+    /**
+     * Igual que {@link #availabilityRowsForOrder(Long)} pero sin restar la liberación indicada: sirve para medir
+     * el envío que nace de esa misma liberación, que si no se descontaría a sí mismo del pendiente.
+     */
+    @Transactional(readOnly = true)
+    public List<PartialReleaseLineResponse> availabilityRowsForOrder(Long productionOrderId, Long excludeReleaseId) {
+        List<ProductionOrderItemEntity> orderItems = productionOrderItemRepository.findByProductionOrderId(productionOrderId);
+        List<ProductionOrderPartialReleaseEntity> releases =
+                releaseRepository.findByProductionOrderIdOrderBySequenceNumAsc(productionOrderId);
+        return orderItems.isEmpty() ? List.of() : buildAvailabilityRows(orderItems, releases, excludeReleaseId);
+    }
+
     private PartialReleaseLineResponse toAvailabilityRow(
             ProductionOrderItemEntity item,
             List<ProductionOrderPartialReleaseEntity> releases,

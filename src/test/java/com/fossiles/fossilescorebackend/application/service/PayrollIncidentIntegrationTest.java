@@ -1,5 +1,7 @@
 package com.fossiles.fossilescorebackend.application.service;
 
+import com.fossiles.fossilescorebackend.infrastructure.util.PayrollRules;
+
 import com.fossiles.fossilescorebackend.application.dto.request.PayrollIncidentRequest;
 import com.fossiles.fossilescorebackend.application.dto.request.PayrollRunCreateRequest;
 import com.fossiles.fossilescorebackend.application.dto.response.PayrollIncidentResponse;
@@ -16,6 +18,7 @@ import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.Em
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.KioskSupervisorAssignmentRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.LocationRepository;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.PayrollParameterRepository;
+import com.fossiles.fossilescorebackend.infrastructure.persistence.repository.PayrollRunRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -53,6 +56,7 @@ class PayrollIncidentIntegrationTest {
     @Autowired LocationRepository locations;
     @Autowired KioskSupervisorAssignmentRepository assignments;
     @Autowired PayrollParameterRepository parameters;
+    @Autowired PayrollRunRepository payrollRuns;
     @MockitoBean PayrollAccessGuard guard;
 
     EmployeeEntity operator;
@@ -62,6 +66,7 @@ class PayrollIncidentIntegrationTest {
 
     @BeforeEach
     void fixture() {
+        when(guard.requireRunSections()).thenReturn(PayrollRules.PAY_GROUPS);
         LocalDate from = LocalDate.of(2026, 1, 1);
         parameters.saveAll(List.of(
                 param(PayrollParameters.IGSS_LABORAL_PCT, "4.83", from), param(PayrollParameters.IGSS_PATRONAL_PCT, "10.67", from),
@@ -194,6 +199,33 @@ class PayrollIncidentIntegrationTest {
                 .isInstanceOf(BusinessException.class).hasMessageContaining("ya está aprobada");
         assertThatThrownBy(() -> incidents.cancel(incident.getId()))
                 .isInstanceOf(BusinessException.class).hasMessageContaining("ya está aprobada");
+    }
+
+    @Test
+    void kioskIncidentsRespectLegacySharedClosuresAndTheNewSeparateCalendar() throws Exception {
+        asAdministrator();
+        sellerA.setPayGroup(PayrollRules.GROUP_KIOSCOS);
+        employees.save(sellerA);
+        PayrollIncidentResponse incident = incidents.create(overtime(List.of(sellerA.getId()), LocalDate.of(2026, 10, 10), "2")).getFirst();
+
+        PayrollRunCreateRequest request = new PayrollRunCreateRequest();
+        request.setPayGroup(PayrollRules.GROUP_ADMINISTRACION);
+        request.setScheduledDate(LocalDate.of(2026, 10, 15));
+        Long sharedId = runs.create(request).getId();
+        var shared = payrollRuns.findById(sharedId).orElseThrow();
+        shared.setIncludesKiosks(true);
+        payrollRuns.save(shared);
+        runs.recalculate(sharedId);
+        runs.approve(sharedId);
+
+        assertThatThrownBy(() -> incidents.create(overtime(List.of(sellerA.getId()), LocalDate.of(2026, 10, 11), "1")))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("ya está aprobada");
+        assertThatThrownBy(() -> incidents.cancel(incident.getId()))
+                .isInstanceOf(BusinessException.class).hasMessageContaining("ya está aprobada");
+
+        request.setScheduledDate(LocalDate.of(2026, 10, 31));
+        runs.approve(runs.create(request).getId());
+        assertThat(incidents.create(overtime(List.of(sellerA.getId()), LocalDate.of(2026, 10, 27), "1"))).hasSize(1);
     }
 
     @Test

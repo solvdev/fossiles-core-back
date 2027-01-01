@@ -630,6 +630,72 @@ class KioskPosServiceTest {
         assertThat(fixedSale.getTotalAmount()).isEqualByComparingTo("200.00");
     }
 
+    @Autowired
+    private com.fossiles.fossilescorebackend.application.service.store.StorePromotionService storePromotionService;
+
+    @Autowired
+    private com.fossiles.fossilescorebackend.infrastructure.persistence.repository.ProductWebRepository productWebRepository;
+
+    @Test
+    void cotizacionDeLaPagina_sinSesionYConPromocionEnLinea() throws Exception {
+        wallet.setStatus("ACTIVE");
+        wallet = productRepository.save(wallet);
+        productWebRepository.save(com.fossiles.fossilescorebackend.infrastructure.persistence.entity.ProductWebEntity.builder()
+                .productId(wallet.getId()).published(true).build());
+        com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.OrderItem item =
+                new com.fossiles.fossilescorebackend.application.dto.store.StoreDtos.OrderItem();
+        item.setProductId(wallet.getId());
+        item.setColorId(negro.getId());
+        item.setSize("Única");
+        item.setQuantity(1);
+
+        var sinPromo = storePromotionService.quote(List.of(item), "TARJETA", null, null);
+        assertThat(sinPromo.getPromotionName()).isNull();
+        assertThat(sinPromo.getLines()).hasSize(1);
+
+        promotionRepository.save(KioskPromotionEntity.builder()
+                .name("Web 20%").discountType("PERCENT").discountValue(new BigDecimal("20"))
+                .active(true).appliesOnline(true).build());
+        var conPromo = storePromotionService.quote(List.of(item), "CONTRA_ENTREGA", null, null);
+        assertThat(conPromo.getPromotionName()).isEqualTo("Web 20%");
+        assertThat(conPromo.getLines().get(0).getUnitPrice()).isEqualByComparingTo("200.00");
+    }
+
+    @Test
+    void promocionEnLinea_soloLasMarcadasYNoEntranAlPos() throws Exception {
+        when(securityUtil.getCurrentUserId()).thenReturn(admin.getId());
+
+        promotionRepository.save(KioskPromotionEntity.builder()
+                .name("Solo kioscos 50%").discountType("PERCENT").discountValue(new BigDecimal("50"))
+                .active(true).build());
+        KioskPromotionEntity online = promotionRepository.save(KioskPromotionEntity.builder()
+                .name("Solo en línea 20%").discountType("PERCENT").discountValue(new BigDecimal("20"))
+                .active(true).appliesKiosks(false).appliesOnline(true).build());
+        promotionRepository.save(KioskPromotionEntity.builder()
+                .name("Ambos Q10").discountType("FIXED").discountValue(new BigDecimal("10"))
+                .active(true).appliesOnline(true).build());
+
+        List<KioskPosService.OnlineLine> lines = List.of(
+                new KioskPosService.OnlineLine(wallet.getId(), negro.getId(), null, new BigDecimal("2"), new BigDecimal("250.00")));
+        KioskPosService.OnlineDiscount best = kioskPosService.estimateOnlinePromotion(lines, null, "CONTRA_ENTREGA");
+        assertThat(best.promotionId()).isEqualTo(online.getId());
+        assertThat(best.discountAmount()).isEqualByComparingTo("100.00");
+        assertThat(best.lineDiscounts().get(0)).isEqualByComparingTo("100.00");
+
+        assertThat(kioskPosService.getOnlinePromotions()).extracting("name")
+                .containsExactlyInAnyOrder("Solo en línea 20%", "Ambos Q10");
+        assertThat(kioskPosService.getPromotions(true, kioskA.getId())).extracting("name")
+                .contains("Solo kioscos 50%", "Ambos Q10")
+                .doesNotContain("Solo en línea 20%");
+        assertThatThrownBy(() -> kioskPosService.createSale(KioskPosSaleRequest.builder()
+                .kioskLocationId(kioskA.getId())
+                .paymentMethod("TARJETA").cardAuthNumber("123456").cardLast4("1234").cardBrand("VISA")
+                .promotionId(online.getId())
+                .items(List.of(item(wallet.getId(), negro.getId(), BigDecimal.ONE)))
+                .build()))
+                .hasMessageContaining("solo de venta en línea");
+    }
+
     @Test
     void createSale_chargeWithoutDiscount_skipsDefaultAndPromotion() throws Exception {
         when(securityUtil.getCurrentUserId()).thenReturn(admin.getId());

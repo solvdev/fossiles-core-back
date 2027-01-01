@@ -18,7 +18,10 @@ public class LeatherMovementRequest {
     /** Cantidad en pies cuadrados */
     private BigDecimal quantity;
 
-    /** Costo unitario por pie cuadrado (entradas) */
+    /**
+     * Costo puesto por pie², sin IVA, con flete y DAI. Obligatorio y mayor a 0 en
+     * {@code POST /api/leather/reception}. En una salida no se usa: el costo queda estampado.
+     */
     private BigDecimal unitCost;
 
     /** Fecha del movimiento */

@@ -30,6 +30,9 @@ public class OnlineSaleRequest {
     private String status;
     private String observations;
     private String salesperson;
+    /** Promoción aplicada; "" la quita. Los precios de las líneas ya vienen con el descuento. */
+    private String promotionName;
+    private java.math.BigDecimal promotionDiscount;
 
     // Campos para importación (valores pre-calculados del CSV)
     private String saleNumber;

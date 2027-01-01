@@ -317,7 +317,8 @@ public class ReconciliationLedgerLinkService {
         String why = "Igualado al libro contable, periodo «" + p.getLabel() + "»";
         List<String> changes = new ArrayList<>();
         if (x.include) {
-            caseService.include(c.getId());
+            // Al generar los casos que faltaban, este ya pudo reincorporarse solo.
+            if (c.getExcludedReason() != null) caseService.include(c.getId());
             changes.add("reincorporada");
         }
         if (x.exclude) {
@@ -534,11 +535,13 @@ public class ReconciliationLedgerLinkService {
         x.saleNumber = l.getSaleNumber();
         x.shipmentNumber = l.getShipmentNumber();
         x.caseId = c == null ? null : c.getId();
-        x.ledgerStatus = l.getStatus() == null ? "" : l.getStatus().toUpperCase(Locale.ROOT);
         boolean reviewed = Boolean.TRUE.equals(l.getReviewed());
-        boolean ledgerExcluded = OnlineSaleLedgerService.isReturn(l.getStatus()) || OnlineSaleLedgerService.isVoided(l.getStatus());
         Map<String, Object> original = l.getSaleOriginal() == null ? Map.of() : l.getSaleOriginal();
         String saleStatus = original.get("status") != null ? String.valueOf(original.get("status")) : l.getStatus();
+        // Mismo estado efectivo que usa la conciliación, para que la vista previa diga lo que de verdad va a pasar.
+        String effective = EffectiveSaleStatus.resolve(saleStatus, l.getAccountingStatus());
+        x.ledgerStatus = effective == null ? "" : effective;
+        boolean ledgerExcluded = EffectiveSaleStatus.isClosedSale(effective);
         BigDecimal saleTotal = original.get("totalAmount") instanceof BigDecimal b ? b : l.getTotalAmount();
 
         List<FieldDiff> diffs = new ArrayList<>();
@@ -570,9 +573,9 @@ public class ReconciliationLedgerLinkService {
                         + "; sale en el reporte como " + x.ledgerStatus.toLowerCase(Locale.ROOT);
                 diffs.add(new FieldDiff("ESTADO", "Estado", x.ledgerStatus, apps.isEmpty() ? "Activa" : "Activa con " + q(curReceived), true, "Se rebaja a Q0"));
             }
-        } else if (c == null && !TRACKED.contains(saleStatus == null ? "" : saleStatus.toUpperCase(Locale.ROOT))) {
+        } else if (c == null && !TRACKED.contains(x.ledgerStatus)) {
             x.state = NO_DESPACHADA;
-            x.reason = "La venta está en estado " + (saleStatus == null ? "—" : saleStatus) + ": aún no se concilia";
+            x.reason = "La venta está en estado " + (effective == null ? "—" : effective) + ": aún no se concilia";
         } else if (c != null && c.getExcludedReason() != null && !c.getExcludedReason().startsWith(AUTO_EXCLUDE_PREFIX)) {
             x.state = NO_LISTA;
             x.reason = "Está excluida a mano (" + c.getExcludedReason() + "): reincorpórela en el detalle si corresponde";

@@ -51,6 +51,7 @@ public class ProductionOrderMaterialsEstimateService {
     private final UomRepository uomRepository;
     private final InventoryService inventoryService;
     private final MaterialConsumptionService materialConsumptionService;
+    private final BomColorVariantService bomColorVariantService;
 
     @Transactional(readOnly = true)
     public ProductionOrderMaterialsEstimateResponse estimate(Long productionOrderId)
@@ -133,7 +134,7 @@ public class ProductionOrderMaterialsEstimateService {
                 continue;
             }
 
-            for (BomItemEntity bi : bom.getItems()) {
+            for (BomItemEntity bi : bomColorVariantService.itemsForColor(bom, item.getColorId())) {
                 if (bi.getMaterialId() == null || bi.getQuantity() == null) {
                     continue;
                 }

@@ -379,7 +379,7 @@ public class EmployeeService {
             if (group.isEmpty()) {
                 group = null;
             } else if (!PayrollRules.PAY_GROUPS.contains(group)) {
-                throw new BusinessException("Grupo de pago inválido. Use PLANTA o ADMINISTRACION.");
+                throw new BusinessException("Grupo de pago inválido. Use PLANTA, ADMINISTRACION o KIOSCOS.");
             }
             request.setPayGroup(group);
         }

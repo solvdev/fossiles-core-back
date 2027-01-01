@@ -12,9 +12,13 @@ public class WebConfig implements WebMvcConfigurer {
 
     private final ProductionCenterCacheInvalidator productionCenterCacheInvalidator;
     private final OnlineSalesCacheInvalidator onlineSalesCacheInvalidator;
+    private final StoreApiKeyInterceptor storeApiKeyInterceptor;
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
+        // Tienda en línea: va primero para que nada corra sin la llave X-Store-Key.
+        registry.addInterceptor(storeApiKeyInterceptor)
+                .addPathPatterns("/api/public/store", "/api/public/store/**");
         registry.addInterceptor(productionCenterCacheInvalidator)
                 .addPathPatterns("/api/production-orders/**", "/api/tasks/**",
                         "/api/leather/**", "/api/product-variant-leathers/**",
@@ -30,7 +34,8 @@ public class WebConfig implements WebMvcConfigurer {
                         "/api/public/online-warehouse/**", "/api/partial-releases/**",
                         "/api/product-distributions/**", "/api/distribuciones/**",
                         "/api/internal-shipment-requests/**", "/api/tasks/**", "/api/products/**",
-                        "/api/colors/**", "/api/product-categories/**", "/api/reconciliation/guides/**");
+                        "/api/colors/**", "/api/product-categories/**", "/api/reconciliation/guides/**",
+                        "/api/public/store/orders");
     }
 
     @Override

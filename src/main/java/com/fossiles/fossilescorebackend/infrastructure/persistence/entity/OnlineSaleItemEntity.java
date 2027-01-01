@@ -58,6 +58,16 @@ public class OnlineSaleItemEntity {
     @Column(name = "fulfillment_route", length = 20)
     private String fulfillmentRoute;
 
+    /**
+     * Bodega de la que el usuario dijo que sale la línea tomada de inventario: DEVOLUCIONES o BODEGA_PT.
+     * NULL = no se eligió y aplica la regla de venta en línea (Devoluciones primero). No aplica a piezas producidas.
+     */
+    @Column(name = "dispatch_warehouse", length = 20)
+    private String dispatchWarehouse;
+
+    public static final String WAREHOUSE_PT = "BODEGA_PT";
+    public static final String WAREHOUSE_RETURNS = "DEVOLUCIONES";
+
     @PrePersist
     @PreUpdate
     protected void calculateSubtotal() {

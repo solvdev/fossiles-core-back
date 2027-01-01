@@ -7,6 +7,7 @@ import com.fossiles.fossilescorebackend.application.service.SalesDashboardSuppor
 import com.fossiles.fossilescorebackend.application.service.SalesDashboardSupport.DateRange;
 import com.fossiles.fossilescorebackend.application.service.SalesDashboardSupport.ProductAccumulator;
 import com.fossiles.fossilescorebackend.application.service.SalesDashboardSupport.SaleFact;
+import com.fossiles.fossilescorebackend.application.service.onlineledger.OnlineSaleLedgerExcelExporter;
 import com.fossiles.fossilescorebackend.application.util.FinishedProductClassifier;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.OnlineSaleEntity;
 import com.fossiles.fossilescorebackend.infrastructure.persistence.entity.OnlineSaleItemEntity;
@@ -101,7 +102,7 @@ public class OnlineSalesDashboardService {
             facts.add(new SaleFact(sale.getSaleDate(), total, product, packaging, shipping, units));
 
             bySeller.add(sale.getSalesperson(), total);
-            bySocialNetwork.add(sale.getSocialNetwork(), total);
+            bySocialNetwork.add(sale.getSocialNetwork(), OnlineSaleLedgerExcelExporter.socialLabel(sale.getSocialNetwork()), total);
             byPayment.add(sale.getPaymentMethod(), total);
             byStatus.add(sale.getStatus(), total);
             boolean hasAnyItem = !items.isEmpty()
